@@ -1,0 +1,373 @@
+import time
+
+from PySide6.QtCore import QSettings, Qt
+from backend.calibration_protocol import ControlLines, describe
+from backend.serial_worker import SerialWorker
+from models.motor_control_model import MotorControlModel
+
+
+def reply(model, action, body):
+    request, pending_action, started = model.pending
+    assert action == pending_action
+    sent_at = started + .003
+    model.receive(f'MCTL,1,{request},{action},{body}', started + .015, sent_at)
+
+
+def ready_link(tmp_path):
+    worker = SerialWorker(tmp_path)
+    model = MotorControlModel(worker)
+    model.settings = QSettings(str(tmp_path / 'motor.ini'), QSettings.Format.IniFormat)
+    model.link(True, 'COM_TEST')
+    reply(model, 'STATUS', 'OK,1,0,3,0,0,0,0,0,500')
+    reply(model, 'GETPID', 'OK,A,2000,6000,0,200,20000,B,2000,6000,0,200,20000')
+    reply(model, 'GETENC', 'OK,1664,1664,0,0,0,0,0,0')
+    reply(model, 'GETDZ', 'OK,50,50,50,50')
+    reply(model, 'GETSTORE', 'OK,2,0,0,0,0,0')
+    return worker, model
+
+
+def test_control_flow_and_priority_stop(tmp_path):
+    worker, motor = ready_link(tmp_path)
+    sent = []
+    worker._send_bytes = sent.append
+    motor.target('20.00', '-20.00')
+    worker._send_motor_request()
+    assert sent[-1].endswith(b'TARGET,2000,-2000\n')
+    reply(motor, 'TARGET', 'OK,1,0,1,0,2000,-2000,0,0,500')
+    motor.start()
+    worker._send_motor_request()
+    assert sent[-1].endswith(b',START\n')
+    reply(motor, 'START', 'OK,1,1,1,0,2000,-2000,0,0,500')
+    worker._send_motor_request()
+    assert sent[-1] == b'MCTL,1,0,PING\n'
+    motor.target('0', '10')
+    motor.stop()
+    worker._send_motor_request()
+    worker._send_motor_request()
+    assert sent[-1].endswith(b',STOP\n')
+    assert len(sent) == 4
+    reply(motor, 'STOP', 'OK,1,0,1,0,2000,-2000,0,0,500')
+    assert not motor.view['heartbeat']
+    assert motor.local_config()['targets'] == [2000, -2000]
+
+
+def test_timeout_queries_without_retry_and_stale_response_ignored(tmp_path):
+    _, motor = ready_link(tmp_path)
+    motor.target('1', '2')
+    rid, action, _ = motor.pending
+    motor.pending = (rid, action, time.monotonic() - 1)
+    motor.tick()
+    assert motor.pending[1] == 'STATUS'
+    motor.receive(f'MCTL,1,{rid},TARGET,OK,1,0,1,0,100,200,0,0,500', time.monotonic())
+    assert not motor.view['statusKnown']
+    reply(motor, 'STATUS', 'OK,1,0,1,0,100,200,0,0,500')
+    assert motor.view['board']['a'] == 100
+
+
+def test_motor_frames_share_control_stream(tmp_path):
+    parser = ControlLines()
+    assert parser.feed(b'IMU,data\nMCTL,1,1,STA') == []
+    assert parser.feed(b'TUS,ERR,5\r\nIERR,1,1,2009,0\n') == [
+        'MCTL,1,1,STATUS,ERR,5', 'IERR,1,1,2009,0']
+    assert '电机运行中' in describe(2009)
+
+
+def test_worker_boot_signal_resets_motor_state_and_requeries(tmp_path):
+    class ReadableConnection:
+        def __init__(self, payload):
+            self.payload = payload
+
+        @property
+        def in_waiting(self):
+            return len(self.payload)
+
+        def read(self, size):
+            data, self.payload = self.payload[:size], self.payload[size:]
+            return data
+
+    worker, motor = ready_link(tmp_path)
+    worker.motorControlReceived.connect(motor.receive, Qt.ConnectionType.DirectConnection)
+    motor.target('20', '-20')
+    reply(motor, 'TARGET', 'OK,1,0,1,0,2000,-2000,0,0,500')
+    motor.start()
+    reply(motor, 'START', 'OK,1,1,1,0,2000,-2000,0,0,500')
+    assert motor.heartbeat
+    worker.set_motor_ping(True)
+
+    worker._serial = ReadableConnection(b'BOOT IMU_CAL_V1 init=0 code=0\n')
+    assert worker._poll_serial()
+
+    assert worker._motor_ping is False
+    assert not motor.heartbeat
+    assert motor.board is None and motor.pid is None and motor.encoder is None
+    assert motor.pending is not None and motor.pending[1] == 'STATUS'
+
+
+def test_observe_preserves_all_encoder_status_values(tmp_path):
+    _, motor = ready_link(tmp_path)
+    for encoder_status in (2, 3):
+        motor.observe({'run': 0, 'enc': encoder_status, 'fault': 0})
+        assert motor.board['enc'] == encoder_status
+
+
+def test_restore_uses_confirmed_values_and_never_starts(tmp_path):
+    worker, motor = ready_link(tmp_path)
+    motor.setPid('1.800', '5.000', '0', '40', '120')
+    assert motor.pending is None
+    motor.setDeadzone('20', '25', '30', '35')
+    reply(motor, 'SETDZ', 'OK,20,25,30,35')
+    motor.setPid('1.800', '5.000', '0', '40', '120')
+    reply(motor, 'SETPID', 'OK,A,1800,5000,0,40,12000,B,1800,5000,0,40,12000')
+    motor.setEncoder('1664', '1664', False, True)
+    reply(motor, 'SETENC', 'OK,1664,1664,0,1,0,0,0,0')
+    motor.target('20', '-20')
+    reply(motor, 'TARGET', 'OK,1,0,1,0,2000,-2000,0,0,500')
+
+    # 模拟板端重启后的当前上限和死区。
+    motor.deadzone = [50, 50, 50, 50]
+    motor.pid = dict.fromkeys(('A', 'B'), [2000, 6000, 0, 200, 20000])
+    motor.restore()
+    sent = []
+    worker._send_bytes = sent.append
+    for action, body in (
+        ('TARGET', 'OK,1,0,1,0,0,0,0,0,500'),
+        ('SETDZ', 'OK,39,39,39,39'),
+        ('SETPID', 'OK,A,1800,5000,0,40,12000,B,1800,5000,0,40,12000'),
+        ('SETDZ', 'OK,20,25,30,35'),
+        ('SETENC', 'OK,1664,1664,0,1,0,0,0,0'),
+        ('TARGET', 'OK,1,0,1,0,2000,-2000,0,0,500'),
+    ):
+        worker._send_motor_request()
+        reply(motor, action, body)
+    assert sent[0].endswith(b',TARGET,0,0\n')
+    assert sent[1].endswith(b',SETDZ,39,39,39,39\n')
+    assert sent[2].endswith(b',SETPID,AB,1800,5000,0,40,12000\n')
+    assert sent[-1].endswith(b',TARGET,2000,-2000\n')
+    assert motor.pending is None and not motor.view['heartbeat']
+    assert motor.local_config()['targets'] == [2000, -2000]
+
+
+def test_legacy_asymmetric_pid_requires_explicit_choice(tmp_path):
+    _, motor = ready_link(tmp_path)
+    motor.save_config({'pid': {'A': [1800, 5000, 0, 150, 12000],
+                                'B': [2000, 6000, 0, 200, 20000]}})
+    assert motor.view['legacyConflict']
+    motor.restore()
+    assert motor.pending is None
+    motor.restore('A')
+    reply(motor, 'TARGET', 'OK,1,0,1,0,0,0,0,0,500')
+    reply(motor, 'SETPID', 'OK,A,1800,5000,0,150,12000,B,1800,5000,0,150,12000')
+    reply(motor, 'TARGET', 'OK,1,0,1,0,0,0,0,0,500')
+    assert motor.local_config()['shared_pid'] == [1800, 5000, 0, 150, 12000]
+    assert not motor.view['legacyConflict']
+
+
+def test_saved_profiles_can_be_read_after_disconnect_and_restart(tmp_path):
+    worker, motor = ready_link(tmp_path)
+    motor.setPid('1.8', '5', '0', '150', '120')
+    reply(motor, 'SETPID', 'OK,A,1800,5000,0,150,12000,B,1800,5000,0,150,12000')
+    motor.link(False)
+    offline = MotorControlModel(worker)
+    offline.settings = QSettings(str(tmp_path / 'motor.ini'), QSettings.Format.IniFormat)
+    offline.settings.setValue('434f4d32/next', '7')
+    assert offline.savedProfiles() == {'COM_TEST': {'shared_pid': [1800, 5000, 0, 150, 12000]}}
+    assert not offline.view['canTune']
+
+
+def test_apply_and_save_waits_for_apply_ok(tmp_path):
+    worker, motor = ready_link(tmp_path)
+    motor.setDeadzone('45', '48', '52', '55', True)
+    assert worker._motor_command[0].endswith(b',SETDZ,45,48,52,55\n')
+    reply(motor, 'SETDZ', 'ERR,6')
+    assert motor.pending is None
+    assert '保存请求未发送' in motor.view['saveStatus']
+
+    motor.setDeadzone('45', '48', '52', '55', True)
+    reply(motor, 'SETDZ', 'OK,45,48,52,55')
+    assert worker._motor_command[0].endswith(b',SAVE\n')
+    request, _, started = motor.pending
+    motor.receive(f'MCTL,1,{request},SAVE,OK,4,2', started + .2)
+    assert '相同记录' in motor.view['saveStatus']
+    assert not motor.view['late']
+    assert '上电使用默认值' in motor.view['storeText']
+    assert motor.local_config()['deadzone'] == [45, 48, 52, 55]
+
+
+def test_save_timeout_requires_matching_record(tmp_path):
+    _, motor = ready_link(tmp_path)
+    motor.saveBoard()
+    request, action, _ = motor.pending
+    motor.pending = (request, action, time.monotonic() - .50)
+    motor.tick()
+    assert motor.pending[1] == 'SAVE'
+    motor.pending = (request, action, time.monotonic() - 1.01)
+    motor.tick()
+    assert motor.pending[0] != request
+    reply(motor, 'GETSTORE', f'OK,2,1,1,1,0,{request-1}')
+    assert '未能确认本次' in motor.view['saveStatus']
+
+    motor.saveBoard()
+    request, action, _ = motor.pending
+    motor.pending = (request, action, time.monotonic() - 1.01)
+    motor.tick()
+    reply(motor, 'GETSTORE', f'OK,2,1,2,1,0,{request}')
+    assert '已核实板端保存成功' in motor.view['saveStatus']
+
+
+def test_reboot_checks_all_persisted_fields(tmp_path):
+    _, motor = ready_link(tmp_path)
+    motor.saveBoard()
+    motor.receive('BOOT IMU_CAL_V1 init=0 code=0', time.monotonic())
+    reply(motor, 'STATUS', 'OK,1,0,1,0,0,0,0,0,500')
+    reply(motor, 'GETPID', 'OK,A,2000,6000,0,200,20000,B,2000,6000,0,200,20000')
+    reply(motor, 'GETENC', 'OK,1664,1664,0,0,1,2,0,0')
+    reply(motor, 'GETDZ', 'OK,50,50,50,50')
+    reply(motor, 'GETSTORE', 'OK,1,1,1,0,0,0')
+    assert '读回参数与待保存值一致' in motor.view['saveStatus']
+    assert motor.view['board']['a'] == 0 and not motor.view['heartbeat']
+
+
+def test_legacy_storage_probe_keeps_ram_tuning(tmp_path):
+    _, motor = ready_link(tmp_path)
+    motor.query()
+    reply(motor, 'STATUS', 'OK,1,0,1,0,0,0,0,0,500')
+    reply(motor, 'GETPID', 'OK,A,2000,6000,0,200,20000,B,2000,6000,0,200,20000')
+    reply(motor, 'GETENC', 'OK,1664,1664,0,0,0,0,0,0')
+    reply(motor, 'GETDZ', 'OK,50,50,50,50')
+    reply(motor, 'GETSTORE', 'ERR,4')
+    assert motor.view['canTune'] and not motor.view['canSave']
+
+
+def test_linear_speed_target_and_limit_use_existing_wire_units(tmp_path):
+    worker, motor = ready_link(tmp_path)
+    motor.target('20', '-20', True)
+    assert worker._motor_command[0].endswith(b',TARGET,5876,-5876\n')
+    reply(motor, 'TARGET', 'OK,1,0,1,0,5876,-5876,0,0,500')
+    motor.target('68.100', '0', True)
+    assert motor.pending is None
+    motor.target(motor.speedText(20000), motor.speedText(-20000), True)
+    assert worker._motor_command[0].endswith(b',TARGET,20000,-20000\n')
+    reply(motor, 'TARGET', 'OK,1,0,1,0,20000,-20000,0,0,500')
+    motor.setPid('2', '6', '0', '200', motor.speedText(20000), False, True)
+    assert worker._motor_command[0].endswith(b',SETPID,AB,2000,6000,0,200,20000\n')
+
+
+def test_pid_protocol_upper_bounds_and_large_deadzone_values(tmp_path):
+    worker, motor = ready_link(tmp_path)
+
+    motor.setPid('2', '6', '0', '1000', '655.35')
+    assert worker._motor_command[0].endswith(b',SETPID,AB,2000,6000,0,1000,65535\n')
+    reply(motor, 'SETPID',
+          'OK,A,2000,6000,0,1000,65535,B,2000,6000,0,1000,65535')
+    assert motor.pid['A'] == [2000, 6000, 0, 1000, 65535]
+
+
+    motor.setDeadzone('250', '250', '250', '250')
+    assert worker._motor_command[0].endswith(b',SETDZ,250,250,250,250\n')
+    reply(motor, 'SETDZ', 'OK,250,250,250,250')
+    assert motor.deadzone == [250, 250, 250, 250]
+
+    motor.issue('GETDZ')
+    reply(motor, 'GETDZ', 'OK,250,251,252,253')
+    assert motor.deadzone == [250, 251, 252, 253]
+
+    motor.issue('GETPID')
+    rid, action, started = motor.pending
+    motor.receive(
+        f'MCTL,1,{rid},{action},OK,A,2000,6000,0,1000,65535,B,2000,6000,0,1000,65535',
+        started + .012,
+    )
+    assert motor.pid['A'] == [2000, 6000, 0, 1000, 65535]
+
+
+def test_control_latency_reports_host_and_round_trip_segments(tmp_path):
+    _, motor = ready_link(tmp_path)
+    motor.target('20', '-20')
+    request, action, started = motor.pending
+    sent_at = started + .004
+    received_at = sent_at + .009
+
+    motor.receive(
+        f'MCTL,1,{request},{action},OK,1,0,1,0,2000,-2000,0,0,500',
+        received_at,
+        sent_at,
+    )
+
+    assert motor.latency.startswith('TARGET · 总 13.00 ms')
+    assert '主机 4.00 ms + 链路/板端 9.00 ms' in motor.latency
+    assert not motor.late
+
+    motor.target('21', '-21')
+    request, action, started = motor.pending
+    sent_at = started + .005
+    motor.receive(
+        f'MCTL,1,{request},{action},OK,1,0,1,0,2100,-2100,0,0,500',
+        sent_at + .060,
+        sent_at,
+    )
+    assert motor.late
+    assert '超过 50 ms' in motor.latency
+
+
+def test_target_and_connection_revisions_track_ack_and_link_changes(tmp_path):
+    _, motor = ready_link(tmp_path)
+    initial_target_revision = motor.view['targetRevision']
+    initial_connection_revision = motor.view['connectionRevision']
+
+    motor.target('5', '-5')
+    reply(motor, 'TARGET', 'OK,1,0,1,0,500,-500,0,0,500')
+    assert motor.view['targetRevision'] == initial_target_revision + 1
+
+    motor.link(False, 'COM_TEST')
+    assert motor.view['connectionRevision'] == initial_connection_revision + 1
+    assert not motor.view['targetPending']
+
+
+def test_board_speed_snapshot_uses_wire_values_and_hides_invalid_feedback(tmp_path):
+    worker, motor = ready_link(tmp_path)
+    motor.readSpeed()
+    assert worker._motor_command[0].endswith(b',GETSPEED\n')
+    reply(motor, 'GETSPEED', 'OK,6499,12500,1,65,200000,39270,7854,-200000,-39270,-7854')
+    data = motor.view['speedSnapshot']
+    assert (data['targetA'], data['rawA'], data['filteredA']) == ('20.0000', '3.9270', '0.7854')
+    assert (data['targetB'], data['rawB'], data['filteredB']) == ('-20.0000', '-3.9270', '-0.7854')
+    assert (data['sampleUs'], data['intervalUs'], data['wheelMm']) == ('6499', '12500', 65)
+    motor.readSpeed()
+    reply(motor, 'GETSPEED', 'OK,6499,12500,2,65,200000,0,0,-200000,0,0')
+    assert motor.view['speedSnapshot']['filteredB'] == '—'
+    assert '过期' in motor.view['speedStatus']
+
+
+def test_board_speed_query_failure_leaves_motor_control_available(tmp_path):
+    _, motor = ready_link(tmp_path)
+    motor.readSpeed()
+    reply(motor, 'GETSPEED', 'ERR,4')
+    assert motor.view['canTarget']
+    assert '不支持' in motor.view['speedStatus']
+    motor.readSpeed()
+    rid, action, _ = motor.pending
+    motor.pending = (rid, action, time.monotonic() - 1)
+    motor.tick()
+    assert motor.pending is None and motor.view['canTarget']
+    assert '超时' in motor.view['speedStatus']
+
+
+def test_ramp_to_zero_keeps_running_until_drive_stop(tmp_path):
+    worker, motor = ready_link(tmp_path)
+    motor.decelerate()
+    assert motor.pending is None
+    motor.target('20', '20', True)
+    reply(motor, 'TARGET', 'OK,1,0,1,0,5876,5876,0,0,500')
+    assert '待机' in motor.view['message']
+    motor.start()
+    reply(motor, 'START', 'OK,1,1,1,0,5876,5876,0,0,500')
+    motor.decelerate()
+    assert worker._motor_command[0].endswith(b',TARGET,0,0\n')
+    reply(motor, 'TARGET', 'OK,1,1,1,0,0,0,42,44,500')
+    assert '按斜坡减速' in motor.view['message']
+    assert motor.view['board']['run'] == 1 and motor.view['heartbeat']
+    motor.stop()
+    assert worker._motor_stop.endswith(b',STOP\n')
+    reply(motor, 'STOP', 'OK,1,0,1,0,0,0,0,0,500')
+    assert '驱动已关闭' in motor.view['message']
+    assert not motor.view['heartbeat']

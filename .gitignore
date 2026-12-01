@@ -1,0 +1,40 @@
+# Python / Qt Quick host
+.venv/
+**/.venv/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+**/.pytest_cache/
+logs/
+**/logs/
+*.jsonl
+*.rx.bin
+direct_latency_*.json
+*.qtd
+qt_quick_version/tmp_verify/
+qt_quick_version/preview*.png
+qt_quick_version/debug.png
+
+# CCS / SysConfig build output
+Debug/
+**/Debug/
+Release/
+**/Release/
+*.out
+*.hex
+*.map
+*.obj
+*.o
+*.d
+*.aux
+.launches/
+**/.launches/
+syscfg/
+**/syscfg/
+
+# Temporary and operating system files
+*.diff
+*.patch
+.DS_Store
+Thumbs.db

@@ -1,0 +1,735 @@
+#include "motor.h"
+
+#include <math.h>
+#include <stdio.h>
+
+/* 地猛星核心板丝印对应拓展板 J1/J2 排母，也可从等网的 J3/J4 引出。
+ * J_CTRL-1..7 依次接 B19/A02/A23/A27/B20/B24/A22。
+ * 走 IO 扩展排针时依次接 J3-12/J3-15/J4-6/J4-2/J3-13/J3-14/J4-7。 */
+const MotorConfig Motor_BoardConfig = {
+    .pwma = {TIMG6, DL_TIMER_CC_1_INDEX, IOMUX_PINCM47, IOMUX_PINCM47_PF_TIMG6_CCP1, CPUCLK_FREQ},
+    .ain1 = {GPIOB, DL_GPIO_PIN_20, IOMUX_PINCM48},
+    .ain2 = {GPIOB, DL_GPIO_PIN_24, IOMUX_PINCM52},
+    .pwmb = {TIMG7, DL_TIMER_CC_1_INDEX, IOMUX_PINCM45, IOMUX_PINCM45_PF_TIMG7_CCP1, CPUCLK_FREQ},
+    .bin1 = {GPIOA, DL_GPIO_PIN_23, IOMUX_PINCM53},
+    .bin2 = {GPIOA, DL_GPIO_PIN_2, IOMUX_PINCM7},
+    .stby = {GPIOA, DL_GPIO_PIN_27, IOMUX_PINCM60},
+};
+
+typedef enum {
+    MOTOR_REVERSE = -1,
+    MOTOR_COAST = 0,
+    MOTOR_FORWARD = 1,
+    MOTOR_BRAKE = 2,
+} MotorMode;
+
+typedef struct {
+    MotorPwm pwm;
+    MotorGpio in1;
+    MotorGpio in2;
+    bool invert;
+    MotorMode mode;
+} MotorChannel;
+
+static MotorChannel motor_a;
+static MotorChannel motor_b;
+static MotorGpio standby;
+static bool initialized;
+static bool enabled;
+
+static bool valid_gpio(MotorGpio gpio)
+{
+    return (gpio.port == GPIOA || gpio.port == GPIOB) && gpio.pin != 0U &&
+           (gpio.pin & (gpio.pin - 1U)) == 0U && gpio.iomux <= IOMUX_PINCM60;
+}
+
+static bool valid_pwm(MotorPwm pwm)
+{
+    if (pwm.timer != TIMA0 && pwm.timer != TIMA1 && pwm.timer != TIMG0 &&
+        pwm.timer != TIMG6 && pwm.timer != TIMG7 && pwm.timer != TIMG8) {
+        return false;
+    }
+    DL_TIMER_CC_INDEX last = pwm.timer == TIMA0 ? DL_TIMER_CC_3_INDEX : DL_TIMER_CC_1_INDEX;
+    return (unsigned)pwm.cc <= (unsigned)last && pwm.iomux <= IOMUX_PINCM60 &&
+           pwm.function > 1U && pwm.function <= 15U &&
+           pwm.bus_hz >= MOTOR_PWM_HZ * MOTOR_MAX_DUTY &&
+           pwm.bus_hz <= CPUCLK_FREQ && (pwm.bus_hz % MOTOR_PWM_HZ) == 0U;
+}
+
+static bool valid_config(const MotorConfig *config)
+{
+    if (!config || !valid_pwm(config->pwma) || !valid_pwm(config->pwmb)) {
+        return false;
+    }
+    if (config->pwma.timer == config->pwmb.timer &&
+        (config->pwma.cc == config->pwmb.cc || config->pwma.bus_hz != config->pwmb.bus_hz)) {
+        return false;
+    }
+
+    const MotorGpio gpios[] = {config->ain1, config->ain2, config->bin1, config->bin2, config->stby};
+    const uint32_t muxes[] = {config->pwma.iomux, config->pwmb.iomux, config->ain1.iomux,
+                             config->ain2.iomux, config->bin1.iomux, config->bin2.iomux,
+                             config->stby.iomux};
+    for (unsigned i = 0; i < sizeof gpios / sizeof gpios[0]; ++i) {
+        if (!valid_gpio(gpios[i])) {
+            return false;
+        }
+        for (unsigned j = 0; j < i; ++j) {
+            if (gpios[i].port == gpios[j].port && gpios[i].pin == gpios[j].pin) {
+                return false;
+            }
+        }
+    }
+    for (unsigned i = 0; i < sizeof muxes / sizeof muxes[0]; ++i) {
+        for (unsigned j = 0; j < i; ++j) {
+            if (muxes[i] == muxes[j]) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static void init_low(MotorGpio gpio)
+{
+    DL_GPIO_clearPins(gpio.port, gpio.pin);
+    DL_GPIO_initDigitalOutput(gpio.iomux);
+    DL_GPIO_enableOutput(gpio.port, gpio.pin);
+}
+
+static void force_pwm(MotorPwm pwm, DL_TIMER_FORCE_OUT force)
+{
+    DL_Timer_overrideCCPOut(pwm.timer, force, DL_TIMER_FORCE_CMPL_OUT_DISABLED, pwm.cc);
+}
+
+static void init_timer(MotorPwm pwm, uint32_t outputs)
+{
+    const DL_Timer_ClockConfig clock = {
+        .clockSel = DL_TIMER_CLOCK_BUSCLK,
+        .divideRatio = DL_TIMER_CLOCK_DIVIDE_1,
+        .prescale = 0,
+    };
+    const DL_Timer_PWMConfig config = {
+        .pwmMode = DL_TIMER_PWM_MODE_EDGE_ALIGN,
+        .period = pwm.bus_hz / MOTOR_PWM_HZ,
+        .isTimerWithFourCC = (pwm.timer == TIMA0),
+        .startTimer = DL_TIMER_STOP,
+    };
+    DL_Timer_reset(pwm.timer);
+    DL_Timer_enablePower(pwm.timer);
+    delay_cycles(POWER_STARTUP_DELAY);
+    DL_Timer_setClockConfig(pwm.timer, &clock);
+    DL_Timer_initPWMMode(pwm.timer, &config);
+    DL_Timer_enableClock(pwm.timer);
+    DL_Timer_setCCPDirection(pwm.timer, outputs);
+}
+
+static void init_channel(MotorChannel *channel)
+{
+    MotorPwm pwm = channel->pwm;
+    DL_Timer_setCaptCompUpdateMethod(pwm.timer, DL_TIMER_CC_UPDATE_METHOD_ZERO_EVT, pwm.cc);
+    force_pwm(pwm, DL_TIMER_FORCE_OUT_HIGH); /* IN1=IN2=0，滑行。 */
+    DL_GPIO_initPeripheralOutputFunction(pwm.iomux, pwm.function);
+}
+
+bool Motor_Init(const MotorConfig *config)
+{
+    if (initialized || !valid_config(config)) {
+        return false;
+    }
+
+    standby = config->stby;
+    motor_a = (MotorChannel){config->pwma, config->ain1, config->ain2, config->invert_a, MOTOR_COAST};
+    motor_b = (MotorChannel){config->pwmb, config->bin1, config->bin2, config->invert_b, MOTOR_COAST};
+    init_low(standby);
+    init_low(motor_a.in1);
+    init_low(motor_a.in2);
+    init_low(motor_b.in1);
+    init_low(motor_b.in2);
+
+    uint32_t output_a = DL_TIMER_CC0_OUTPUT << (unsigned)motor_a.pwm.cc;
+    uint32_t output_b = DL_TIMER_CC0_OUTPUT << (unsigned)motor_b.pwm.cc;
+    bool shared_timer = motor_a.pwm.timer == motor_b.pwm.timer;
+    init_timer(motor_a.pwm, shared_timer ? output_a | output_b : output_a);
+    if (!shared_timer) {
+        init_timer(motor_b.pwm, output_b);
+    }
+    init_channel(&motor_a);
+    init_channel(&motor_b);
+    DL_Timer_startCounter(motor_a.pwm.timer);
+    if (!shared_timer) {
+        DL_Timer_startCounter(motor_b.pwm.timer);
+    }
+    initialized = true;
+    return true;
+}
+
+static void apply_output(MotorChannel *channel, MotorMode mode, uint32_t duty)
+{
+    MotorPwm pwm = channel->pwm;
+    bool changed = mode != channel->mode;
+    if (changed) {
+        /* 先压低 PWM，再更新两个方向位，避免沿用上一方向的占空比。 */
+        DL_Timer_setCaptCompActUpdateMethod(pwm.timer, DL_TIMER_CCACT_UPDATE_METHOD_IMMEDIATE, pwm.cc);
+        force_pwm(pwm, DL_TIMER_FORCE_OUT_LOW);
+        DL_GPIO_clearPins(channel->in1.port, channel->in1.pin);
+        DL_GPIO_clearPins(channel->in2.port, channel->in2.pin);
+        if (mode == MOTOR_FORWARD || mode == MOTOR_BRAKE) {
+            DL_GPIO_setPins(channel->in1.port, channel->in1.pin);
+        }
+        if (mode == MOTOR_REVERSE || mode == MOTOR_BRAKE) {
+            DL_GPIO_setPins(channel->in2.port, channel->in2.pin);
+        }
+        channel->mode = mode;
+    }
+    if (mode == MOTOR_COAST) {
+        if (changed) {
+            force_pwm(pwm, DL_TIMER_FORCE_OUT_HIGH);
+        }
+        return;
+    }
+    if (mode == MOTOR_BRAKE) {
+        return;
+    }
+
+    uint32_t period = pwm.bus_hz / MOTOR_PWM_HZ;
+    uint32_t high_ticks = (period * duty) / MOTOR_MAX_DUTY;
+    /* 递减计数，LOAD 时置高，向下匹配时拉低。100% 时比较值在计数范围外。 */
+    uint32_t compare = high_ticks == period ? period : period - 1U - high_ticks;
+    DL_Timer_setCaptureCompareValue(pwm.timer, compare, pwm.cc);
+    if (changed) {
+        /* 先提交新比较值。PWM 解除强制低电平与比较值都在周期边界生效。 */
+        DL_Timer_setCaptCompActUpdateMethod(pwm.timer, DL_TIMER_CCACT_UPDATE_METHOD_ZERO_EVT, pwm.cc);
+        force_pwm(pwm, DL_TIMER_FORCE_OUT_DISABLED);
+    }
+}
+
+static void set_duty(MotorChannel *channel, int32_t duty)
+{
+    if (duty > MOTOR_MAX_DUTY) {
+        duty = MOTOR_MAX_DUTY;
+    } else if (duty < -MOTOR_MAX_DUTY) {
+        duty = -MOTOR_MAX_DUTY;
+    }
+    if (channel->invert) {
+        duty = -duty;
+    }
+    if (duty > 0) {
+        apply_output(channel, MOTOR_FORWARD, (uint32_t)duty);
+    } else if (duty < 0) {
+        apply_output(channel, MOTOR_REVERSE, (uint32_t)-duty);
+    } else {
+        apply_output(channel, MOTOR_COAST, 0U);
+    }
+}
+
+void Motor_Enable(bool enable)
+{
+    if (!initialized || enabled == enable) {
+        return;
+    }
+    if (enable) {
+        DL_GPIO_setPins(standby.port, standby.pin);
+    } else {
+        DL_GPIO_clearPins(standby.port, standby.pin);
+        apply_output(&motor_a, MOTOR_COAST, 0U);
+        apply_output(&motor_b, MOTOR_COAST, 0U);
+    }
+    enabled = enable;
+}
+
+void Motor_SetSpeed(int32_t duty_a, int32_t duty_b)
+{
+    if (enabled) {
+        set_duty(&motor_a, duty_a);
+        set_duty(&motor_b, duty_b);
+    }
+}
+
+void Motor_Stop(void)
+{
+    if (enabled) {
+        apply_output(&motor_a, MOTOR_BRAKE, 0U);
+        apply_output(&motor_b, MOTOR_BRAKE, 0U);
+    }
+}
+
+#define FEEDBACK_TIMEOUT_US 500000U
+#define SPEED_ACCEL_RPM_PER_S 120.0f
+#define SPEED_DECEL_RPM_PER_S 180.0f
+#define SPEED_REVERSE_MAX_RPM 5.0f
+#define PWM_RISE_PERMILLE_PER_S 800.0f
+#define PWM_FALL_PERMILLE_PER_S 600.0f
+#define HEADING_MAX_AGE_US 30000U
+#define HEADING_KP_RPM_PER_DEG 0.22f
+#define HEADING_KD_RPM_PER_DPS 0.08f
+#define HEADING_MAX_TRIM_RPM 3.0f
+#define HEADING_MAX_TRIM_RATIO 0.25f
+
+typedef struct {
+    float reference_rpm;
+    float integral;
+    float last_measurement;
+    float pwm;
+    uint32_t feedback_wait_us;
+    int32_t feedback_progress;
+    int32_t duty;
+    int feedback_direction;
+    bool has_measurement;
+} SpeedPid;
+
+static MotorSpeedConfig speed_config;
+static SpeedPid pid_a, pid_b;
+static float target_a, target_b;
+static uint32_t last_host_us;
+static MotorSpeedFault speed_fault;
+static MotorSpeedSample latest_speed;
+static bool speed_initialized, speed_running;
+
+static struct {
+    float yaw_deg, gz_dps;
+    uint32_t sample_us, attitude_losses;
+    bool valid;
+} heading;
+static MotorHeadingMode heading_mode;
+static float heading_start_deg;
+static uint32_t heading_start_losses;
+
+static float limit_float(float value, float low, float high)
+{
+    if (value < low) {
+        return low;
+    }
+    if (value > high) {
+        return high;
+    }
+    return value;
+}
+
+static bool valid_pid(MotorSpeedPidConfig pid)
+{
+    return isfinite(pid.kp) && pid.kp >= 0.0f &&
+           isfinite(pid.ki) && pid.ki >= 0.0f &&
+           isfinite(pid.kd) && pid.kd >= 0.0f &&
+           (pid.kp > 0.0f || pid.ki > 0.0f) &&
+           pid.duty_limit > 0U && pid.duty_limit <= MOTOR_MAX_DUTY &&
+           isfinite(pid.rpm_limit) && pid.rpm_limit > 0.0f &&
+           pid.rpm_limit <= MOTOR_MAX_TARGET_CRPM / 100.0f;
+}
+
+static bool valid_deadzone(MotorDeadzone deadzone, uint16_t duty_limit)
+{
+    return deadzone.a_forward < duty_limit && deadzone.a_reverse < duty_limit &&
+           deadzone.b_forward < duty_limit && deadzone.b_reverse < duty_limit;
+}
+
+bool Motor_SpeedInit(const MotorSpeedConfig *config, uint32_t now_us)
+{
+    if (!initialized || enabled || !config || !valid_pid(config->pid) ||
+        !valid_deadzone(config->deadzone, config->pid.duty_limit) ||
+        config->host_timeout_us < ENCODER_SPEED_MAX_GAP_US ||
+        config->host_timeout_us > INT32_MAX || !Encoder_SpeedInit(&config->encoder, now_us)) {
+        return false;
+    }
+    speed_config = *config;
+    pid_a = (SpeedPid){0};
+    pid_b = (SpeedPid){0};
+    target_a = 0.0f;
+    target_b = 0.0f;
+    speed_fault = MOTOR_SPEED_FAULT_NONE;
+    heading_mode = MOTOR_HEADING_OFF;
+    latest_speed = (MotorSpeedSample){0};
+    speed_initialized = true;
+    return true;
+}
+
+static EncoderSpeedStatus current_encoder_status(uint32_t now_us)
+{
+    if (latest_speed.encoder_status == ENCODER_SPEED_READY &&
+        now_us - latest_speed.speed.time_us > ENCODER_SPEED_MAX_GAP_US) {
+        return ENCODER_SPEED_GAP;
+    }
+    return latest_speed.encoder_status;
+}
+
+bool Motor_SpeedReadState(uint32_t now_us, MotorSpeedState *state)
+{
+    if (!speed_initialized || !state) {
+        return false;
+    }
+    EncoderSpeedStatus status = current_encoder_status(now_us);
+    *state = (MotorSpeedState){
+        .running = speed_running, .feedback_ready = status == ENCODER_SPEED_READY,
+        .encoder_status = status,
+        .fault = speed_fault, .target_a_rpm = target_a, .target_b_rpm = target_b,
+        .duty_a = pid_a.duty, .duty_b = pid_b.duty,
+    };
+    return true;
+}
+
+bool Motor_SpeedReadLatest(uint32_t now_us, MotorSpeedSample *sample)
+{
+    if (!speed_initialized || !sample) {
+        return false;
+    }
+    *sample = latest_speed;
+    sample->encoder_status = current_encoder_status(now_us);
+    return true;
+}
+
+bool Motor_SpeedReadConfig(MotorSpeedConfig *config)
+{
+    if (!speed_initialized || !config) {
+        return false;
+    }
+    *config = speed_config;
+    return true;
+}
+
+bool Motor_SpeedSetPid(const MotorSpeedPidConfig *pid)
+{
+    if (!speed_initialized || enabled || !pid || !valid_pid(*pid) ||
+        !valid_deadzone(speed_config.deadzone, pid->duty_limit) ||
+        fabsf(target_a) > pid->rpm_limit || fabsf(target_b) > pid->rpm_limit) {
+        return false;
+    }
+    speed_config.pid = *pid;
+    pid_a = (SpeedPid){0};
+    pid_b = (SpeedPid){0};
+    return true;
+}
+
+bool Motor_SpeedSetDeadzone(const MotorDeadzone *deadzone)
+{
+    if (!speed_initialized || enabled || !deadzone ||
+        !valid_deadzone(*deadzone, speed_config.pid.duty_limit)) {
+        return false;
+    }
+    speed_config.deadzone = *deadzone;
+    return true;
+}
+
+bool Motor_SpeedSetEncoder(const EncoderSpeedConfig *config, bool invert_a, bool invert_b, uint32_t now_us)
+{
+    if (!speed_initialized || enabled || !config ||
+        !isfinite(config->counts_per_rev_1) || config->counts_per_rev_1 < 1.0f ||
+        !isfinite(config->counts_per_rev_2) || config->counts_per_rev_2 < 1.0f) {
+        return false;
+    }
+    if (!Encoder_SpeedInit(config, now_us)) {
+        return false;
+    }
+    Encoder_SetPolarity(invert_a, invert_b);
+    /* Polarity changes can negate counts, so capture the baseline again. The
+     * successful initialization above establishes that the encoder is ready. */
+    (void)Encoder_SpeedInit(config, now_us);
+    speed_config.encoder = *config;
+    latest_speed = (MotorSpeedSample){0};
+    return true;
+}
+
+static int target_direction(float target)
+{
+    return (target > 0.0f) - (target < 0.0f);
+}
+
+static bool heading_can_hold(float a, float b)
+{
+    return a > 0.0f && a == b;
+}
+
+void Motor_SpeedSetHeading(float yaw_deg, float gz_dps, uint32_t sample_us,
+                           uint32_t attitude_losses, bool valid)
+{
+    heading.yaw_deg = yaw_deg;
+    heading.gz_dps = gz_dps;
+    heading.sample_us = sample_us;
+    heading.attitude_losses = attitude_losses;
+    heading.valid = valid;
+}
+
+static bool heading_is_fresh(uint32_t now_us)
+{
+    return heading.valid && now_us - heading.sample_us <= HEADING_MAX_AGE_US &&
+           isfinite(heading.yaw_deg) && isfinite(heading.gz_dps);
+}
+
+bool Motor_SpeedSetTargets(float target_a_rpm, float target_b_rpm)
+{
+    if (!speed_initialized || !isfinite(target_a_rpm) || !isfinite(target_b_rpm) ||
+        fabsf(target_a_rpm) > speed_config.pid.rpm_limit ||
+        fabsf(target_b_rpm) > speed_config.pid.rpm_limit) {
+        return false;
+    }
+    target_a = target_a_rpm;
+    target_b = target_b_rpm;
+    if (speed_running && !heading_can_hold(target_a, target_b)) {
+        heading_mode = MOTOR_HEADING_OFF;
+    }
+    return true;
+}
+
+bool Motor_SpeedSetTargetsMps(float target_a_mps, float target_b_mps)
+{
+    return Motor_SpeedSetTargets(Encoder_MpsToRpm(target_a_mps), Encoder_MpsToRpm(target_b_mps));
+}
+
+bool Motor_SpeedStart(uint32_t now_us)
+{
+    if (!speed_initialized || enabled || current_encoder_status(now_us) != ENCODER_SPEED_READY) {
+        return false;
+    }
+    last_host_us = now_us;
+    speed_fault = MOTOR_SPEED_FAULT_NONE;
+    heading_mode = MOTOR_HEADING_OFF;
+    if (heading_can_hold(target_a, target_b)) {
+        if (heading_is_fresh(now_us)) {
+            heading_start_deg = heading.yaw_deg;
+            heading_start_losses = heading.attitude_losses;
+            heading_mode = MOTOR_HEADING_HOLD;
+        } else {
+            heading_mode = MOTOR_HEADING_UNAVAILABLE;
+        }
+    }
+    speed_running = true;
+    Motor_Enable(true);
+    return true;
+}
+
+void Motor_SpeedStop(void)
+{
+    if (speed_running) {
+        Motor_Enable(false);
+        speed_running = false;
+    }
+    pid_a = (SpeedPid){0};
+    pid_b = (SpeedPid){0};
+    heading_mode = MOTOR_HEADING_OFF;
+}
+
+static void speed_stop_with_fault(MotorSpeedFault fault)
+{
+    Motor_SpeedStop();
+    speed_fault = fault;
+}
+
+void Motor_SpeedLinkLost(void)
+{
+    if (speed_running) {
+        speed_stop_with_fault(MOTOR_SPEED_FAULT_HOST_TIMEOUT);
+    }
+}
+
+bool Motor_SpeedKeepAlive(uint32_t now_us)
+{
+    if (!speed_running) {
+        return false;
+    }
+    if (now_us - last_host_us >= speed_config.host_timeout_us) {
+        speed_stop_with_fault(MOTOR_SPEED_FAULT_HOST_TIMEOUT);
+        return false;
+    }
+    last_host_us = now_us;
+    return true;
+}
+
+static bool feedback_timed_out(SpeedPid *pid, float target, int32_t delta, uint32_t elapsed)
+{
+    if (target == 0.0f && pid->reference_rpm == 0.0f) {
+        pid->feedback_progress = 0;
+        pid->feedback_wait_us = 0U;
+        return false;
+    }
+    int direction = (pid->duty > 0) - (pid->duty < 0);
+    if (direction != pid->feedback_direction || direction == 0) {
+        pid->feedback_direction = direction;
+        pid->feedback_progress = 0;
+        pid->feedback_wait_us = 0U;
+    }
+    if (direction == 0) {
+        return false;
+    }
+    /* A forward edge that only cancels a backward edge is not progress. */
+    int64_t progress = (int64_t)pid->feedback_progress + (int64_t)delta * direction;
+    if (progress > 0) {
+        pid->feedback_progress = 0;
+        pid->feedback_wait_us = 0U;
+        return false;
+    }
+    pid->feedback_progress = progress < INT32_MIN ? INT32_MIN : (int32_t)progress;
+    pid->feedback_wait_us += elapsed;
+    return pid->feedback_wait_us >= FEEDBACK_TIMEOUT_US;
+}
+
+static float ramp_reference(float current, float requested, float raw, float filtered, float seconds)
+{
+    int direction = target_direction(requested);
+    if (current != 0.0f && direction != target_direction(current)) {
+        requested = 0.0f;
+    } else if (current == 0.0f &&
+               (raw * (float)direction < -SPEED_REVERSE_MAX_RPM ||
+                filtered * (float)direction < -SPEED_REVERSE_MAX_RPM)) {
+        /* Wheels that are still coasting against the requested direction wait at zero. */
+        return 0.0f;
+    }
+
+    float rate = fabsf(requested) > fabsf(current) ? SPEED_ACCEL_RPM_PER_S : SPEED_DECEL_RPM_PER_S;
+    float step = rate * seconds;
+    float difference = requested - current;
+    return fabsf(difference) <= step ? requested : current + limit_float(difference, -step, step);
+}
+
+static bool speed_pid_step(SpeedPid *pid, float requested, float raw, float measured, float seconds,
+                           uint16_t forward_min, uint16_t reverse_min)
+{
+    /* Drain the old output before changing direction at a zero reference. */
+    if (pid->reference_rpm != 0.0f || pid->pwm == 0.0f) {
+        pid->reference_rpm = ramp_reference(pid->reference_rpm, requested, raw, measured, seconds);
+    }
+    int direction = target_direction(pid->reference_rpm);
+    const float limit = (float)speed_config.pid.duty_limit;
+    const float pwm_floor = limit_float(pid->pwm - PWM_FALL_PERMILLE_PER_S * seconds, 0.0f, limit);
+    const float pwm_ceiling = limit_float(pid->pwm + PWM_RISE_PERMILLE_PER_S * seconds, 0.0f, limit);
+    if (direction == 0) {
+        int32_t duty = (int32_t)(pwm_floor + 0.5f);
+        if (duty == 0) {
+            *pid = (SpeedPid){0};
+        } else {
+            pid->pwm = pwm_floor;
+            pid->duty = pid->duty < 0 ? -duty : duty;
+        }
+        return true;
+    }
+    const MotorSpeedPidConfig config = speed_config.pid;
+    measured *= (float)direction;
+    float error = fabsf(pid->reference_rpm) - measured;
+    float pd = config.kp * error;
+    if (pid->has_measurement) {
+        pd -= config.kd * ((measured - pid->last_measurement) / seconds);
+    }
+    float increment = config.ki * error * seconds;
+    if (!isfinite(pd) || !isfinite(increment)) {
+        return false;
+    }
+
+    float minimum = direction > 0 ? (float)forward_min : (float)reverse_min;
+    /* PID can trim below the calibrated starting duty without switching it off at zero error. */
+    float output = minimum + pd + pid->integral;
+    if (increment > 0.0f) {
+        increment = limit_float(increment, 0.0f, limit_float(pwm_ceiling - output, 0.0f, limit));
+    } else {
+        increment = limit_float(increment, -limit_float(output - pwm_floor, 0.0f, limit), 0.0f);
+    }
+    pid->integral = limit_float(pid->integral + increment, -limit, limit);
+    pid->last_measurement = measured;
+    pid->has_measurement = true;
+    pid->pwm = limit_float(minimum + pd + pid->integral, pwm_floor, pwm_ceiling);
+    pid->duty = direction * (int32_t)(pid->pwm + 0.5f);
+    return true;
+}
+
+bool Motor_SpeedUpdate(uint32_t now_us, MotorSpeedSample *sample)
+{
+    if (!speed_initialized) {
+        return false;
+    }
+    if (speed_running && now_us - last_host_us >= speed_config.host_timeout_us) {
+        speed_stop_with_fault(MOTOR_SPEED_FAULT_HOST_TIMEOUT);
+    }
+    EncoderSpeedSample speed;
+    EncoderSpeedStatus status = Encoder_SpeedUpdate(now_us, &speed);
+    if (status == ENCODER_SPEED_WAIT) {
+        return false;
+    }
+    float heading_error = 0.0f, heading_trim = 0.0f;
+    if (speed_running) {
+        float seconds = (float)speed.interval_us * 0.000001f;
+        if (status != ENCODER_SPEED_READY) {
+            speed_stop_with_fault(status == ENCODER_SPEED_GAP ?
+                MOTOR_SPEED_FAULT_SAMPLE_GAP : MOTOR_SPEED_FAULT_ENCODER);
+        } else if (feedback_timed_out(&pid_a, target_a, speed.delta_1, speed.interval_us)) {
+            speed_stop_with_fault(MOTOR_SPEED_FAULT_FEEDBACK_A);
+        } else if (feedback_timed_out(&pid_b, target_b, speed.delta_2, speed.interval_us)) {
+            speed_stop_with_fault(MOTOR_SPEED_FAULT_FEEDBACK_B);
+        } else if (heading_mode == MOTOR_HEADING_HOLD &&
+                   (!heading_is_fresh(now_us) || heading.attitude_losses != heading_start_losses)) {
+            Motor_SpeedStop();
+            heading_mode = MOTOR_HEADING_LOST;
+        } else {
+            if (heading_mode == MOTOR_HEADING_HOLD) {
+                heading_error = remainderf(heading.yaw_deg - heading_start_deg, 360.0f);
+                const float limit = fminf(HEADING_MAX_TRIM_RPM,
+                    fminf(HEADING_MAX_TRIM_RATIO * target_a, speed_config.pid.rpm_limit - target_a));
+                /* This chassis shows positive yaw when B advances faster than A. */
+                heading_trim = limit_float(HEADING_KP_RPM_PER_DEG * heading_error +
+                    HEADING_KD_RPM_PER_DPS * heading.gz_dps, -limit, limit);
+            }
+            if (!speed_pid_step(&pid_a, target_a + heading_trim, speed.rpm_1, speed.filtered_rpm_1,
+                                seconds, speed_config.deadzone.a_forward, speed_config.deadzone.a_reverse) ||
+                !speed_pid_step(&pid_b, target_b - heading_trim, speed.rpm_2, speed.filtered_rpm_2,
+                                seconds, speed_config.deadzone.b_forward, speed_config.deadzone.b_reverse)) {
+                speed_stop_with_fault(MOTOR_SPEED_FAULT_PID);
+                heading_error = heading_trim = 0.0f;
+            } else {
+                Motor_SetSpeed(pid_a.duty, pid_b.duty);
+            }
+        }
+    }
+    latest_speed = (MotorSpeedSample){
+        .speed = speed, .encoder_status = status,
+        .target_a_rpm = target_a, .target_b_rpm = target_b,
+        .reference_a_rpm = pid_a.reference_rpm, .reference_b_rpm = pid_b.reference_rpm,
+        .duty_a = pid_a.duty, .duty_b = pid_b.duty,
+        .running = speed_running, .fault = speed_fault,
+        .heading_mode = heading_mode, .heading_sample_us = heading.sample_us,
+        .heading_error_deg = heading_error, .heading_trim_rpm = heading_trim,
+    };
+    if (sample) *sample = latest_speed;
+    return true;
+}
+
+static bool format_rpm(float rpm, char field[11])
+{
+    if (!isfinite(rpm) || fabsf(rpm) > 100000.0f) {
+        return false;
+    }
+    unsigned long cents = (unsigned long)(fabsf(rpm) * 100.0f + 0.5f);
+    int length = snprintf(field, 11, "%s%lu.%02lu", rpm < 0.0f && cents != 0 ? "-" : "",
+                          cents / 100UL, cents % 100UL);
+    return length > 0 && length < 11;
+}
+
+uint16_t Motor_SpeedFormatTelemetry(const MotorSpeedSample *sample, uint32_t sequence,
+                                   char *output, uint16_t capacity)
+{
+    if (!output || capacity == 0U) {
+        return 0;
+    }
+    output[0] = '\0';
+    if (!sample || (unsigned)sample->encoder_status > ENCODER_SPEED_INVALID_TRANSITION ||
+        (unsigned)sample->fault > MOTOR_SPEED_FAULT_PID ||
+        sample->duty_a < -MOTOR_MAX_DUTY || sample->duty_a > MOTOR_MAX_DUTY ||
+        sample->duty_b < -MOTOR_MAX_DUTY || sample->duty_b > MOTOR_MAX_DUTY) {
+        return 0;
+    }
+    char rpm[6][11];
+    const float values[] = {
+        sample->target_a_rpm, sample->speed.rpm_1, sample->speed.filtered_rpm_1,
+        sample->target_b_rpm, sample->speed.rpm_2, sample->speed.filtered_rpm_2,
+    };
+    for (unsigned i = 0; i < sizeof values / sizeof values[0]; ++i) {
+        if (!format_rpm(values[i], rpm[i])) {
+            return 0;
+        }
+    }
+
+    int length = snprintf(output, capacity, "MPID,1,%lu,%lu,%lu,%u,%u,%u,%s,%s,%s,%ld,%s,%s,%s,%ld\n",
+        (unsigned long)sequence, (unsigned long)sample->speed.time_us, (unsigned long)sample->speed.interval_us,
+        sample->running ? 1U : 0U, (unsigned)sample->encoder_status, (unsigned)sample->fault,
+        rpm[0], rpm[1], rpm[2], (long)sample->duty_a, rpm[3], rpm[4], rpm[5], (long)sample->duty_b);
+    if (length <= 0 || length >= capacity || length > (int)MOTOR_SPEED_LINE_MAX) {
+        output[0] = '\0';
+        return 0;
+    }
+    return (uint16_t)length;
+}

@@ -1,0 +1,368 @@
+/* UART1 PA8/PA9, 460800 8N1. TIMG12 supplies the IMU and motor timebase. */
+#include "ti_msp_dl_config.h"
+#include "hardware/IMU660RB/imu660rb_calibration_protocol.h"
+#include "hardware/grayscale/grayscale.h"
+#include "hardware/IMU660RB/imu660rb_uart_tx_queue.h"
+#include "hardware/motor.h"
+#include "motor_test_protocol.h"
+#include <stdio.h>
+#include <string.h>
+
+#define RX_SIZE 512U
+#define RX_ERROR_MASK (DL_UART_ERROR_OVERRUN | DL_UART_ERROR_BREAK | DL_UART_ERROR_PARITY | DL_UART_ERROR_FRAMING)
+static volatile uint8_t rx[RX_SIZE];
+static volatile unsigned rx_head, rx_tail;
+static volatile bool rx_fault_pending;
+static volatile uint32_t rx_hw_errors, rx_buffer_full;
+static ImuTxQueue tx;
+static Imu660rb imu;
+static ImuCalProtocol protocol;
+static MotorTestProtocol motor_protocol;
+static MotorStore motor_store;
+static uint32_t previous_ticks, time_us, remaining_ticks;
+static uint32_t motor_sequence, motor_frames_queued;
+static uint32_t gray_started_us;
+
+/* WHEELTEC MG370 Hall: 13 pulses per motor shaft turn, x4, 32:1 gearbox. */
+#define MG370_COUNTS_PER_REV (13U * 4U * 32U)
+static const MotorSpeedConfig motor_speed_config = {
+    .encoder = {MG370_COUNTS_PER_REV, MG370_COUNTS_PER_REV, ENCODER_SPEED_FILTER_DEFAULT_US},
+    .pid = {.kp = 2.0f, .ki = 6.0f, .duty_limit = MOTOR_MAX_DUTY,
+            .rpm_limit = MOTOR_MAX_TARGET_CRPM / 100.0f},
+    /* 台架起始值，正反转最小有效占空比分别实测后设定。 */
+    .deadzone = {.a_forward = 50, .a_reverse = 50, .b_forward = 50, .b_reverse = 50},
+    .host_timeout_us = MOTOR_SPEED_DEFAULT_TIMEOUT_US,
+};
+
+static void load_motor_config(MotorSpeedConfig *speed, EncoderConfig *encoder)
+{
+    MotorStore_Init(&motor_store, MotorStore_Mspm0Port());
+    *speed = motor_speed_config;
+    *encoder = Encoder_BoardConfig;
+    if (motor_store.slot < 0) return;
+    const MotorStoreValues *v = &motor_store.saved;
+    speed->pid = (MotorSpeedPidConfig){
+        .kp = (float)v->kp_m / 1000.0f, .ki = (float)v->ki_m / 1000.0f,
+        .kd = (float)v->kd_m / 1000.0f, .duty_limit = v->duty_limit,
+        .rpm_limit = (float)v->rpm_limit_crpm / 100.0f,
+    };
+    speed->deadzone = (MotorDeadzone){v->a_forward, v->a_reverse, v->b_forward, v->b_reverse};
+    speed->encoder.counts_per_rev_1 = (float)v->cpr_a;
+    speed->encoder.counts_per_rev_2 = (float)v->cpr_b;
+    encoder->invert_1 = (v->invert_mask & 1U) != 0U;
+    encoder->invert_2 = (v->invert_mask & 2U) != 0U;
+}
+
+static void clock_init(void)
+{
+    DL_TimerG_reset(TIMG12);
+    DL_TimerG_enablePower(TIMG12);
+    delay_cycles(16);
+    const DL_TimerG_ClockConfig clk = {
+        .clockSel = DL_TIMER_CLOCK_BUSCLK,
+        .divideRatio = DL_TIMER_CLOCK_DIVIDE_1, .prescale = 0
+    };
+    const DL_TimerG_TimerConfig cfg = {
+        .timerMode = DL_TIMER_TIMER_MODE_PERIODIC, .period = UINT32_MAX,
+        .startTimer = DL_TIMER_START,
+        .genIntermInt = DL_TIMER_INTERM_INT_DISABLED, .counterVal = 0
+    };
+    DL_TimerG_setClockConfig(TIMG12, &clk);
+    DL_TimerG_initTimerMode(TIMG12, &cfg);
+    DL_TimerG_enableClock(TIMG12);
+    previous_ticks = DL_TimerG_getTimerCount(TIMG12);
+}
+/* TIMG12 runs from MCLK (80MHz in this project). Carry fractional ticks;
+ * unlike an interrupt tick, elapsed time includes Flash interrupt masking. */
+static uint32_t micros(void)
+{
+    uint32_t current = DL_TimerG_getTimerCount(TIMG12);
+    uint32_t ticks = previous_ticks - current;
+    previous_ticks = current;
+    time_us += ticks / (CPUCLK_FREQ / 1000000U);
+    remaining_ticks += ticks % (CPUCLK_FREQ / 1000000U);
+    time_us += remaining_ticks / (CPUCLK_FREQ / 1000000U);
+    remaining_ticks %= CPUCLK_FREQ / 1000000U;
+    return time_us;
+}
+static void delay_ms(uint32_t ms)
+{
+    while (ms--) delay_cycles(CPUCLK_FREQ / 1000U);
+}
+static int send_line(void *ctx, const char *line, size_t length)
+{
+    (void)ctx;
+    return imu_tx_enqueue(&tx, true, line, length);
+}
+
+static int send_formatted(bool high, const char *line, size_t capacity, int length)
+{
+    if (length <= 0 || (size_t)length >= capacity) return 1;
+    return imu_tx_enqueue(&tx, high, line, (size_t)length);
+}
+
+static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
+{
+    MotorSpeedSample sample;
+    if (!Motor_SpeedUpdate(now, &sample)) {
+        return;
+    }
+    const bool stationary = !sample.running && sample.fault == MOTOR_SPEED_FAULT_NONE &&
+                            sample.encoder_status == ENCODER_SPEED_READY &&
+                            sample.duty_a == 0 && sample.duty_b == 0 &&
+                            sample.speed.delta_1 == 0 && sample.speed.delta_2 == 0;
+    imu660rb_set_stationary_hint(&imu, sample.speed.time_us, stationary);
+    uint16_t length = Motor_SpeedFormatTelemetry(&sample, motor_sequence++, line, capacity);
+    if (length != 0U && imu_tx_enqueue(&tx, false, line, length) == 0) {
+        ++motor_frames_queued;
+    }
+    static MotorHeadingMode reported_heading;
+    static uint32_t last_heading_us;
+    if (sample.heading_mode != reported_heading ||
+        (sample.heading_mode == MOTOR_HEADING_HOLD && now - last_heading_us >= 50000U)) {
+        int n = snprintf(line, capacity, "MHD,1,%lu,%lu,%lu,%u,%ld,%ld\n",
+                         (unsigned long)(motor_sequence - 1U), (unsigned long)sample.speed.time_us,
+                         (unsigned long)sample.heading_sample_us, (unsigned)sample.heading_mode,
+                         (long)(sample.heading_error_deg * 100.0f),
+                         (long)(sample.heading_trim_rpm * 100.0f));
+        if (send_formatted(false, line, capacity, n) == 0) {
+            reported_heading = sample.heading_mode;
+            last_heading_us = now;
+        }
+    }
+}
+
+static void uart_service(void)
+{
+    for (unsigned n = 0; n < 32U && !DL_UART_Main_isTXFIFOFull(UART_1_INST); ++n) {
+        uint8_t c;
+        if (!imu_tx_pop(&tx, &c)) break;
+        DL_UART_Main_transmitData(UART_1_INST, c);
+    }
+    /* A loss invalidates the accumulated command. Discard through the next LF;
+     * never execute a suffix accidentally joined onto an earlier command. */
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    bool fault = rx_fault_pending;
+    if (fault) {
+        rx_tail = rx_head;
+        rx_fault_pending = false;
+        protocol.rx_length = 0;
+        protocol.rx_overflow = false;
+    }
+    __set_PRIMASK(primask);
+    static bool discard_line;
+    static bool line_start = true;
+    static bool motor_line;
+    if (fault) {
+        MotorTest_ResetInput(&motor_protocol);
+        Motor_SpeedLinkLost();
+        imu660rb_set_stationary_hint(&imu, micros(), false);
+        discard_line = true;
+        line_start = true;
+    }
+    for (unsigned n = 0; n < 64U && rx_tail != rx_head; ++n) {
+        uint8_t c = rx[rx_tail];
+        rx_tail = (rx_tail + 1U) % RX_SIZE;
+        /* Recheck after each byte; an ISR may detect a loss during draining. */
+        if (rx_fault_pending) break;
+        if (discard_line) {
+            if (c == '\n') discard_line = false;
+            continue;
+        }
+        if (line_start) motor_line = c == 'M';
+        line_start = c == '\n';
+        uint32_t now = micros();
+        if (motor_line) {
+            MotorTest_Receive(&motor_protocol, c, now,
+                              protocol.active || imu.calibration_state == IMU_CAL_SAMPLING,
+                              tx.high_count < IMU_TX_HIGH_SLOTS);
+            if (line_start) {
+                MotorSpeedState state;
+                if (!Motor_SpeedReadState(now, &state) || state.running) {
+                    imu660rb_set_stationary_hint(&imu, now, false);
+                }
+            }
+        } else {
+            if (line_start) {
+                MotorSpeedState state;
+                protocol.motor_running = Motor_SpeedReadState(now, &state) && state.running;
+            }
+            imu_cal_protocol_receive(&protocol, &c, 1, now);
+        }
+    }
+}
+void UART_1_INST_IRQHandler(void)
+{
+    /* Keep ISR bounded; parsing and Flash operations stay in the foreground. */
+    for (unsigned n = 0; n < 16U && !DL_UART_Main_isRXFIFOEmpty(UART_1_INST); ++n) {
+        uint32_t data = UART_1_INST->RXDATA; /* Read data/error flags once. */
+        if (data & RX_ERROR_MASK) {
+            ++rx_hw_errors;
+            rx_fault_pending = true;
+        }
+        if (rx_fault_pending) continue;
+        unsigned next = (rx_head + 1U) % RX_SIZE;
+        if (next == rx_tail) {
+            ++rx_buffer_full;
+            rx_fault_pending = true;
+            continue;
+        }
+        rx[rx_head] = (uint8_t)data;
+        rx_head = next;
+    }
+    DL_UART_Main_clearInterruptStatus(UART_1_INST,
+        DL_UART_MAIN_INTERRUPT_RX | DL_UART_MAIN_INTERRUPT_RX_TIMEOUT_ERROR);
+    /* A byte may arrive during the clear, or remain after the bounded drain. */
+    if (!DL_UART_Main_isRXFIFOEmpty(UART_1_INST))
+        NVIC_SetPendingIRQ(UART_1_INST_INT_IRQN);
+}
+static void uart_rx_init(void)
+{
+    DL_UART_Main_disable(UART_1_INST);
+    DL_UART_Main_enableFIFOs(UART_1_INST);
+    DL_UART_Main_setRXFIFOThreshold(UART_1_INST, DL_UART_RX_FIFO_LEVEL_ONE_ENTRY);
+    while (!DL_UART_Main_isRXFIFOEmpty(UART_1_INST)) (void)DL_UART_Main_receiveData(UART_1_INST);
+    DL_UART_Main_clearInterruptStatus(UART_1_INST,
+        DL_UART_MAIN_INTERRUPT_RX | DL_UART_MAIN_INTERRUPT_RX_TIMEOUT_ERROR);
+    DL_UART_Main_enableInterrupt(UART_1_INST,
+        DL_UART_MAIN_INTERRUPT_RX | DL_UART_MAIN_INTERRUPT_RX_TIMEOUT_ERROR);
+    NVIC_ClearPendingIRQ(UART_1_INST_INT_IRQN);
+    NVIC_EnableIRQ(UART_1_INST_INT_IRQN);
+    DL_UART_Main_enable(UART_1_INST);
+}
+
+int main(void)
+{
+    static char line[192];
+    uint32_t sequence = 0, gray_sequence = 0;
+    uint32_t last_imu = 0, last_gray = 0, last_stats = 0, last_motor_stats = 0;
+    uint32_t reported_high = 0, reported_low = 0;
+    uint32_t reported_hw_errors = 0, reported_rx_full = 0;
+    SYSCFG_DL_init();
+    clock_init();
+    /* Hold STBY low before probing Flash. Only configuration is restored. */
+    bool motor_ready = Motor_Init(&Motor_BoardConfig);
+    MotorSpeedConfig boot_speed;
+    EncoderConfig boot_encoder;
+    load_motor_config(&boot_speed, &boot_encoder);
+    motor_ready = motor_ready && Encoder_Init(&boot_encoder);
+    ImuPort port = imu660rb_mspm0_port(delay_ms);
+    int init_result = imu660rb_init(&imu, &port);
+    imu_cal_protocol_init(&protocol, &imu, send_line, NULL);
+    imu_cal_protocol_set_init_result(&protocol, init_result);
+    MotorTest_Init(&motor_protocol, send_line, NULL, boot_encoder.invert_1, boot_encoder.invert_2, &motor_store);
+    uart_rx_init();
+    motor_ready = motor_ready && Motor_SpeedInit(&boot_speed, micros());
+    int length = snprintf(line, sizeof line, "BOOT IMU_CAL_V1 init=%d code=%u\nIERR,1,0,%u,%d\n", init_result,
+        (unsigned)imu_cal_error_from_result(init_result), (unsigned)imu_cal_error_from_result(init_result), init_result);
+    (void)send_formatted(true, line, sizeof line, length);
+    length = snprintf(line, sizeof line, "LOG MPID_V1 init=%u counts_per_rev_a=%u counts_per_rev_b=%u scale=UNVERIFIED\n",
+                      motor_ready ? 1U : 0U, (unsigned)boot_speed.encoder.counts_per_rev_1,
+                      (unsigned)boot_speed.encoder.counts_per_rev_2);
+    (void)send_formatted(true, line, sizeof line, length);
+    for (;;) {
+        uint32_t now = micros();
+        /* Operator must keep the module stationary after requesting START.
+         * No claim of an independently measured vehicle stop state is made. */
+        if (imu.ready) imu_cal_protocol_note_sample(&protocol, imu660rb_poll(&imu, now, true));
+        imu_cal_protocol_update(&protocol, micros());
+        if (motor_ready) {
+            Motor_SpeedSetHeading(imu.yaw_continuous_deg, imu.gyro_dps[2], imu.euler_cache_us,
+                                  imu.attitude_losses, imu.ready && imu.calibrated &&
+                                  imu.attitude_valid && imu.euler_cache_valid &&
+                                  imu.calibration_state != IMU_CAL_SAMPLING);
+        }
+        uart_service();
+        now = micros();
+        if (motor_ready) motor_telemetry_service(now, line, sizeof line);
+        if (imu.ready && (uint32_t)(now - last_imu) >= 10000U) {
+            last_imu += ((uint32_t)(now - last_imu) / 10000U) * 10000U;
+            uint16_t n = imu660rb_format_telemetry(&imu, sequence, line, sizeof line);
+            if (n && imu_tx_enqueue(&tx, false, line, n) == 0) ++sequence;
+        }
+        if ((uint32_t)(now - last_gray) >= 50000U) {
+            last_gray += ((uint32_t)(now - last_gray) / 50000U) * 50000U;
+            if (grayscale_start()) gray_started_us = now;
+        }
+        uint8_t gray;
+        if (grayscale_poll(micros(), &gray)) {
+            if (tx.low_count < IMU_TX_LOW_SLOTS) {
+                char bits[9];
+                for (unsigned i = 0; i < 8U; ++i) bits[i] = (char)('0' + ((gray >> i) & 1U));
+                bits[8] = '\0';
+                length = snprintf(line, sizeof line, "GRAY X1..X8=%s LOG seq=%lu uptime_ms=%lu\n",
+                                  bits, (unsigned long)gray_sequence, (unsigned long)(gray_started_us / 1000U));
+                if (send_formatted(false, line, sizeof line, length) == 0) ++gray_sequence;
+            } else {
+                /* Count the report skipped before enqueue in the existing ITX statistic. */
+                ++tx.low_dropped;
+            }
+        }
+        if ((uint32_t)(now - last_stats) >= 1000000U) {
+            last_stats = now;
+            uint32_t hw=rx_hw_errors, full=rx_buffer_full;
+            if (hw != reported_hw_errors || full != reported_rx_full) {
+                length = snprintf(line, sizeof line, "IRX,1,0,%lu,%lu\n",
+                                  (unsigned long)hw, (unsigned long)full);
+                if (length > 0 && (size_t)length < sizeof line) {
+                    size_t used = (size_t)length;
+                    if (hw != 0U) {
+                        int appended = snprintf(line + used, sizeof line - used,
+                                                "IERR,1,0,%u,%lu\n",
+                                                (unsigned)IMU_E_UART_RX_ERROR, (unsigned long)hw);
+                        if (appended > 0 && (size_t)appended < sizeof line - used) used += (size_t)appended;
+                        else used = sizeof line;
+                    }
+                    if (full != 0U && used < sizeof line) {
+                        int appended = snprintf(line + used, sizeof line - used,
+                                                "IERR,1,0,%u,%lu\n",
+                                                (unsigned)IMU_E_UART_RX_FULL, (unsigned long)full);
+                        if (appended > 0 && (size_t)appended < sizeof line - used) used += (size_t)appended;
+                        else used = sizeof line;
+                    }
+                    if (used < sizeof line && send_formatted(true, line, sizeof line, (int)used) == 0) {
+                        reported_hw_errors = hw;
+                        reported_rx_full = full;
+                    }
+                }
+            }
+            if (reported_high != tx.high_dropped || reported_low != tx.low_dropped) {
+                uint32_t h=tx.high_dropped, l=tx.low_dropped;
+                length = snprintf(line, sizeof line, "ITX,1,0,%lu,%lu\n",
+                                  (unsigned long)h, (unsigned long)l);
+                if (length > 0 && (size_t)length < sizeof line) {
+                    size_t used = (size_t)length;
+                    if (h != 0U) {
+                        int appended = snprintf(line + used, sizeof line - used,
+                                                "IERR,1,0,%u,%lu\n",
+                                                (unsigned)IMU_E_TX_HIGH_FULL, (unsigned long)h);
+                        if (appended > 0 && (size_t)appended < sizeof line - used) used += (size_t)appended;
+                        else used = sizeof line;
+                    }
+                    if (l != 0U && used < sizeof line) {
+                        int appended = snprintf(line + used, sizeof line - used,
+                                                "IERR,1,0,%u,%lu\n",
+                                                (unsigned)IMU_E_TX_LOW_DROPPED, (unsigned long)l);
+                        if (appended > 0 && (size_t)appended < sizeof line - used) used += (size_t)appended;
+                        else used = sizeof line;
+                    }
+                    if (used < sizeof line && send_formatted(true, line, sizeof line, (int)used) == 0) {
+                        reported_high = h;
+                        reported_low = l;
+                    }
+                }
+            }
+        }
+        /* If all periodic reports lined up, wait for an available slot. */
+        if (motor_ready && (uint32_t)(now - last_motor_stats) >= 1000000U &&
+            tx.low_count < IMU_TX_LOW_SLOTS) {
+            length = snprintf(line, sizeof line, "MPIDSTAT,1,%lu,%lu,%lu,%lu\n", (unsigned long)now,
+                              (unsigned long)motor_sequence, (unsigned long)motor_frames_queued,
+                              (unsigned long)(uint32_t)(motor_sequence - motor_frames_queued));
+            if (send_formatted(false, line, sizeof line, length) == 0) {
+                last_motor_stats = now;
+            }
+        }
+    }
+}

@@ -1,0 +1,406 @@
+#include "motor_test_protocol.h"
+#include "hardware/motor.h"
+
+#include <stdio.h>
+#include <string.h>
+
+typedef enum {
+    MCTL_BAD_FORMAT = 1, MCTL_BAD_VERSION = 2, MCTL_OLD_ID = 3, MCTL_BAD_ACTION = 4,
+    MCTL_NOT_READY = 5, MCTL_RANGE = 6, MCTL_RUNNING = 7, MCTL_IMU_BUSY = 8,
+    MCTL_FEEDBACK = 9, MCTL_ZERO_TARGET = 10,
+    MCTL_FLASH_ERASE = MOTOR_STORE_ERASE_ERROR, MCTL_FLASH_PROGRAM = MOTOR_STORE_PROGRAM_ERROR,
+    MCTL_FLASH_READ = MOTOR_STORE_READ_ERROR, MCTL_FLASH_VERIFY = MOTOR_STORE_VERIFY_ERROR,
+    MCTL_FLASH_VERSION = MOTOR_STORE_VERSION_ERROR,
+} MotorTestError;
+
+typedef enum {
+    UNKNOWN, STATUS, GETPID, SETPID, TARGET, START, STOP, PING, GETENC, SETENC, GETDZ, SETDZ, SAVE, GETSTORE, GETSPEED,
+} MotorTestAction;
+
+static const char *const actions[] = {
+    "UNKNOWN", "STATUS", "GETPID", "SETPID", "TARGET", "START", "STOP", "PING", "GETENC", "SETENC",
+    "GETDZ", "SETDZ", "SAVE", "GETSTORE", "GETSPEED",
+};
+
+static bool number(const char *text, uint32_t *value)
+{
+    if (!*text) return false;
+    uint32_t n = 0;
+    while (*text) {
+        unsigned digit = (unsigned)(*text++ - '0');
+        if (digit > 9U || n > (UINT32_MAX - digit) / 10U) return false;
+        n = n * 10U + digit;
+    }
+    *value = n;
+    return true;
+}
+
+static bool centirpm(const char *text, float *rpm)
+{
+    bool negative = *text == '-';
+    uint32_t n;
+    if (!number(text + negative, &n) || n > MOTOR_MAX_TARGET_CRPM) return false;
+    *rpm = (float)n / (negative ? -100.0f : 100.0f);
+    return true;
+}
+
+static long scaled(float value, float scale)
+{
+    return (long)(value * scale + (value < 0.0f ? -0.5f : 0.5f));
+}
+
+static MotorTestAction parse_action(const char *text)
+{
+    for (unsigned i = 1; i < sizeof actions / sizeof actions[0]; ++i) {
+        if (strcmp(actions[i], text) == 0) return (MotorTestAction)i;
+    }
+    return UNKNOWN;
+}
+
+static void emit(MotorTestProtocol *p, const char *reply)
+{
+    if (p->send && *reply) (void)p->send(p->context, reply, strlen(reply));
+}
+
+static void format_error(char *out, size_t size, uint32_t id, MotorTestAction action, MotorTestError error)
+{
+    (void)snprintf(out, size, "MCTL,1,%lu,%s,ERR,%u\n",
+                   (unsigned long)id, actions[action], (unsigned)error);
+}
+
+static void reject(MotorTestProtocol *p, uint32_t id, MotorTestAction action, MotorTestError error)
+{
+    char out[48];
+    format_error(out, sizeof out, id, action, error);
+    emit(p, out);
+}
+
+static void state_reply(char *out, size_t size, uint32_t id, MotorTestAction action, uint32_t now_us)
+{
+    MotorSpeedState state = {0};
+    MotorSpeedConfig config = {0};
+    bool ready = Motor_SpeedReadState(now_us, &state) && Motor_SpeedReadConfig(&config);
+    (void)snprintf(out, size,
+        "MCTL,1,%lu,%s,OK,%u,%u,%u,%u,%ld,%ld,%ld,%ld,%lu\n",
+        (unsigned long)id, actions[action], ready ? 1U : 0U, state.running ? 1U : 0U,
+        (unsigned)state.encoder_status, (unsigned)state.fault,
+        scaled(state.target_a_rpm, 100.0f), scaled(state.target_b_rpm, 100.0f),
+        (long)state.duty_a, (long)state.duty_b, (unsigned long)(config.host_timeout_us / 1000U));
+}
+
+static void pid_reply(MotorTestProtocol *p, uint32_t id, MotorTestAction action, MotorSpeedPidConfig pid)
+{
+    long kp = scaled(pid.kp, 1000.0f), ki = scaled(pid.ki, 1000.0f), kd = scaled(pid.kd, 1000.0f);
+    long rpm_limit = scaled(pid.rpm_limit, 100.0f);
+    (void)snprintf(p->last_reply, sizeof p->last_reply,
+        "MCTL,1,%lu,%s,OK,A,%ld,%ld,%ld,%u,%ld,B,%ld,%ld,%ld,%u,%ld\n",
+        (unsigned long)id, actions[action],
+        kp, ki, kd, (unsigned)pid.duty_limit, rpm_limit,
+        kp, ki, kd, (unsigned)pid.duty_limit, rpm_limit);
+}
+
+static void encoder_reply(MotorTestProtocol *p, uint32_t id, MotorTestAction action, const MotorSpeedConfig *c)
+{
+    EncoderSnapshot count = {0};
+    (void)Encoder_Read(&count);
+    (void)snprintf(p->last_reply, sizeof p->last_reply,
+        "MCTL,1,%lu,%s,OK,%ld,%ld,%u,%u,%ld,%ld,%lu,%lu\n",
+        (unsigned long)id, actions[action], scaled(c->encoder.counts_per_rev_1, 1.0f),
+        scaled(c->encoder.counts_per_rev_2, 1.0f), p->invert_a ? 1U : 0U, p->invert_b ? 1U : 0U,
+        (long)count.count_1, (long)count.count_2, (unsigned long)count.invalid_1, (unsigned long)count.invalid_2);
+}
+
+static MotorTestError write_pid(const char *const *f)
+{
+    uint32_t kp, ki, kd, duty, rpm;
+    if (strcmp(f[4], "AB") || !number(f[5], &kp) ||
+        !number(f[6], &ki) || !number(f[7], &kd) || !number(f[8], &duty) || !number(f[9], &rpm)) {
+        return MCTL_BAD_FORMAT;
+    }
+    if (kp > 20000U || ki > 50000U || kd > 1000U || (kp == 0U && ki == 0U) ||
+        duty < 1U || duty > MOTOR_MAX_DUTY || rpm < 100U || rpm > MOTOR_MAX_TARGET_CRPM) {
+        return MCTL_RANGE;
+    }
+    const MotorSpeedPidConfig pid = {
+        .kp = (float)kp / 1000.0f, .ki = (float)ki / 1000.0f, .kd = (float)kd / 1000.0f,
+        .duty_limit = (uint16_t)duty, .rpm_limit = (float)rpm / 100.0f,
+    };
+    return Motor_SpeedSetPid(&pid) ? 0 : MCTL_RANGE;
+}
+
+static MotorTestError write_deadzone(const char *const *f, MotorSpeedConfig *c)
+{
+    uint32_t values[4];
+    for (unsigned i = 0; i < sizeof values / sizeof values[0]; ++i) {
+        if (!number(f[4 + i], &values[i])) return MCTL_BAD_FORMAT;
+        if (values[i] >= c->pid.duty_limit) return MCTL_RANGE;
+    }
+    const MotorDeadzone deadzone = {
+        .a_forward = (uint16_t)values[0], .a_reverse = (uint16_t)values[1],
+        .b_forward = (uint16_t)values[2], .b_reverse = (uint16_t)values[3],
+    };
+    if (!Motor_SpeedSetDeadzone(&deadzone)) return MCTL_RANGE;
+    c->deadzone = deadzone;
+    return 0;
+}
+
+static MotorTestError write_encoder(MotorTestProtocol *p, const char *const *f,
+                                     MotorSpeedConfig *c, uint32_t now_us)
+{
+    uint32_t a, b, ia, ib;
+    if (!number(f[4], &a) || !number(f[5], &b) || !number(f[6], &ia) || !number(f[7], &ib)) {
+        return MCTL_BAD_FORMAT;
+    }
+    if (a < 100U || a > 10000U || b < 100U || b > 10000U || ia > 1U || ib > 1U) {
+        return MCTL_RANGE;
+    }
+    c->encoder.counts_per_rev_1 = (float)a;
+    c->encoder.counts_per_rev_2 = (float)b;
+    if (!Motor_SpeedSetEncoder(&c->encoder, ia != 0U, ib != 0U, now_us)) return MCTL_NOT_READY;
+    p->invert_a = ia != 0U;
+    p->invert_b = ib != 0U;
+    return 0;
+}
+
+static bool store_scaled(float value, float scale, uint16_t *stored)
+{
+    float units = value * scale;
+    if (!(units >= 0.0f && units <= (float)UINT16_MAX)) return false;
+    *stored = (uint16_t)(units + 0.5f);
+    return true;
+}
+
+static bool store_values(const MotorTestProtocol *p, const MotorSpeedConfig *c, MotorStoreValues *v)
+{
+    *v = (MotorStoreValues){
+        .duty_limit = c->pid.duty_limit,
+        .a_forward = c->deadzone.a_forward, .a_reverse = c->deadzone.a_reverse,
+        .b_forward = c->deadzone.b_forward, .b_reverse = c->deadzone.b_reverse,
+        .invert_mask = (uint16_t)(p->invert_a | (p->invert_b << 1)),
+    };
+    return store_scaled(c->pid.kp, 1000.0f, &v->kp_m) &&
+           store_scaled(c->pid.ki, 1000.0f, &v->ki_m) &&
+           store_scaled(c->pid.kd, 1000.0f, &v->kd_m) &&
+           store_scaled(c->pid.rpm_limit, 100.0f, &v->rpm_limit_crpm) &&
+           store_scaled(c->encoder.counts_per_rev_1, 1.0f, &v->cpr_a) &&
+           store_scaled(c->encoder.counts_per_rev_2, 1.0f, &v->cpr_b) &&
+           MotorStore_Validate(v);
+}
+
+static MotorTestError storage_command(MotorTestProtocol *p, uint32_t id, MotorTestAction action,
+                                      uint32_t now_us, bool imu_busy)
+{
+    MotorStore *store = p->store;
+    if (!store) return MCTL_NOT_READY;
+    MotorSpeedConfig config;
+    MotorSpeedState state;
+    bool ready = Motor_SpeedReadConfig(&config) && Motor_SpeedReadState(now_us, &state);
+    MotorStoreValues values;
+    bool valid = ready && store_values(p, &config, &values);
+    if (action == GETSTORE) {
+        bool matches = valid && MotorStore_Matches(store, &values);
+        (void)snprintf(p->last_reply, sizeof p->last_reply,
+            "MCTL,1,%lu,GETSTORE,OK,%u,%u,%lu,%u,%u,%lu\n", (unsigned long)id,
+            (unsigned)store->source, matches ? 1U : 0U, (unsigned long)store->sequence,
+            (unsigned)store->last_save_state, store->last_error, (unsigned long)store->last_save_id);
+        return 0;
+    }
+
+    MotorTestError error = 0;
+    store->last_save_id = id;
+    store->last_save_state = MOTOR_STORE_FAILED;
+    if (!ready) error = MCTL_NOT_READY;
+    else if (state.running) error = MCTL_RUNNING;
+    else if (imu_busy) error = MCTL_IMU_BUSY;
+    else if (!valid) error = MCTL_RANGE;
+    else error = (MotorTestError)MotorStore_Save(store, &values, &store->last_save_state);
+    store->last_error = (unsigned)error;
+    if (error) return error;
+    (void)snprintf(p->last_reply, sizeof p->last_reply, "MCTL,1,%lu,SAVE,OK,%lu,%u\n",
+        (unsigned long)id, (unsigned long)store->sequence, (unsigned)store->last_save_state);
+    return 0;
+}
+
+static MotorTestError speed_reply(MotorTestProtocol *p, uint32_t id, uint32_t now_us)
+{
+    MotorSpeedSample sample;
+    if (!Motor_SpeedReadLatest(now_us, &sample)) return MCTL_NOT_READY;
+    bool valid = sample.encoder_status == ENCODER_SPEED_READY;
+    const float rpm[] = {
+        sample.target_a_rpm, valid ? sample.speed.rpm_1 : 0.0f, valid ? sample.speed.filtered_rpm_1 : 0.0f,
+        sample.target_b_rpm, valid ? sample.speed.rpm_2 : 0.0f, valid ? sample.speed.filtered_rpm_2 : 0.0f,
+    };
+    long speed_um_s[6];
+    for (unsigned i = 0; i < sizeof rpm / sizeof rpm[0]; ++i) {
+        /* Match the MPID RPM range to keep the converted values in signed 32 bits. */
+        if (!(rpm[i] >= -100000.0f && rpm[i] <= 100000.0f)) return MCTL_RANGE;
+        speed_um_s[i] = scaled(Encoder_RpmToMps(rpm[i]), 1000000.0f);
+    }
+    (void)snprintf(p->last_reply, sizeof p->last_reply,
+        "MCTL,1,%lu,GETSPEED,OK,%lu,%lu,%u,%u,%ld,%ld,%ld,%ld,%ld,%ld\n",
+        (unsigned long)id, (unsigned long)sample.speed.time_us, (unsigned long)sample.speed.interval_us,
+        (unsigned)sample.encoder_status, ENCODER_WHEEL_DIAMETER_MM,
+        speed_um_s[0], speed_um_s[1], speed_um_s[2], speed_um_s[3], speed_um_s[4], speed_um_s[5]);
+    return 0;
+}
+
+static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction action,
+                              const char *const *fields, uint32_t now_us, bool imu_busy)
+{
+    if (action == STOP || action == STATUS) {
+        state_reply(p->last_reply, sizeof p->last_reply, id, action, now_us);
+        return 0;
+    }
+    if (action == SAVE || action == GETSTORE) {
+        return storage_command(p, id, action, now_us, imu_busy);
+    }
+    if (action == GETSPEED) {
+        return speed_reply(p, id, now_us);
+    }
+    MotorSpeedState state;
+    MotorSpeedConfig c;
+    if (!Motor_SpeedReadState(now_us, &state) || !Motor_SpeedReadConfig(&c)) return MCTL_NOT_READY;
+    if (action == TARGET) {
+        float a, b;
+        if (!centirpm(fields[4], &a) || !centirpm(fields[5], &b) ||
+            !Motor_SpeedSetTargets(a, b)) return MCTL_RANGE;
+    } else if (action == START) {
+        if (imu_busy) return MCTL_IMU_BUSY;
+        if (state.running) return MCTL_RUNNING;
+        if (!state.feedback_ready) return MCTL_FEEDBACK;
+        if (state.target_a_rpm == 0.0f && state.target_b_rpm == 0.0f) return MCTL_ZERO_TARGET;
+        if (!Motor_SpeedStart(now_us)) return MCTL_FEEDBACK;
+    } else if (action == GETPID || action == SETPID) {
+        if (action == SETPID) {
+            if (state.running) return MCTL_RUNNING;
+            MotorTestError error = write_pid(fields);
+            if (error) return error;
+            (void)Motor_SpeedReadConfig(&c);
+        }
+        pid_reply(p, id, action, c.pid);
+        return 0;
+    } else if (action == GETDZ || action == SETDZ) {
+        if (action == SETDZ) {
+            if (state.running) return MCTL_RUNNING;
+            MotorTestError error = write_deadzone(fields, &c);
+            if (error) return error;
+        }
+        (void)snprintf(p->last_reply, sizeof p->last_reply, "MCTL,1,%lu,%s,OK,%u,%u,%u,%u\n",
+            (unsigned long)id, actions[action], (unsigned)c.deadzone.a_forward, (unsigned)c.deadzone.a_reverse,
+            (unsigned)c.deadzone.b_forward, (unsigned)c.deadzone.b_reverse);
+        return 0;
+    } else if (action == GETENC || action == SETENC) {
+        if (action == SETENC) {
+            if (state.running) return MCTL_RUNNING;
+            MotorTestError error = write_encoder(p, fields, &c, now_us);
+            if (error) return error;
+        }
+        encoder_reply(p, id, action, &c);
+        return 0;
+    } else {
+        return MCTL_BAD_ACTION;
+    }
+    state_reply(p->last_reply, sizeof p->last_reply, id, action, now_us);
+    return 0;
+}
+
+static void command(MotorTestProtocol *p, uint32_t now_us, bool imu_busy, bool reply_slot)
+{
+    char line[sizeof p->input];
+    memcpy(line, p->input, p->length + 1U);
+    const char *fields[10] = {line};
+    unsigned count = 1;
+    bool extra = false;
+    for (char *q = line; *q; ++q) {
+        if (*q == ',') {
+            *q = '\0';
+            if (count == sizeof fields / sizeof fields[0]) {
+                extra = true;
+                break;
+            }
+            fields[count++] = q + 1;
+        }
+    }
+    uint32_t id, version;
+    if (count < 4U || strcmp(fields[0], "MCTL") || !number(fields[2], &id)) {
+        if (reply_slot) reject(p, 0, UNKNOWN, MCTL_BAD_FORMAT);
+        return;
+    }
+    MotorTestAction action = parse_action(fields[3]);
+    if (!number(fields[1], &version) || version != 1U) {
+        if (reply_slot) reject(p, id, action, MCTL_BAD_VERSION);
+        return;
+    }
+    if (action == PING) {
+        if (id == 0U && count == 4U && !extra) (void)Motor_SpeedKeepAlive(now_us);
+        else if (reply_slot) reject(p, id, action, MCTL_BAD_FORMAT);
+        return;
+    }
+    if (id == 0U) {
+        if (reply_slot) reject(p, id, action, MCTL_BAD_FORMAT);
+        return;
+    }
+    unsigned expected = 4U;
+    if (action == TARGET) expected = 6U;
+    if (action == SETPID) expected = 10U;
+    if (action == SETENC || action == SETDZ) expected = 8U;
+    bool valid_shape = !extra && count == expected;
+    /* STOP remains effective even if its ID is stale or the reply queue is full. */
+    if (action == STOP && valid_shape) Motor_SpeedStop();
+    if (!reply_slot) return;
+    if (id == p->last_id && strcmp(p->input, p->last_command) == 0) {
+        emit(p, p->last_reply);
+        return;
+    }
+    uint32_t advance = id - p->last_id;
+    if (p->last_id != 0U && (advance == 0U || advance >= 0x80000000U)) {
+        if (action == STOP && valid_shape) {
+            char reply[128];
+            state_reply(reply, sizeof reply, id, STOP, now_us);
+            emit(p, reply);
+        } else reject(p, id, action, MCTL_OLD_ID);
+        return;
+    }
+    p->last_id = id;
+    memcpy(p->last_command, p->input, p->length + 1U);
+    MotorTestError error = valid_shape ? execute(p, id, action, fields, now_us, imu_busy) : MCTL_BAD_FORMAT;
+    if (error) format_error(p->last_reply, sizeof p->last_reply, id, action, error);
+    emit(p, p->last_reply);
+}
+
+void MotorTest_Init(MotorTestProtocol *p, MotorTestSend send, void *context,
+                    bool invert_a, bool invert_b, MotorStore *store)
+{
+    *p = (MotorTestProtocol){
+        .send = send, .context = context, .invert_a = invert_a, .invert_b = invert_b, .store = store,
+    };
+}
+
+void MotorTest_ResetInput(MotorTestProtocol *p)
+{
+    p->length = 0;
+    p->overflow = false;
+}
+
+void MotorTest_Receive(MotorTestProtocol *p, uint8_t byte, uint32_t now_us,
+                       bool imu_busy, bool reply_slot)
+{
+    if (byte == '\n') {
+        if (p->overflow) {
+            if (reply_slot) reject(p, 0, UNKNOWN, MCTL_BAD_FORMAT);
+        } else if (p->length != 0U) {
+            if (p->input[p->length - 1U] == '\r') --p->length;
+            if (p->length != 0U) {
+                p->input[p->length] = '\0';
+                command(p, now_us, imu_busy, reply_slot);
+            }
+        }
+        MotorTest_ResetInput(p);
+    } else if (!p->overflow) {
+        if (p->length >= sizeof p->input - 1U || (byte < ' ' && byte != '\r') || byte > '~') {
+            p->overflow = true;
+        } else {
+            p->input[p->length++] = (char)byte;
+        }
+    }
+}

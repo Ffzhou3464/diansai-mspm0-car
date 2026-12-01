@@ -1,0 +1,369 @@
+"""QML 可绑定的串口状态；UI 只按定时器批量取有界队列。"""
+from __future__ import annotations
+
+import codecs
+import os
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot, QUrl
+from PySide6.QtGui import QDesktopServices
+from serial.tools import list_ports
+
+from backend.serial_worker import SerialWorker
+from models.imu_model import ImuModel
+from models.motor_model import MotorModel
+from models.motor_control_model import MotorControlModel
+from models.calibration_model import CalibrationModel
+from models.grayscale_model import GrayscaleModel
+
+
+def encode_payload(text: str, mode: str, ending: str) -> bytes:
+    """按旧版 UTF-8/HEX 与行尾规则生成串口载荷。"""
+    if mode == "HEX":
+        data = bytes.fromhex(text)
+    elif mode == "UTF-8":
+        data = text.encode("utf-8")
+    else:
+        raise ValueError("未知发送编码")
+    endings = {"无": b"", "LF": b"\n", "CRLF": b"\r\n"}
+    if ending not in endings:
+        raise ValueError("未知行尾设置")
+    return data + endings[ending]
+
+
+class SerialModel(QObject):
+    changed = Signal()
+    displayText = Signal(str)
+    notification = Signal(str)
+    logCleanupChanged = Signal()
+
+    BAUD_OPTIONS = ("9600", "57600", "115200", "230400", "460800")
+
+    def __init__(
+        self,
+        imu_model: ImuModel,
+        log_directory: Path,
+        *,
+        demo_mode: bool = False,
+        additional_log_directories: tuple[Path, ...] = (),
+    ) -> None:
+        super().__init__()
+        self._imu_model = imu_model
+        self._motor = MotorModel()
+        self._grayscale = GrayscaleModel()
+        self._worker = SerialWorker(log_directory, additional_log_directories=additional_log_directories)
+        self._motor_control = MotorControlModel(self._worker)
+        self._worker.motorControlReceived.connect(self._motor_control.receive)
+        self._calibration = CalibrationModel(self._worker)
+        self._worker.controlReceived.connect(self._calibration.receive)
+        self._worker.connectionChanged.connect(self._on_connection_changed)
+        self._worker.errorOccurred.connect(self._on_worker_error)
+        self._worker.writeCompleted.connect(self._on_write_completed)
+        self._worker.logPathChanged.connect(self._on_log_path_changed)
+        self._worker.logCleanupFinished.connect(self._on_log_cleanup_finished)
+        self._worker.start()
+
+        self._ports: list[str] = []
+        self._selected_port = ""
+        self._baud_rate = 460800
+        self._connected = False
+        self._connecting = False
+        self._status_text = "离线预览" if demo_mode else "未连接"
+        self._last_error = ""
+        self._log_path = ""
+        self._log_cleanup_busy = False
+        self._rx_bytes = 0
+        self._tx_bytes = 0
+        self._rx_rate = 0.0
+        self._display_paused = False
+        self._demo_mode = demo_mode
+        self._last_rate_time = time.monotonic()
+        self._rate_bytes = 0
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="backslashreplace")
+        self._timer = QTimer(self)
+        # 串口仍在独立线程采集与落盘；GUI 每 8 ms 合并批量解析显示队列。
+        self._timer.setInterval(8)
+        self._timer.timeout.connect(self.drain)
+        self._timer.start()
+        if not demo_mode:
+            self.refreshPorts()
+
+    @Property("QStringList", notify=changed)
+    def ports(self) -> list[str]:
+        return self._ports
+
+    @Property(QObject, constant=True)
+    def calibration(self) -> QObject:
+        return self._calibration
+
+    @Property(QObject, constant=True)
+    def motor(self) -> QObject:
+        return self._motor
+
+    @Property(QObject, constant=True)
+    def grayscale(self) -> QObject:
+        return self._grayscale
+
+    @Property(QObject, constant=True)
+    def motorControl(self) -> QObject:
+        return self._motor_control
+
+    @Property("QStringList", constant=True)
+    def baudOptions(self) -> list[str]:
+        return list(self.BAUD_OPTIONS)
+
+    @Property(str, notify=changed)
+    def selectedPort(self) -> str:
+        return self._selected_port
+
+    @Property(int, notify=changed)
+    def baudRate(self) -> int:
+        return self._baud_rate
+
+    @Property(bool, notify=changed)
+    def connected(self) -> bool:
+        return self._connected
+
+    @Property(bool, notify=changed)
+    def connecting(self) -> bool:
+        return self._connecting
+
+    @Property(str, notify=changed)
+    def statusText(self) -> str:
+        return self._status_text
+
+    @Property(str, notify=changed)
+    def lastError(self) -> str:
+        return self._last_error
+
+    @Property(str, notify=changed)
+    def logPath(self) -> str:
+        return self._log_path
+
+    @Property(bool, notify=logCleanupChanged)
+    def logCleanupBusy(self) -> bool:
+        return self._log_cleanup_busy
+
+    @Property(int, notify=changed)
+    def rxBytes(self) -> int:
+        return self._rx_bytes
+
+    @Property(int, notify=changed)
+    def txBytes(self) -> int:
+        return self._tx_bytes
+
+    @Property(float, notify=changed)
+    def rxRate(self) -> float:
+        return self._rx_rate
+
+    @Property(int, notify=changed)
+    def queueSize(self) -> int:
+        return self._worker.queue_size
+
+    @Property(bool, notify=changed)
+    def displayPaused(self) -> bool:
+        return self._display_paused
+
+    @Property(bool, constant=True)
+    def demoMode(self) -> bool:
+        return self._demo_mode
+
+    @Slot()
+    def refreshPorts(self) -> None:
+        if self._demo_mode:
+            return
+        try:
+            found = [item.device for item in list_ports.comports()]
+        except Exception as exc:
+            self._last_error = f"扫描串口失败：{exc}"
+            self._status_text = self._last_error
+            self.changed.emit()
+            return
+        self._ports = found
+        if self._selected_port not in found:
+            self._selected_port = found[0] if found else ""
+        self.changed.emit()
+    @Slot(str)
+    def setSelectedPort(self, port: str) -> None:
+        if port in self._ports or not self._ports:
+            self._selected_port = port
+            self.changed.emit()
+
+    @Slot(int)
+    def setBaudRate(self, baud: int) -> None:
+        if baud in {int(value) for value in self.BAUD_OPTIONS}:
+            self._baud_rate = baud
+            self.changed.emit()
+
+    @Slot(str, int)
+    def openPort(self, port: str, baud: int) -> None:
+        if self._demo_mode:
+            self.notification.emit("离线预览不会连接真实串口")
+            return
+        if self._connected or self._connecting:
+            return
+        port = port.strip()
+        if not port or baud <= 0:
+            self.notification.emit("请选择有效的串口和波特率")
+            return
+
+        self._selected_port = port
+        self._baud_rate = baud
+        self._connecting = True
+        self._status_text = f"正在连接 {port}"
+        self._last_error = ""
+        self._decoder.reset()
+        self.changed.emit()
+        self._worker.request_open(port, baud)
+
+    @Slot()
+    def closePort(self) -> None:
+        if self._connected or self._connecting:
+            self._status_text = "正在断开"
+            self._motor_control.link(False)
+            self._grayscale.set_connected(False)
+            self.changed.emit()
+            self._worker.request_close()
+
+    @Slot(str, str, str)
+    def send(self, text: str, mode: str, ending: str) -> None:
+        if not self._connected:
+            self.notification.emit("请先连接串口")
+            return
+        try:
+            data = encode_payload(text, mode, ending)
+        except ValueError as exc:
+            self.notification.emit(f"发送内容无效：{exc}")
+            return
+        if data:
+            self._worker.request_send(data)
+
+    @Slot(bool)
+    def setDisplayPaused(self, paused: bool) -> None:
+        self._display_paused = paused
+        self.changed.emit()
+
+    @Slot(str)
+    def notifyUser(self, message: str) -> None:
+        self.notification.emit(message)
+    @Slot()
+    def openLogs(self) -> None:
+        path = Path(self._log_path).parent if self._log_path else self._worker.log_directory
+        path.mkdir(parents=True, exist_ok=True)
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve()))):
+            self.notification.emit(f"无法打开日志目录：{path}")
+
+    @Slot()
+    def clearLogs(self) -> None:
+        if self._demo_mode or self._log_cleanup_busy:
+            return
+        if self._worker.request_clear_logs():
+            self._log_cleanup_busy = True
+            self.logCleanupChanged.emit()
+
+    @Slot(str)
+    def _on_log_path_changed(self, path: str) -> None:
+        self._log_path = path
+        self.changed.emit()
+
+    @Slot(str)
+    def _on_log_cleanup_finished(self, message: str) -> None:
+        self._log_cleanup_busy = False
+        self.logCleanupChanged.emit()
+        self.notification.emit(message)
+
+    @Slot()
+    def clearCounters(self) -> None:
+        self._rx_bytes = self._tx_bytes = 0
+        self._rx_rate = 0.0
+        self._rate_bytes = 0
+        self._last_rate_time = time.monotonic()
+        self.changed.emit()
+
+    @Slot()
+    def shutdown(self) -> None:
+        self._timer.stop()
+        self._motor_control.link(False)
+        self._worker.shutdown()
+
+    @Slot()
+    def drain(self) -> None:
+        self._calibration.tick()
+        self._motor_control.tick()
+        chunks, dropped, at_line_boundary = self._worker.take_timed_batch(limit=200)
+        received = sum(len(chunk) for chunk, _ in chunks)
+        if chunks:
+            self._rx_bytes += received
+            self._rate_bytes += received
+            data = b"".join(chunk for chunk, _ in chunks)
+            self._imu_model.ingest(data)
+            if self._connected:
+                previous = self._motor.rows[-1] if self._motor.rows else None
+                self._motor.feed(data)
+                if self._motor.rows and self._motor.rows[-1] is not previous:
+                    self._motor_control.observe(self._motor.rows[-1])
+            # 即使暂停显示也维护增量解码状态，串口分包不能被补成新行。
+            text = self._decoder.decode(data).replace("\r", "")
+            if not self._display_paused:
+                if text:
+                    self.displayText.emit(text)
+
+        if dropped:
+            self._rx_bytes += dropped
+            self._rate_bytes += dropped
+            self._decoder.reset()
+            self._imu_model.markStreamGap()
+            self._motor.stream_gap()
+            if not self._display_paused:
+                self.displayText.emit(
+                    f"\n[提示] 接收队列繁忙，跳过界面显示 {dropped} 字节；"
+                    "原始数据已保存，IMU 波形已标记断点。\n"
+                )
+
+        now = time.monotonic()
+        self._grayscale.update(chunks, dropped, at_line_boundary, now)
+        elapsed = now - self._last_rate_time
+        if elapsed >= 0.25:
+            self._rx_rate = self._rate_bytes / elapsed
+            self._rate_bytes = 0
+            self._last_rate_time = now
+            self.changed.emit()
+
+    @Slot(bool, str, str)
+    def _on_connection_changed(self, connected: bool, status: str, log_path: str) -> None:
+        self._motor_control.link(connected, self._selected_port)
+        if connected:
+            self._motor.reset()
+        else:
+            self._motor.stream_gap()
+        self._calibration.connection(connected, self._selected_port)
+        self._grayscale.set_connected(connected)
+        self._connected = connected
+        self._connecting = False
+        self._status_text = f"已连接 · {status}" if connected else status
+        self._log_path = log_path
+        self._imu_model.setConnected(connected)
+        if connected:
+            self.notification.emit(f"已连接 {status}，正在保存原始日志")
+        elif status.startswith("连接失败"):
+            self._last_error = status
+            self.notification.emit(status)
+        self.changed.emit()
+
+    @Slot(str)
+    def _on_worker_error(self, message: str) -> None:
+        self._last_error = message
+        self.notification.emit(message)
+        self.changed.emit()
+
+    @Slot(int, int, str)
+    def _on_write_completed(self, written: int, requested: int, error: str) -> None:
+        if error:
+            self._last_error = error
+            self.notification.emit(f"发送失败：{error}")
+        else:
+            self._tx_bytes += written
+            if written != requested:
+                self.notification.emit(f"发送不完整：已写入 {written}/{requested} 字节")
+        self.changed.emit()

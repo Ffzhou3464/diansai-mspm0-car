@@ -1,0 +1,346 @@
+"""MPID v1 流式解析、时间轴和波形快照。"""
+import csv
+import math
+import time
+from bisect import bisect_left
+from collections import deque
+from operator import itemgetter
+
+from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
+from backend.plot_buckets import MAX_PLOT_BUCKETS, PlotBuckets
+from backend.wheel_speed import rpm_to_cm_s
+
+MASK = 0xffffffff
+HALF = 0x80000000
+FIELDS = ('seq', 't_us', 'dt_us', 'run', 'enc', 'fault', 'target_a', 'raw_a',
+          'filtered_a', 'duty_a', 'target_b', 'raw_b', 'filtered_b', 'duty_b')
+ENC = ('等待反馈', '反馈有效', '采样间隔超限', '编码器非法跳变')
+FAULT = (
+    '无速度环故障', '上位机保活超时，请检查串口与保活',
+    '采样过期，请检查主循环阻塞', '编码器跳变，请检查两相信号',
+    'A 路反馈超时或方向相反，请检查接线、方向和堵转',
+    'B 路反馈超时或方向相反，请检查接线、方向和堵转',
+    'PID 数值异常，请检查参数和反馈',
+)
+HEADING = ('航向保持关闭', '航向保持中', 'IMU 不可用', '航向失锁已停机')
+
+
+def uint(value):
+    if not value.isdigit() or len(value) > 10 or int(value) > MASK:
+        raise ValueError('uint32')
+    return int(value)
+
+
+def parse_sample(fields):
+    if len(fields) != 16 or fields[1] != b'1':
+        raise ValueError('MPID v1')
+    values = [uint(v) for v in fields[2:8]]
+    if values[3] not in (0, 1):
+        raise ValueError('run')
+    for start in (8, 12):
+        rpm = [float(v) for v in fields[start:start+3]]
+        duty = int(fields[start+3])
+        if any(not math.isfinite(v) or abs(v) > 100000 for v in rpm) or abs(duty) > 1000:
+            raise ValueError('range')
+        values.extend((*rpm, duty))
+    return dict(zip(FIELDS, values))
+
+
+class MotorModel(QObject):
+    changed = Signal()
+    plotDataChanged = Signal()
+    plotRateChanged = Signal()
+    exportMessage = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.rows = deque(maxlen=12000)
+        self._plot = dict(xStart=0., xEnd=10., yMin=-1., yMax=1., curves={},
+                          notice='等待 MPID v1 遥测')
+        self._pwm_plot = self._plot
+        self._plot_ticks = 0
+        self._plot_rate = '0.0'
+        self._plot_rate_started = time.monotonic()
+        self.reset()
+
+    def reset(self):
+        self.rows.clear()
+        self.buffer = b''
+        self.discard = False
+        self.gap = True
+        self.new_session = False
+        self.lost = self.invalid = self.received = 0
+        self.stats = None
+        self.heading = None
+        self.host_times = deque(maxlen=201)
+        self.scale = '转速换算系数待实物核对'
+        self.stale = False
+        self.plot_key = None
+        self._frozen_rows = None
+        self._display_rows = []
+        self._plot_buckets = PlotBuckets(itemgetter('seconds'), itemgetter('break_before'))
+        self._pwm_buckets = PlotBuckets(itemgetter('seconds'), itemgetter('break_before'))
+        self.changed.emit()
+
+    def stream_gap(self):
+        self.buffer = b''
+        self.discard = True
+        self.gap = True
+
+    def feed(self, data):
+        parts = data.split(b'\n')
+        parts[0] = self.buffer + parts[0]
+        updated = False
+        now = time.monotonic()
+        for raw in parts[:-1]:
+            if self.discard:
+                self.discard = False
+                continue
+            raw = raw.removesuffix(b'\r')
+            try:
+                if raw.startswith(b'MPID,'):
+                    if len(raw) > 123:
+                        raise ValueError('line length')
+                    row = parse_sample(raw.split(b','))
+                    self.append(row, now)
+                    updated = True
+                elif raw.startswith(b'MPIDSTAT,'):
+                    fields = raw.split(b',')
+                    if len(fields) != 6 or fields[1] != b'1':
+                        raise ValueError('MPIDSTAT v1')
+                    self.stats = tuple(map(uint, fields[2:]))
+                    updated = True
+                elif raw.startswith(b'MHD,'):
+                    fields = raw.split(b',')
+                    if len(fields) != 8 or fields[1] != b'1':
+                        raise ValueError('MHD v1')
+                    sequence, time_us, sample_us, mode = map(uint, fields[2:6])
+                    error_cdeg, trim_crpm = map(int, fields[6:8])
+                    if mode > 3 or not all(-(2**31) <= value < 2**31
+                                           for value in (error_cdeg, trim_crpm)):
+                        raise ValueError('MHD range')
+                    self.heading = dict(sequence=sequence, timeUs=time_us, sampleUs=sample_us,
+                                        mode=mode, errorCdeg=error_cdeg, trimCrpm=trim_crpm)
+                    updated = True
+                elif raw.startswith(b'BOOT IMU_CAL_V1'):
+                    self.new_session = True
+                    self.stats = None
+                    self.heading = None
+                    self.host_times.clear()
+                    updated = True
+                elif raw.startswith(b'LOG MPID_V1 '):
+                    self.scale = ('电机初始化失败' if b'init=0' in raw else
+                                  '转速比例待标定（固件配置为试调值）')
+                    updated = True
+            except ValueError:
+                self.invalid += 1
+                updated = True
+        tail = parts[-1]
+        if len(tail) > 1024:
+            self.discard = True
+        self.buffer = b'' if self.discard else tail
+        if updated:
+            self.changed.emit()
+
+    def append(self, row, now):
+        previous = self.rows[-1] if self.rows else None
+        seconds, gap = 0., self.gap
+        if previous:
+            seq_delta = (row['seq'] - previous['seq']) & MASK
+            time_delta = (row['t_us'] - previous['t_us']) & MASK
+            if self.new_session or (seq_delta >= HALF and time_delta >= HALF):
+                self.host_times.clear()
+                self.stats = None
+                seconds = previous['seconds'] + 0.01
+                gap = True
+            elif not 0 < seq_delta < HALF or not 0 < time_delta < HALF:
+                return
+            else:
+                self.lost += seq_delta - 1
+                seconds = previous['seconds'] + time_delta / 1e6
+                gap |= seq_delta != 1 or time_delta > 50000
+        row.update(seconds=seconds, break_before=int(gap))
+        self.new_session = False
+        self.stale = False
+        self.gap = False
+        self.rows.append(row)
+        self.received += 1
+        self.host_times.append(now)
+
+    @Property('QVariantMap', notify=changed)
+    def summary(self):
+        row = self.rows[-1] if self.rows else None
+        heading_mode = self.heading['mode'] if self.heading else -1
+        data = dict(received=self.received, lost=self.lost, invalid=self.invalid,
+                    boardDropped=str(self.stats[3]) if self.stats else '—', scale=self.scale,
+                    headingMode=heading_mode,
+                    headingState=HEADING[heading_mode] if heading_mode >= 0 else '等待航向状态',
+                    headingLost=heading_mode == 3,
+                    headingErrorCdeg=self.heading['errorCdeg'] if self.heading else None,
+                    headingTrimCrpm=self.heading['trimCrpm'] if self.heading else None,
+                    headingSampleUs=self.heading['sampleUs'] if self.heading else None)
+        if not row:
+            return dict(data, state='等待电机数据', encoder='—', fault='—', a='—', b='—',
+                        targetA='—', targetB='—', dutyA='—', dutyB='—', dt='—', rate='0.0')
+        times = self.host_times
+        rate = (len(times)-1)/(times[-1]-times[0]) if times and times[-1] > times[0] else 0.
+        fault, enc = row['fault'], row['enc']
+        state = '等待新会话数据' if self.new_session else '运行' if row['run'] else '待机'
+        return dict(data, state='数据已停止更新' if self.stale else state,
+                    encoder=ENC[enc] if enc < len(ENC) else f'未知状态 {enc}',
+                    fault=f'{fault} · ' + (FAULT[fault] if fault < len(FAULT) else '未知故障'),
+                    a=f"{rpm_to_cm_s(row['filtered_a']):.2f}" if enc == 1 else '—',
+                    b=f"{rpm_to_cm_s(row['filtered_b']):.2f}" if enc == 1 else '—',
+                    targetA=f"{rpm_to_cm_s(row['target_a']):.2f}" if not self.stale else '—',
+                    targetB=f"{rpm_to_cm_s(row['target_b']):.2f}" if not self.stale else '—',
+                    dutyA=row['duty_a'] if not self.stale else '—',
+                    dutyB=row['duty_b'] if not self.stale else '—',
+                    dt=str(row['dt_us']), rate=f'{rate if not self.stale else 0.:.1f}')
+
+    @Property('QVariantMap', notify=plotDataChanged)
+    def plotData(self):
+        return self._plot
+
+    @Property('QVariantMap', notify=plotDataChanged)
+    def pwmPlotData(self):
+        return self._pwm_plot
+
+    @Property('QVariantMap', notify=plotDataChanged)
+    def plotAxes(self):
+        return {key: self._plot[key] for key in ('xStart', 'xEnd', 'yMin', 'yMax', 'notice')}
+
+    @Property('QVariantMap', notify=plotDataChanged)
+    def pwmPlotAxes(self):
+        return {key: self._pwm_plot[key] for key in ('xStart', 'xEnd', 'yMin', 'yMax', 'notice')}
+
+    @Property(str, notify=plotRateChanged)
+    def plotRate(self):
+        return self._plot_rate
+
+    def record_plot_paint(self) -> None:
+        self._plot_ticks += 1
+
+    @Slot()
+    def refreshPlotRate(self) -> None:
+        now = time.monotonic()
+        elapsed = now - self._plot_rate_started
+        if elapsed >= 1.0:
+            rate = f'{self._plot_ticks / elapsed:.1f}'
+            self._plot_ticks = 0
+            self._plot_rate_started = now
+            if rate != self._plot_rate:
+                self._plot_rate = rate
+                self.plotRateChanged.emit()
+
+    @Property(bool, notify=changed)
+    def frozen(self):
+        return self._frozen_rows is not None
+
+    @Slot()
+    def toggleFreeze(self):
+        self._frozen_rows = tuple(self.rows) if not self.frozen else None
+        self.plot_key = None
+        self.changed.emit()
+
+    @Slot(float, str, str, result=str)
+    def inspectPlot(self, ratio, channel, mode='PID 对照'):
+        rows = self._display_rows
+        if not rows or not 0 <= ratio <= 1 or channel not in ('a', 'b'):
+            return ''
+        start, end = self._plot['xStart'], self._plot['xEnd']
+        seconds = start + (end - start) * ratio
+        index = bisect_left(rows, seconds, key=lambda row: row['seconds'])
+        candidates = rows[max(0, index-1):index+1]
+        row = min(candidates, key=lambda sample: abs(sample['seconds'] - seconds))
+        if abs(row['seconds'] - seconds) > .05:
+            return '此时刻无电机采样'
+        if mode == 'PWM':
+            return (f"{row['seconds']:.3f} s · A 路 PWM {row['duty_a']} ‰"
+                    f"   B 路 PWM {row['duty_b']} ‰")
+        if mode == '目标差值':
+            if row['enc'] != 1:
+                return f"{row['seconds']:.3f} s · A / B 目标差值 —（编码器反馈无效）"
+            error_a = rpm_to_cm_s(row['target_a'] - row['filtered_a'])
+            error_b = rpm_to_cm_s(row['target_b'] - row['filtered_b'])
+            return (f"{row['seconds']:.3f} s · A 路目标差值 {error_a:.2f} cm/s"
+                    f"   B 路目标差值 {error_b:.2f} cm/s")
+        target = rpm_to_cm_s(row[f'target_{channel}'])
+        feedback = f"{rpm_to_cm_s(row[f'filtered_{channel}']):.2f}" if row['enc'] == 1 else '—'
+        return (f"{row['seconds']:.3f} s · {channel.upper()} 路   最终目标 {target:.2f} cm/s"
+                f"   滤波反馈 {feedback} cm/s   PWM {row[f'duty_{channel}']} ‰")
+
+    @Slot(float, float, str, str, bool)
+    def refreshPlot(self, pixels, duration, channel, mode, raw):
+        stale = bool(self.host_times and time.monotonic() - self.host_times[-1] >= 1.0)
+        if stale != self.stale:
+            self.stale = stale
+            self.changed.emit()
+        rows = self._frozen_rows if self.frozen else self.rows
+        duration = max(0.2, duration)
+        pixels = min(MAX_PLOT_BUCKETS, max(1, int(pixels)))
+        plot_key = (len(rows) if self.frozen else self.received, pixels, duration, channel, mode, raw)
+        if self.plot_key == plot_key:
+            return
+        self.plot_key = plot_key
+        end = max(duration, rows[-1]['seconds'] if rows else 0.)
+        start = end - duration
+        visible = []
+        for row in reversed(rows):
+            if row['seconds'] < start:
+                break
+            visible.append(row)
+        visible.reverse()
+        self._display_rows = visible
+        span = duration / pixels
+        self._plot = self._build_plot(self._plot_buckets, visible, start, end, span, channel, mode, raw)
+        if mode == 'PID 对照':
+            self._pwm_plot = self._build_plot(self._pwm_buckets, visible, start, end, span, channel, 'PWM', False)
+        self.plotDataChanged.emit()
+
+    def _build_plot(self, buckets, visible, start, end, span, channel, mode, raw):
+        if mode in ('速度', 'PID 对照'):
+            keys = [f'target_{channel}', f'filtered_{channel}']
+            if raw:
+                keys.append(f'raw_{channel}')
+        else:
+            prefix = 'duty' if mode == 'PWM' else 'error'
+            keys = [f'{prefix}_a', f'{prefix}_b']
+
+        def plot_value(row: dict, key: str) -> float | None:
+            if row['enc'] != 1 and key.startswith(('raw_', 'filtered_', 'error_')):
+                return None
+            if key.startswith('error_'):
+                axis = key[-1]
+                value = row[f'target_{axis}'] - row[f'filtered_{axis}']
+            else:
+                value = row[key]
+            return value if mode == 'PWM' else rpm_to_cm_s(value)
+
+        curves = buckets.curves(visible, span, tuple(keys), plot_value, view_options=(mode,))
+        has_curve_data = any(any(segment for segment in series) for series in curves.values())
+        # 每个桶保留极值，纵轴继续覆盖零点。
+        values = [0.0]
+        values.extend(value for segments in curves.values() for segment in segments for _, value in segment)
+        low, high = min(values), max(values)
+        padding = max(1., (high-low)*0.1)
+        return dict(xStart=start, xEnd=end, yMin=low-padding, yMax=high+padding,
+                    seriesOrder=keys, curves=curves,
+                    notice=('等待 MPID v1 遥测' if not self.received else
+                            '当前时间窗无 MPID v1 遥测' if not visible else
+                            '当前 MPID v1 遥测无可绘制数据') if not has_curve_data else '')
+
+    @Slot(QUrl)
+    def exportCsv(self, url):
+        rows = self._frozen_rows if self.frozen else self.rows
+        if not rows:
+            self.exportMessage.emit('没有可导出的电机数据')
+            return
+        try:
+            with open(url.toLocalFile(), 'w', encoding='utf-8-sig', newline='') as stream:
+                writer = csv.DictWriter(stream, ('seconds', *FIELDS, 'break_before'))
+                writer.writeheader()
+                writer.writerows(rows)
+        except OSError as exc:
+            self.exportMessage.emit(f'导出失败：{exc}')
+        else:
+            self.exportMessage.emit('已导出电机采样 CSV')

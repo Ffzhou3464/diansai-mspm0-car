@@ -1,0 +1,121 @@
+"""从活动模型读取曲线，QML 只接收坐标轴和显示状态。"""
+from PySide6.QtCore import QObject, QPointF, Property, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
+from PySide6.QtQuick import QQuickPaintedItem
+
+
+def display_points(
+    segment: list[tuple[float, float]], smoothing: bool
+) -> list[tuple[float, float]]:
+    """折叠等值平台内部的顶点，可选对时间相邻的中间点做轻度平滑。"""
+    if len(segment) < 3:
+        return segment
+    points = [segment[0]]
+    for (left_time, left), (seconds, value), (right_time, right) in zip(
+        segment, segment[1:], segment[2:]
+    ):
+        if left == value == right:
+            continue
+        if smoothing:
+            span = right_time - left_time
+            if 0 < span <= 0.05:
+                fraction = (seconds - left_time) / span
+                interpolated = left + (right - left) * fraction
+                value = (value + interpolated) / 2
+        points.append((seconds, value))
+    points.append(segment[-1])
+    return points
+
+
+class TelemetryPlot(QQuickPaintedItem):
+    refreshRequested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._source = None
+        self._pwm_plot = False
+        self._smoothing = False
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._refresh_timer.setInterval(16)
+        self._refresh_timer.timeout.connect(self.refreshRequested)
+        self._pens = tuple(QPen(QColor(color), 1.7) for color in ('#D73651', '#008875', '#2164C8'))
+        self.setAntialiasing(True)
+
+    @Property(QObject)
+    def plotSource(self):
+        return self._source
+
+    @plotSource.setter
+    def plotSource(self, source):
+        if self._source is source:
+            return
+        if self._source is not None:
+            self._source.plotDataChanged.disconnect(self.update)
+        self._source = source
+        if source is not None:
+            source.plotDataChanged.connect(self.update)
+        self.update()
+
+    @Property(bool)
+    def pwmPlot(self):
+        return self._pwm_plot
+
+    @pwmPlot.setter
+    def pwmPlot(self, enabled):
+        self._pwm_plot = enabled
+        self.update()
+
+    @Property(bool)
+    def liveRefresh(self) -> bool:
+        return self._refresh_timer.isActive()
+
+    @liveRefresh.setter
+    def liveRefresh(self, enabled: bool) -> None:
+        if enabled:
+            self._refresh_timer.start()
+        else:
+            self._refresh_timer.stop()
+
+    @Property(bool)
+    def smoothing(self) -> bool:
+        return self._smoothing
+
+    @smoothing.setter
+    def smoothing(self, enabled: bool) -> None:
+        self._smoothing = enabled
+        self.update()
+
+    def paint(self, painter):
+        source = self._source
+        width, height = self.width(), self.height()
+        if source is None or width <= 0 or height <= 0:
+            return
+        data = source.pwmPlotData if self._pwm_plot else source.plotData
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setClipRect(QRectF(0, 0, width, height))
+        x0, x1 = data['xStart'], data['xEnd']
+        scale_x = width / max(1e-9, x1 - x0)
+        lanes = data.get('lanes', [])
+        lane_height = height / max(1, len(lanes))
+        lane_by_channel = {
+            lane['channel']: (index, lane['yMin'], lane['yMax'])
+            for index, lane in enumerate(lanes)
+        }
+        has_lines = False
+        for name, pen in zip(data.get('seriesOrder', ()), self._pens):
+            lane_index, y0, y1 = lane_by_channel.get(name, (0, data['yMin'], data['yMax']))
+            top = lane_index * lane_height
+            scale_y = lane_height / max(1e-9, y1 - y0)
+            painter.setPen(pen)
+            for segment in data['curves'].get(name, []):
+                if len(segment) < 2:
+                    continue
+                points = QPolygonF([
+                    QPointF((x - x0) * scale_x, top + (y1 - y) * scale_y)
+                    for x, y in display_points(segment, self._smoothing)
+                ])
+                painter.drawPolyline(points)
+                has_lines = True
+        if has_lines and not self._pwm_plot:
+            source.record_plot_paint()

@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+logs/*.jsonl
+logs/*.rx.bin
+*.qtd

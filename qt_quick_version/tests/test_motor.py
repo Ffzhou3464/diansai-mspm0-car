@@ -1,0 +1,181 @@
+import csv
+import time
+import pytest
+from PySide6.QtCore import QUrl
+from models.motor_model import MotorModel
+
+
+def frame(seq, timestamp, encoder=1, fault=0):
+    return (f"MPID,1,{seq},{timestamp},10000,0,{encoder},{fault},"
+            "0.00,24.00,22.80,0,0.00,-18.00,-16.70,0\r\n").encode()
+
+
+def test_mixed_chunks_wrap_and_csv(tmp_path):
+    motor = MotorModel()
+    raw = frame(0, 8000)
+    motor.feed(b"IMU,ignored\n" + frame(4294967295, 4294965296) + raw[:26])
+    motor.feed(raw[26:] + b"MPIDSTAT,1,9000,100,99,1\n")
+    assert motor.summary["received"] == 2
+    assert motor.summary["lost"] == 0
+    assert motor.summary["boardDropped"] == "1"
+    assert motor.rows[-1]["seconds"] == 0.01
+    assert not motor.rows[-1]["break_before"]
+    path = tmp_path / "motor.csv"
+    motor.exportCsv(QUrl.fromLocalFile(str(path)))
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert [row["seq"] for row in rows] == ["4294967295", "0"]
+    assert rows[-1]["filtered_b"] == "-16.7"
+
+
+def test_feedback_gaps_sequence_loss_and_boot():
+    motor = MotorModel()
+    motor.feed(frame(10, 10000) + frame(11, 20000, 3, 3) + frame(13, 40000))
+    assert motor.summary["lost"] == 1
+    motor.refreshPlot(500, 2, "a", "速度", False)
+    assert len(motor.plotData["curves"]["filtered_a"]) == 2
+    assert len(motor.plotData["curves"]["target_a"]) == 2
+    motor.feed(b"BOOT IMU_CAL_V1 init=0\n" + frame(0, 100))
+    assert motor.rows[-1]["break_before"]
+    assert motor.rows[-1]["seconds"] > motor.rows[-2]["seconds"]
+
+
+def test_heading_frames_expose_lost_stop_reason():
+    motor = MotorModel()
+    motor.feed(b'MHD,1,7,80000,79000,3,-125,45\n')
+
+    assert motor.summary['headingMode'] == 3
+    assert motor.summary['headingLost']
+    assert motor.summary['headingState'] == '航向失锁已停机'
+    assert motor.summary['headingErrorCdeg'] == -125
+    assert motor.summary['headingTrimCrpm'] == 45
+
+
+def test_ignores_invalid_and_recovers_after_dropped_bytes():
+    motor = MotorModel()
+    motor.feed(frame(1, 10000).replace(b"22.80", b"nan"))
+    motor.feed(b"MPID,1,broken")
+    motor.stream_gap()
+    motor.feed(b"_tail\n" + frame(3, 30000))
+    assert motor.summary["invalid"] == 1
+    assert motor.summary["received"] == 1
+    assert motor.rows[-1]["seq"] == 3
+
+
+def test_linear_speed_plot_keeps_pwm_and_raw_rpm():
+    motor = MotorModel()
+    motor.feed(b'MPID,1,12,20000,10000,1,1,0,100.00,95.00,90.00,123,0.00,0.00,0.00,0\n')
+    assert motor.summary["a"] == "30.63"
+    motor.refreshPlot(500, 2, "a", "速度", True)
+    assert motor.plotData["curves"]["target_a"][0][0][1] == pytest.approx(34.033920414)
+    assert motor.plotData["curves"]["raw_a"][0][0][1] == pytest.approx(32.332224393)
+    motor.refreshPlot(500, 2, "a", "误差", False)
+    assert motor.plotData["curves"]["error_a"][0][0][1] == pytest.approx(3.4033920414)
+    motor.refreshPlot(500, 2, "a", "PWM", False)
+    assert motor.plotData["curves"]["duty_a"][0][0][1] == 123
+    assert motor.rows[-1]["filtered_a"] == 90
+
+
+def test_summary_exposes_latest_pwm_and_hides_it_when_stale():
+    motor = MotorModel()
+    assert motor.summary["dutyA"] == "—"
+    assert motor.summary["dutyB"] == "—"
+    assert motor.summary["targetA"] == "—"
+    assert motor.plotAxes["notice"] == "等待 MPID v1 遥测"
+
+    motor.feed(
+        b"MPID,1,12,20000,10000,1,1,0,-10.00,95.00,90.00,250,"
+        b"20.00,-18.00,-16.70,-75\n"
+    )
+    assert motor.summary["dutyA"] == 250
+    assert motor.summary["dutyB"] == -75
+    assert motor.summary["targetA"] == "-3.40"
+    assert motor.summary["targetB"] == "6.81"
+
+    motor.host_times.clear()
+    motor.host_times.append(time.monotonic() - 1.1)
+    motor.refreshPlot(500, 2, "a", "PWM", False)
+    assert motor.summary["dutyA"] == "—"
+    assert motor.summary["dutyB"] == "—"
+    assert motor.summary["targetA"] == "—"
+
+
+def test_plot_cursor_reports_both_pwm_and_target_differences():
+    motor = MotorModel()
+    motor.feed(
+        b"MPID,1,12,20000,10000,1,1,0,-10.00,95.00,90.00,250,"
+        b"20.00,-18.00,-16.70,-75\n"
+    )
+    motor.refreshPlot(500, 1, "a", "PID 对照", False)
+
+    pwm_text = motor.inspectPlot(0, "a", "PWM")
+    assert "A 路 PWM 250 ‰" in pwm_text
+    assert "B 路 PWM -75 ‰" in pwm_text
+
+    error_text = motor.inspectPlot(0, "a", "目标差值")
+    assert "A 路目标差值" in error_text
+    assert "B 路目标差值" in error_text
+
+
+def test_pid_comparison_uses_one_clock_and_freezes_without_stopping_capture():
+    motor = MotorModel()
+    for index in range(250):
+        motor.feed(frame(index, 1_000_000 + index * 10_000))
+    motor.refreshPlot(500, 2, 'a', 'PID 对照', False)
+    assert motor.plotData['xEnd'] == motor.pwmPlotData['xEnd']
+    assert motor.plotData['xStart'] == motor.pwmPlotData['xStart']
+    assert '滤波反馈 7.76 cm/s' in motor.inspectPlot(1, 'a')
+    motor.toggleFreeze()
+    motor.feed(frame(250, 3_500_000))
+    motor.refreshPlot(500, 2, 'a', 'PID 对照', False)
+    assert motor.frozen and motor.received == 251
+    assert motor.plotData['xEnd'] == pytest.approx(2.49)
+    motor.toggleFreeze()
+    motor.refreshPlot(500, 2, 'a', 'PID 对照', False)
+    assert motor.plotData['xEnd'] == pytest.approx(2.50)
+
+
+def test_frozen_export_uses_captured_rows(tmp_path):
+    motor = MotorModel()
+    motor.feed(frame(1, 10_000))
+    motor.toggleFreeze()
+    motor.feed(frame(2, 20_000))
+
+    path = tmp_path / 'frozen.csv'
+    motor.exportCsv(QUrl.fromLocalFile(str(path)))
+    with path.open(encoding='utf-8-sig', newline='') as stream:
+        rows = list(csv.DictReader(stream))
+    assert [row['seq'] for row in rows] == ['1']
+
+
+def test_empty_frozen_snapshot_does_not_export_live_rows(tmp_path):
+    motor = MotorModel()
+    motor.toggleFreeze()
+    motor.feed(frame(1, 10_000))
+
+    path = tmp_path / 'empty-frozen.csv'
+    motor.exportCsv(QUrl.fromLocalFile(str(path)))
+    assert not path.exists()
+
+
+def test_rolling_comparison_preserves_pwm_peaks_and_invalid_feedback_breaks():
+    motor = MotorModel()
+    for index in range(230):
+        encoder = 0 if index == 165 else 1
+        filtered = 290 if index == 172 else 22
+        duty = -333 if index == 151 else 0
+        motor.feed(
+            f'MPID,1,{index},{index * 10000},10000,1,{encoder},0,'
+            f'80,24,{filtered},{duty},0,-18,-16,0\n'.encode()
+        )
+
+    for index in range(230, 242):
+        motor.refreshPlot(4, 2, 'a', 'PID 对照', True)
+        upper, lower = motor.plotData, motor.pwmPlotData
+        assert (upper['xStart'], upper['xEnd']) == (lower['xStart'], lower['xEnd'])
+        left, right = upper['curves']['filtered_a']
+        assert left[-1][0] < 1.65 < right[0][0]
+        assert max(value for _, value in right) == pytest.approx(290 * 0.34033920414)
+        assert min(value for _, value in lower['curves']['duty_a'][0]) == -333
+        assert all(upper['xStart'] <= x <= upper['xEnd'] for x, _ in left + right)
+        motor.feed(frame(index, index * 10000))

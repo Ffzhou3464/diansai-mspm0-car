@@ -1,0 +1,22 @@
+$ErrorActionPreference = 'Stop'
+$base = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$project = (Resolve-Path (Join-Path $base '..\..')).Path
+$tests = @(
+    @{Name='calibration'; Defines=@('IMU_CAL_PROTOCOL_TEST','IMU660RB_HOST_TEST'); Sources=@('imu660rb.c','imu660rb_calibration_protocol.c','tests/test_calibration.c')},
+    @{Name='queue'; Defines=@('IMU_CAL_PROTOCOL_TEST'); Sources=@('imu660rb_uart_tx_queue.c','tests/test_uart_tx_queue.c')},
+    @{Name='motor-store'; Defines=@('MOTOR_STORE_HOST_TEST'); Sources=@((Join-Path $project 'hardware/motor_store.c'),(Join-Path $project 'hardware/tests/test_motor_store.c'))},
+    @{Name='motor-protocol-input'; Defines=@('MOTOR_PROTOCOL_HOST_TEST','MOTOR_STORE_HOST_TEST'); Sources=@((Join-Path $project 'motor_test_protocol.c'),(Join-Path $project 'hardware/motor_store.c'),(Join-Path $project 'hardware/tests/test_motor_protocol_input.c'))}
+)
+foreach ($test in $tests) {
+    $args = @('-std=c11','-Wall','-Wextra','-Wshadow','-Werror','-I',$base,'-I',$project,'-I',(Join-Path $project 'hardware/tests'))
+    foreach ($define in $test.Defines) { $args += "-D$define" }
+    foreach ($source in $test.Sources) {
+        if ([System.IO.Path]::IsPathRooted($source)) { $args += $source }
+        else { $args += (Join-Path $base $source) }
+    }
+    $exe = Join-Path $env:TEMP ('mspm0_' + $test.Name + '_test.exe')
+    & gcc @args -lm -o $exe
+    if ($LASTEXITCODE -ne 0) { throw "Compile failed: $($test.Name)" }
+    & $exe
+    if ($LASTEXITCODE -ne 0) { throw "Test failed: $($test.Name)" }
+}

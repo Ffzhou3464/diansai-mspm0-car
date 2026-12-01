@@ -1,0 +1,295 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+import "../theme" as Theme
+import "../components"
+
+Dialog {
+    id: dialog
+    objectName: "motorConfigDialog"
+    required property var controls
+    property var settings: controls.pid
+    property bool draftsDirty: false
+    property bool readPending: false
+    property int observedConfigRevision: controls.configRevision
+    property var offlineProfiles: visible && !controls.connected
+                                  ? serialModel.motorControl.savedProfiles() : ({})
+    property var offlineConfig: offlineProfiles[savedPort.currentText] || ({})
+    title: "共享 PID、死区与编码器"
+    modal: true
+    anchors.centerIn: Overlay.overlay
+    width: 560
+    height: Math.min(fields.implicitHeight + topPadding + bottomPadding
+                     + (header ? header.height : 0) + (footer ? footer.height : 0),
+                     Overlay.overlay.height - 32)
+    standardButtons: Dialog.Close
+    onOpened: {
+        dialog.observedConfigRevision = dialog.controls.configRevision
+        dialog.readPending = false
+        dialog.syncDrafts()
+    }
+
+    function syncDrafts() {
+        const pid = dialog.controls.pid || []
+        const deadzone = dialog.controls.deadzone || []
+        const encoder = dialog.controls.encoder || []
+        kp.text = pid.length ? (pid[0] / 1000).toFixed(3) : ""
+        ki.text = pid.length ? (pid[1] / 1000).toFixed(3) : ""
+        kd.text = pid.length ? (pid[2] / 1000).toFixed(3) : ""
+        duty.text = pid.length ? String(pid[3]) : ""
+        speedLimit.text = pid.length ? serialModel.motorControl.speedText(pid[4]) : ""
+        aForward.text = deadzone.length ? String(deadzone[0]) : ""
+        aReverse.text = deadzone.length ? String(deadzone[1]) : ""
+        bForward.text = deadzone.length ? String(deadzone[2]) : ""
+        bReverse.text = deadzone.length ? String(deadzone[3]) : ""
+        cprA.text = encoder.length ? String(encoder[0]) : ""
+        cprB.text = encoder.length ? String(encoder[1]) : ""
+        invertA.checked = encoder.length > 2 && encoder[2] === 1
+        invertB.checked = encoder.length > 3 && encoder[3] === 1
+        dialog.draftsDirty = false
+    }
+
+    contentItem: ScrollView {
+        id: configScroll
+        clip: true
+        contentWidth: availableWidth
+        contentHeight: fields.implicitHeight
+        ColumnLayout {
+            id: fields
+            width: configScroll.availableWidth
+            spacing: 10
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: !dialog.controls.connected
+                spacing: 10
+                Label {
+                    Layout.fillWidth: true
+                    text: savedPort.count > 0 ? "离线查看 · 本机保存的配置"
+                                              : "本机暂无已保存配置。连接后应用参数，板端确认成功即保存。"
+                    wrapMode: Text.WordWrap
+                }
+                ThemedComboBox {
+                    id: savedPort
+                    visible: count > 0
+                    model: Object.keys(dialog.offlineProfiles).sort()
+                }
+                Label {
+                    Layout.fillWidth: true
+                    visible: savedPort.count > 0
+                    wrapMode: Text.WordWrap
+                    text: {
+                        function pidText(values) {
+                            return values ? "Kp " + (values[0] / 1000).toFixed(3)
+                                   + "   Ki " + (values[1] / 1000).toFixed(3)
+                                   + "   Kd " + (values[2] / 1000).toFixed(3)
+                                   + "   上限 " + values[3] + " ‰ / "
+                                   + serialModel.motorControl.speedText(values[4]) + " cm/s"
+                                          : "未保存"
+                        }
+                        const data = dialog.offlineConfig
+                        const pid = data.shared_pid ? "共享 PID   " + pidText(data.shared_pid)
+                                  : data.pid ? "旧 A 路 PID   " + pidText(data.pid.A)
+                                               + "\n旧 B 路 PID   " + pidText(data.pid.B)
+                                             : "PID   未保存"
+                        const dz = data.deadzone
+                        const enc = data.encoder
+                        const targets = data.targets
+                        return pid + "\n死区 A正 / A反 / B正 / B反   " + (dz ? dz.join(" / ") + " ‰" : "未保存")
+                               + "\n编码器 A / B   " + (enc ? enc[0] + " / " + enc[1]
+                                                              + " 计数/圈，反向 " + enc[2] + " / " + enc[3] : "未保存")
+                               + "\n目标 A / B   " + (targets ? serialModel.motorControl.speedText(targets[0]) + " / "
+                                  + serialModel.motorControl.speedText(targets[1]) + " cm/s" : "未保存")
+                    }
+                }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: dialog.controls.connected
+                spacing: 10
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: dialog.controls.canQuery && !dialog.controls.canEdit
+                    Label {
+                        Layout.fillWidth: true
+                        text: "电机使能中，修改 PID / 死区 / 编码器与保存参数前请先点击「停止电机」"
+                        color: Theme.Theme.warning
+                        font.bold: true
+                        wrapMode: Text.WordWrap
+                    }
+                    ThemedButton {
+                        text: "停止电机"
+                        enabled: dialog.controls.connected
+                        highlighted: true
+                        onClicked: serialModel.motorControl.stop()
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: dialog.controls.storeText
+                    wrapMode: Text.WordWrap
+                }
+                RowLayout {
+                    CheckBox {
+                        id: persistOnApply
+                        text: "应用后保存到板端"
+                        checked: true
+                        enabled: dialog.controls.canSave
+                    }
+                    ThemedButton {
+                        text: "保存当前配置到板端"
+                        enabled: dialog.controls.canSave
+                        onClicked: serialModel.motorControl.saveBoard()
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: dialog.controls.saveStatus
+                    wrapMode: Text.WordWrap
+                }
+                Label {
+                    text: "A / B 共享 PID"
+                    font.bold: true
+                }
+                RowLayout {
+                    ThemedButton {
+                        text: "读取板端配置"
+                        enabled: dialog.controls.canQuery
+                        onClicked: {
+                            dialog.observedConfigRevision = dialog.controls.configRevision
+                            dialog.draftsDirty = false
+                            dialog.readPending = true
+                            serialModel.motorControl.query()
+                        }
+                    }
+                    ThemedButton {
+                        text: "恢复本机配置"
+                        enabled: dialog.controls.canRestore
+                                 && (!dialog.controls.legacyConflict || legacyAxis.currentIndex > 0)
+                        onClicked: serialModel.motorControl.restore(
+                            dialog.controls.legacyConflict ? legacyAxis.currentText : "")
+                    }
+                }
+                RowLayout {
+                    visible: dialog.controls.legacyConflict
+                    Label { text: "旧 A/B 参数不同，选一路作为共享值" }
+                    ThemedComboBox { id: legacyAxis; model: ["请选择", "A", "B"] }
+                }
+                Label {
+                    visible: dialog.controls.legacyConflict && legacyAxis.currentIndex > 0
+                    text: {
+                        const old = dialog.controls.legacyPid[legacyAxis.currentText]
+                        return old ? "旧 " + legacyAxis.currentText + " 路  Kp " + old[0]/1000
+                               + " · Ki " + old[1]/1000 + " · Kd " + old[2]/1000
+                               + " · " + old[3] + " ‰ / " + serialModel.motorControl.speedText(old[4]) + " cm/s" : ""
+                    }
+                }
+                GridLayout {
+                    columns: 4
+                    Label { text: "Kp" }
+                    ThemedTextField { id: kp; Layout.fillWidth: true; onTextEdited: dialog.draftsDirty = true }
+                    Label { text: "Ki" }
+                    ThemedTextField { id: ki; Layout.fillWidth: true; onTextEdited: dialog.draftsDirty = true }
+                    Label { text: "Kd" }
+                    ThemedTextField { id: kd; Layout.fillWidth: true; onTextEdited: dialog.draftsDirty = true }
+                    Label { text: "PWM 上限 ‰" }
+                    ThemedTextField { id: duty; Layout.fillWidth: true; onTextEdited: dialog.draftsDirty = true }
+                    Label { text: "速度上限 cm/s" }
+                    ThemedTextField {
+                        id: speedLimit
+                        Layout.fillWidth: true
+                        onTextEdited: dialog.draftsDirty = true
+                    }
+                    ThemedButton {
+                        text: persistOnApply.enabled && persistOnApply.checked ? "应用 PID 并保存" : "应用双路 PID"
+                        Layout.columnSpan: 2
+                        enabled: dialog.controls.canTune
+                        onClicked: serialModel.motorControl.setPid(
+                            kp.text, ki.text, kd.text, duty.text, speedLimit.text,
+                            persistOnApply.enabled && persistOnApply.checked, true)
+                    }
+                }
+                Label {
+                    text: "死区补偿 · 最小有效 PWM（‰，0 关闭）"
+                    font.bold: true
+                }
+                GridLayout {
+                    columns: 4
+                    Label { text: "A 正转" }
+                    ThemedTextField { id: aForward; Layout.fillWidth: true; onTextEdited: dialog.draftsDirty = true }
+                    Label { text: "A 反转" }
+                    ThemedTextField { id: aReverse; Layout.fillWidth: true; onTextEdited: dialog.draftsDirty = true }
+                    Label { text: "B 正转" }
+                    ThemedTextField { id: bForward; Layout.fillWidth: true; onTextEdited: dialog.draftsDirty = true }
+                    Label { text: "B 反转" }
+                    ThemedTextField { id: bReverse; Layout.fillWidth: true; onTextEdited: dialog.draftsDirty = true }
+                    ThemedButton {
+                        text: persistOnApply.enabled && persistOnApply.checked ? "应用死区并保存" : "应用四项死区"
+                        Layout.columnSpan: 2
+                        enabled: dialog.controls.canTune
+                        onClicked: serialModel.motorControl.setDeadzone(
+                            aForward.text, aReverse.text, bForward.text, bReverse.text,
+                            persistOnApply.enabled && persistOnApply.checked)
+                    }
+                    Label {
+                        Layout.columnSpan: 2
+                        text: dialog.settings.length ? "板端当前上限 " + dialog.settings[3] + " ‰" : ""
+                    }
+                }
+                Label {
+                    text: "编码器 · 输出轴四倍频计数/圈"
+                    font.bold: true
+                }
+                GridLayout {
+                    columns: 3
+                    Label { text: "A 路" }
+                    ThemedTextField { id: cprA; Layout.fillWidth: true; onTextEdited: dialog.draftsDirty = true }
+                    CheckBox { id: invertA; text: "A 路编码器反向"; checked: false; onClicked: dialog.draftsDirty = true }
+                    Label { text: "B 路" }
+                    ThemedTextField { id: cprB; Layout.fillWidth: true; onTextEdited: dialog.draftsDirty = true }
+                    CheckBox { id: invertB; text: "B 路编码器反向"; checked: false; onClicked: dialog.draftsDirty = true }
+                }
+                RowLayout {
+                    ThemedButton {
+                        text: persistOnApply.enabled && persistOnApply.checked ? "应用编码器并保存" : "应用编码器配置"
+                        enabled: dialog.controls.canEdit && dialog.controls.encoder.length === 8
+                        onClicked: serialModel.motorControl.setEncoder(
+                            cprA.text, cprB.text, invertA.checked, invertB.checked,
+                            persistOnApply.enabled && persistOnApply.checked)
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: dialog.controls.encoder.length ? "最近读取的累计计数 A / B  "
+                          + dialog.controls.encoder[4] + " / " + dialog.controls.encoder[5]
+                          + "    非法跳变  " + dialog.controls.encoder[6] + " / " + dialog.controls.encoder[7] : "等待编码器配置"
+                    wrapMode: Text.WordWrap
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: dialog.controls.message + (dialog.controls.latency ? " · " + dialog.controls.latency : "")
+                    wrapMode: Text.WordWrap
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: "支持掉电保存的板端默认一次应用并保存。试调时可取消勾选，只应用到板端 RAM，并保存本机副本。"
+                    color: Theme.Theme.secondary
+                    wrapMode: Text.WordWrap
+                }
+            }
+        }
+    }
+
+    Connections {
+        target: serialModel.motorControl
+        function onChanged() {
+            if (!dialog.readPending || !dialog.controls.canQuery)
+                return
+            if (dialog.controls.configRevision !== dialog.observedConfigRevision
+                    && !dialog.draftsDirty)
+                dialog.syncDrafts()
+            dialog.observedConfigRevision = dialog.controls.configRevision
+            dialog.readPending = false
+        }
+    }
+}

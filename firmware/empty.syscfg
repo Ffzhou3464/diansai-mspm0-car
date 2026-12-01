@@ -1,0 +1,86 @@
+/**
+ * These arguments were used when this file was generated. They will be automatically applied on subsequent loads
+ * via the GUI or CLI. Run CLI with '--help' for additional information on how to override these arguments.
+ */
+//@cliArgs --device "MSPM0G350X" --package "LQFP-48(PT)" --part "Default"
+//@v2CliArgs --device "MSPM0G3507" --package "LQFP-48(PT)"
+// @cliArgs --rtos nortos
+
+/**
+ * Import the modules used in this configuration.
+ */
+const SYSCTL = scripting.addModule("/ti/driverlib/SYSCTL");
+
+/**
+ * Write custom configuration values to the imported modules.
+ */
+
+/*
+ * Clock tree: 40MHz HFXT (on-board crystal) -> SYSPLL x4 -> 80MHz
+ * SYSPLL0 = 40MHz * 4 / 2 = 80MHz -> HSCLKMUX -> MCLK/CPUCLK = 80MHz
+ * ULPCLK = 80MHz / 2 = 40MHz (max allowed 40MHz)
+ * Reference: MSPM0 SDK 2.11.00.07 example msp_subsystems/spi_to_can_bridge
+ */
+const divider0       = system.clockTree["PLL_CLK0_DIV"];
+divider0.divideValue = 2;
+
+const divider9       = system.clockTree["UDIV"];
+divider9.divideValue = 2;
+
+const multiplier2         = system.clockTree["PLL_QDIV"];
+multiplier2.multiplyValue = 4;
+
+const mux4       = system.clockTree["EXHFMUX"];
+mux4.inputSelect = "EXHFMUX_XTAL";
+
+const mux8       = system.clockTree["HSCLKMUX"];
+mux8.inputSelect = "HSCLKMUX_SYSPLL0";
+
+const mux12       = system.clockTree["SYSPLLMUX"];
+mux12.inputSelect = "zSYSPLLMUX_HFCLK";
+
+const pinFunction3     = system.clockTree["HFCLKEXT"];
+pinFunction3.inputFreq = 40;
+
+const pinFunction4        = system.clockTree["HFXT"];
+pinFunction4.inputFreq    = 40;
+pinFunction4.enable       = true;
+pinFunction4.HFCLKMonitor = true;
+pinFunction4.HFXTStartup  = 100;
+
+const Board = scripting.addModule("/ti/driverlib/Board", {}, false);
+
+SYSCTL.SYSPLLSource      = "HFCLK";
+SYSCTL.SYSPLL_Pdiv       = 1;
+SYSCTL.SYSPLL_Qdiv       = 4;
+SYSCTL.SYSPLL_CLK0En     = true;
+SYSCTL.HFCLK_Freq        = 40000000;
+SYSCTL.HFCLKSource       = "HFXT";
+SYSCTL.useHFCLK_Manual   = true;
+SYSCTL.validateClkStatus = true;
+SYSCTL.clockTreeEn       = true;
+
+/* 无线串口测试：UART1，PA8 TX，PA9 RX。 */
+const UART = scripting.addModule("/ti/driverlib/UART", {}, false);
+const UART1 = UART.addInstance();
+UART1.$name = "UART_1";
+UART1.targetBaudRate = 460800;
+UART1.peripheral.$assign = "UART1";
+UART1.peripheral.txPin.$assign = "PA8";
+UART1.peripheral.rxPin.$assign = "PA9";
+
+/* Eight-channel grayscale module: AD0/1/2 and OUT. */
+const GPIO = scripting.addModule("/ti/driverlib/GPIO", {}, false);
+const GRAY_GPIO = GPIO.addInstance();
+GRAY_GPIO.$name = "GRAY_GPIO";
+GRAY_GPIO.port = "PORTA";
+GRAY_GPIO.associatedPins.create(4);
+GRAY_GPIO.associatedPins[0].$name = "AD0";
+GRAY_GPIO.associatedPins[0].pin.$assign = "PA14";
+GRAY_GPIO.associatedPins[1].$name = "AD1";
+GRAY_GPIO.associatedPins[1].pin.$assign = "PA15";
+GRAY_GPIO.associatedPins[2].$name = "AD2";
+GRAY_GPIO.associatedPins[2].pin.$assign = "PA16";
+GRAY_GPIO.associatedPins[3].$name = "OUT";
+GRAY_GPIO.associatedPins[3].direction = "INPUT";
+GRAY_GPIO.associatedPins[3].pin.$assign = "PA17";

@@ -1,0 +1,656 @@
+"""MCTL v1 请求关联、保活与设备配置。"""
+import json
+import time
+from collections import deque
+from decimal import Decimal, DecimalException
+
+from PySide6.QtCore import QObject, Property, QSettings, Signal, Slot
+from backend.wheel_speed import WHEEL_DIAMETER_MM, cm_s_to_centi_rpm, rpm_to_cm_s
+
+MAX_ID = 0xffffffff
+ERRORS = {
+    1: '命令格式或请求编号不合规', 2: '板端不支持此协议版本',
+    3: '请求编号过期或冲突，请核对设备与串口配置',
+    4: '板端不支持此动作', 5: '速度环初始化未完成',
+    6: '参数或转速超限、新限值低于当前目标，或死区与 PWM 上限冲突',
+    7: '电机已使能，请先停止或查询状态',
+    8: 'IMU 校准进行中，结束或取消后再启动',
+    9: '测速反馈未就绪，请等待有效编码器数据',
+    10: '双路目标均为零，请先设置目标转速',
+    11: 'Flash 扇区擦除失败', 12: 'Flash 编程失败',
+    13: 'Flash 读取或 ECC 检查失败', 14: '写后回读校验失败',
+    15: '存在未知版本记录，板端拒绝覆盖',
+}
+STORE_SOURCES = {
+    1: '上电已加载 Flash 参数', 2: '存储为空，上电使用默认值',
+    3: '记录损坏，上电使用默认值', 4: '记录版本不支持，上电使用默认值',
+    5: '读取异常，上电使用默认值',
+}
+
+
+def scaled(text, factor, minimum, maximum):
+    value = Decimal(text) * factor
+    if not value.is_finite() or not minimum <= value <= maximum or value != int(value):
+        raise ValueError('超出范围或小数精度')
+    return int(value)
+
+
+class MotorControlModel(QObject):
+    changed = Signal()
+
+    def __init__(self, worker):
+        super().__init__()
+        self.worker = worker
+        self.settings = QSettings('CompetitionMonitor', 'MotorControlV1')
+        self.connected = False
+        self.port = ''
+        self.pending = None
+        self.flow = deque()
+        self.restoring = False
+        self.heartbeat = False
+        self.next_ping = 0.
+        self.start_ack_at = 0.
+        self.board = None
+        self.pid = None
+        self.deadzone = None
+        self.speed_snapshot = None
+        self.speed_status = '等待读取板端轮速快照'
+        self.store = None
+        self.store_supported = None
+        self.save_status = ''
+        self.save_attempt = None
+        self.encoder = None
+        self.message = '连接兼容固件后查询电机状态'
+        self.latency = ''
+        self.late = False
+        self.target_revision = 0
+        self.connection_revision = 0
+        self.config_revision = 0
+
+    def key(self, field):
+        return self.port.encode('utf8').hex() + '/' + field
+
+    def local_config(self):
+        try:
+            config = json.loads(self.settings.value(self.key('config'), '{}'))
+            return config if isinstance(config, dict) else {}
+        except (ValueError, TypeError):
+            return {}
+
+    @Slot(result='QVariantMap')
+    def savedProfiles(self):
+        """读取有已确认配置的串口记录，供未连接时查看。"""
+        profiles = {}
+        for group in self.settings.childGroups():
+            try:
+                port = bytes.fromhex(group).decode('utf8')
+                config = json.loads(self.settings.value(group + '/config', '{}'))
+            except (ValueError, TypeError):
+                continue
+            if isinstance(config, dict) and any(
+                key in config for key in ('shared_pid', 'pid', 'deadzone', 'encoder', 'targets')
+            ):
+                profiles[port] = config
+        return profiles
+
+    @Property('QVariantMap', notify=changed)
+    def view(self):
+        board = self.board or {}
+        idle = self.connected and self.pending is None and not self.flow
+        ready = bool(board.get('ready'))
+        running = bool(board.get('run'))
+        config = self.local_config()
+        legacy = config.get('pid', {})
+        shared = self.pid and self.pid['A'] == self.pid['B']
+        editable = idle and ready and not running and shared and self.deadzone is not None
+        pid_summary = '板端 PID / PWM 上限 / 死区：等待参数查询'
+        if self.board is not None and shared and self.deadzone is not None:
+            kp, ki, kd, duty_limit, _ = self.pid['A']
+            zones = ' / '.join(map(str, self.deadzone))
+            pid_summary = (f'板端 Kp {kp / 1000:.3f}  Ki {ki / 1000:.3f}  '
+                           f'Kd {kd / 1000:.3f}  PWM 上限 {duty_limit} ‰  '
+                           f'死区 {zones} ‰')
+        store_text = '等待查询板端保存状态'
+        if self.store_supported is False:
+            store_text = '板端固件未提供掉电保存接口'
+        elif self.store:
+            source, matches, sequence, state, error, _ = self.store
+            match_text = {0: '当前配置与记录不同或无有效记录',
+                          1: '当前配置与记录一致', None: '当前配置与记录待核对'}[matches]
+            store_text = f'{STORE_SOURCES.get(source, "开机来源待查询")} · 记录 {sequence or "无"} · {match_text}'
+            if state == 3:
+                store_text += f' · 最近保存失败：{ERRORS.get(error, "未知错误")}（{error}）'
+        return dict(
+            board=board, pid=self.pid['A'] if shared else [], encoder=self.encoder or [],
+            deadzone=self.deadzone or [],
+            pidSummary=pid_summary,
+            legacyConflict=bool(legacy and legacy.get('A') != legacy.get('B')),
+            legacyPid=legacy,
+            statusKnown=self.board is not None, connected=self.connected,
+            canQuery=idle, canEdit=idle and ready and not running,
+            canReadSpeed=idle and ready,
+            speedSnapshot=self.speed_snapshot or {}, speedStatus=self.speed_status,
+            canTune=bool(editable),
+            canSave=bool(editable and self.encoder and self.store_supported),
+            storeText=store_text, saveStatus=self.save_status,
+            canTarget=idle and ready and self.pid is not None,
+            canDecelerate=idle and ready and running,
+            canStart=idle and ready and not running and board.get('enc') == 1
+                     and bool(board.get('a') or board.get('b')),
+            canRestore=bool(editable and config),
+            message=self.message, latency=self.latency,
+            late=self.late, heartbeat=self.heartbeat,
+            targetRevision=self.target_revision,
+            connectionRevision=self.connection_revision,
+            configRevision=self.config_revision,
+            targetPending=bool(self.pending and self.pending[1] == 'TARGET'),
+        )
+
+    def link(self, connected, port=''):
+        self.worker.clear_motor_requests()
+        self.connection_revision += 1
+        self.connected, self.port = connected, port
+        self.pending = None
+        self.flow.clear()
+        self.restoring = self.heartbeat = False
+        self.board = self.pid = self.encoder = self.deadzone = None
+        self.speed_snapshot = None
+        self.speed_status = '等待读取板端轮速快照'
+        self.store = self.store_supported = None
+        self.save_status = ''
+        if self.save_attempt:
+            attempt_port, rid, snapshot, _ = self.save_attempt
+            self.save_attempt = ((attempt_port, rid, snapshot, True)
+                                 if not connected or port == attempt_port else None)
+            if self.save_attempt:
+                self.save_status = '保存结果未确认，等待连接后核对'
+        self.latency = ''
+        self.late = False
+        self.message = '正在查询电机接口' if connected else '串口已断开'
+        if connected:
+            self.query()
+        self.changed.emit()
+
+    def issue(self, action, args=()):
+        started = time.monotonic()
+        try:
+            rid = int(self.settings.value(self.key('next'), '1'))
+            if not 1 <= rid <= MAX_ID:
+                raise ValueError('请求编号无效')
+            self.settings.setValue(self.key('next'), str(1 if rid == MAX_ID else rid + 1))
+            self.settings.sync()
+            if self.settings.status() != QSettings.Status.NoError:
+                raise ValueError('无法保存请求编号')
+        except (ValueError, TypeError) as exc:
+            self.pending = None
+            self.flow.clear()
+            self.restoring = False
+            self.message = str(exc)
+            if action == 'GETSPEED':
+                self.speed_status = '未发送轮速查询 · ' + str(exc)
+            if action == 'SAVE' or self.save_status == '等待参数应用成功后保存':
+                self.save_status = '未提交板端保存'
+            if action == 'STOP':
+                self.worker.request_motor(b'MCTL,1,1,STOP\n', True)
+                self.board = None
+                self.message += '，已提交停止，请查询是否停止'
+            self.changed.emit()
+            return
+        payload = ','.join(map(str, ('MCTL', 1, rid, action, *args))) + '\n'
+        self.pending = (rid, action, started)
+        self.message = f'{action} · 等待完成回包'
+        if action == 'SAVE':
+            self.save_attempt = (self.port, rid, self.config_snapshot(), False)
+            self.save_status = '正在保存板端整组配置'
+        self.latency = ''
+        self.late = False
+        self.worker.request_motor(payload.encode('ascii'), action == 'STOP')
+        self.changed.emit()
+
+    @Slot()
+    def query(self):
+        if not self.connected or self.pending:
+            return
+        self.flow = deque([('GETPID', ()), ('GETENC', ()), ('GETDZ', ()), ('GETSTORE', ())])
+        self.issue('STATUS')
+
+    @Slot()
+    def readSpeed(self):
+        if not self.view['canReadSpeed']:
+            return
+        self.speed_snapshot = None
+        self.speed_status = '正在读取板端轮速快照'
+        self.issue('GETSPEED')
+
+    @Slot()
+    def start(self):
+        if self.view['canStart']:
+            self.issue('START')
+
+    @Slot()
+    def stop(self):
+        if not self.connected:
+            return
+        self.heartbeat = False
+        self.worker.set_motor_ping(False)
+        self.flow.clear()
+        self.restoring = False
+        if self.pending and self.pending[1] == 'SAVE':
+            self.save_status = '保存结果待查询'
+        self.issue('STOP')
+
+    @Slot()
+    def decelerate(self):
+        if self.view['canDecelerate']:
+            self.issue('TARGET', (0, 0))
+
+    def config_snapshot(self):
+        if self.pid and self.pid['A'] == self.pid['B'] and self.deadzone and self.encoder:
+            return tuple((*self.pid['A'], *self.deadzone, *self.encoder[:4]))
+        return None
+
+    @Slot()
+    def saveBoard(self):
+        if self.view['canSave']:
+            self.issue('SAVE')
+
+    def apply_config(self, action, values, save):
+        if save and not self.view['canSave']:
+            return
+        if save:
+            self.flow.append(('SAVE', ()))
+            self.save_status = '等待参数应用成功后保存'
+        else:
+            self.save_status = ''
+        self.issue(action, values)
+
+    def bad_input(self):
+        self.message = '输入超出范围或精度不符，请核对参数'
+        self.changed.emit()
+
+    @Property(int, constant=True)
+    def wheelDiameterMm(self):
+        return WHEEL_DIAMETER_MM
+
+    @Slot(int, result=str)
+    def speedText(self, centi_rpm):
+        # 三位小数足以让回显值重新提交时还原为相同的 0.01 RPM。
+        return f'{rpm_to_cm_s(centi_rpm / 100):.3f}'
+
+    @Slot(str, str)
+    @Slot(str, str, bool)
+    def target(self, a, b, linear=False):
+        if not self.view['canTarget']:
+            return
+        try:
+            values = []
+            for channel, text in zip(('A', 'B'), (a, b)):
+                limit = self.pid[channel][4]
+                values.append(cm_s_to_centi_rpm(text, -limit, limit) if linear
+                              else scaled(text, 100, -limit, limit))
+        except (DecimalException, ValueError):
+            self.bad_input()
+            return
+        self.issue('TARGET', values)
+
+    @Slot(str, str, str, str, str, bool)
+    @Slot(str, str, str, str, str, bool, bool)
+    def setPid(self, kp, ki, kd, duty, speed_limit, save=False, linear=False):
+        if not self.view['canTune']:
+            return
+        try:
+            limit = (cm_s_to_centi_rpm(speed_limit, 100, 65535) if linear
+                     else scaled(speed_limit, 100, 100, 65535))
+            values = (scaled(kp, 1000, 0, 20000), scaled(ki, 1000, 0, 50000),
+                      scaled(kd, 1000, 0, 1000), scaled(duty, 1, 1, 1000), limit)
+            if values[0] == values[1] == 0:
+                raise ValueError('Kp/Ki')
+        except (DecimalException, ValueError):
+            self.bad_input()
+            return
+        if max(self.deadzone) >= values[3]:
+            self.message = '请先把四项死区降到新 PWM 上限以下'
+            self.changed.emit()
+            return
+        if max(abs(self.board['a']), abs(self.board['b'])) > values[4]:
+            self.message = '请先将双路目标归零，再降低速度上限'
+            self.changed.emit()
+            return
+        self.apply_config('SETPID', ('AB', *values), save)
+
+    @Slot(str, str, str, str, bool)
+    def setDeadzone(self, a_forward, a_reverse, b_forward, b_reverse, save=False):
+        if not self.view['canTune']:
+            return
+        try:
+            values = tuple(scaled(value, 1, 0, self.pid['A'][3] - 1)
+                           for value in (a_forward, a_reverse, b_forward, b_reverse))
+        except (DecimalException, ValueError):
+            self.message = f'每项死区须为 0～{self.pid["A"][3] - 1} ‰ 的整数'
+            self.changed.emit()
+            return
+        self.apply_config('SETDZ', values, save)
+
+    @Slot(str, str, bool, bool, bool)
+    def setEncoder(self, a, b, invert_a, invert_b, save=False):
+        if not self.view['canEdit']:
+            return
+        try:
+            values = (scaled(a, 1, 100, 10000), scaled(b, 1, 100, 10000), int(invert_a), int(invert_b))
+        except (DecimalException, ValueError):
+            self.bad_input()
+            return
+        self.apply_config('SETENC', values, save)
+
+    @Slot(str)
+    def restore(self, legacy_channel=''):
+        if not self.view['canRestore']:
+            return
+        config = self.local_config()
+        pid = config.get('shared_pid')
+        legacy = config.get('pid')
+        if pid is None and legacy:
+            if legacy.get('A') == legacy.get('B'):
+                pid = legacy['A']
+            elif legacy_channel in ('A', 'B'):
+                pid = legacy[legacy_channel]
+            else:
+                self.message = '请先选择旧 A 路或 B 路参数作为共享参数'
+                self.changed.emit()
+                return
+
+        targets = config.get('targets', [self.board['a'], self.board['b']])
+        final_pid = pid or self.pid['A']
+        final_deadzone = config.get('deadzone', self.deadzone)
+        if max(final_deadzone) >= final_pid[3] or max(map(abs, targets)) > final_pid[4]:
+            self.message = '恢复未执行：死区或目标与共享限幅冲突，请先调整对应数值'
+            self.changed.emit()
+            return
+        steps = []
+        if pid is not None:
+            steps.append(('TARGET', (0, 0)))
+            if max(self.deadzone) >= final_pid[3]:
+                # 当前限幅和新限幅都能接受这组中间死区。
+                temporary = tuple(min(value, final_pid[3] - 1) for value in self.deadzone)
+                steps.append(('SETDZ', temporary))
+            steps.append(('SETPID', ('AB', *pid)))
+        if 'deadzone' in config:
+            steps.append(('SETDZ', final_deadzone))
+        if 'encoder' in config:
+            steps.append(('SETENC', config['encoder']))
+        steps.append(('TARGET', targets))
+        self.restoring = True
+        self.save_status = ''
+        self.flow = deque(steps)
+        self.advance()
+
+    def advance(self):
+        if self.flow:
+            self.issue(*self.flow.popleft())
+        elif self.restoring:
+            self.restoring = False
+            self.message = '本机配置已恢复至板端 RAM'
+            config = self.local_config()
+            if 'pid' in config:
+                config.pop('pid')
+                config['shared_pid'] = self.pid['A']
+                self.save_config(config, migration=True)
+        self.changed.emit()
+
+    def save_config(self, config, migration=False):
+        self.settings.setValue(self.key('config'), json.dumps(config))
+        self.settings.sync()
+        if self.settings.status() != QSettings.Status.NoError:
+            self.message += ' · 本机保存失败'
+        else:
+            self.message += ' · 旧 PID 已合并' if migration else ' · 本机已保存'
+
+    def observe(self, telemetry):
+        # MPID 的 GUI 批次可能残留 START 前的待机帧，给回包后留出采样切换时间。
+        if self.heartbeat and telemetry and not telemetry['run'] and time.monotonic() - self.start_ack_at > .15:
+            self.heartbeat = False
+            self.worker.set_motor_ping(False)
+            if self.board:
+                self.board.update(run=0, enc=telemetry['enc'], fault=telemetry['fault'],
+                                  duty_a=0, duty_b=0)
+            self.message = '遥测报告电机已停止，保活已结束'
+            self.changed.emit()
+        elif self.board and telemetry and not self.pending:
+            enc = telemetry['enc']
+            run = telemetry['run']
+            if self.heartbeat and not run:
+                return
+            if self.board['enc'] != enc or self.board['run'] != run:
+                self.board.update(enc=enc, run=run)
+                self.changed.emit()
+
+    def tick(self):
+        now = time.monotonic()
+        if self.heartbeat and now >= self.next_ping:
+            self.worker.set_motor_ping(True)
+            self.next_ping = now + .1
+        if not self.pending:
+            return
+        _, action, started = self.pending
+        if action != 'SAVE' and now - started >= .05 and not self.late:
+            self.late = True
+            self.latency = '超过 50 ms，等待完成回包'
+            self.changed.emit()
+        if now - started >= (1.0 if action == 'SAVE' else .35):
+            self.pending = None
+            self.flow.clear()
+            self.restoring = False
+            if action == 'SAVE':
+                self.save_status = '保存应答超时，正在核对板端记录'
+                self.issue('GETSTORE')
+                return
+            if action == 'GETSTORE':
+                self.store = None
+                if self.save_attempt:
+                    self.save_status = '保存结果未知，请重新查询板端配置'
+                self.message = 'GETSTORE 查询超时'
+                self.changed.emit()
+                return
+            if action == 'GETSPEED':
+                self.speed_status = '轮速查询超时，请重新读取'
+                self.message = self.speed_status
+                self.changed.emit()
+                return
+            if self.save_status == '等待参数应用成功后保存':
+                self.save_status = '参数应用结果未知，保存请求未发送'
+            self.board = None
+            self.message = f'{action} 超时，结果未知'
+            if action != 'STATUS':
+                self.issue('STATUS')
+                self.message = f'{action} 超时，正在查询实际状态'
+            self.changed.emit()
+
+    def confirm_store(self, values):
+        self.store = values
+        self.store_supported = True
+        if not self.save_attempt:
+            return
+        source, matches, sequence, state, error, last_id = values
+        _, request_id, snapshot, interrupted = self.save_attempt
+        self.save_attempt = None
+        if interrupted:
+            if source == 1 and matches and sequence and snapshot and self.config_snapshot() == snapshot:
+                self.save_status = f'重连后读回参数与待保存值一致 · Flash 记录 {sequence}'
+            else:
+                self.save_status = '连接中断前的保存结果无法确认'
+        elif last_id == request_id and matches and sequence and state in (1, 2) and error == 0:
+            self.save_status = f'已核实板端保存成功 · Flash 记录 {sequence}'
+        elif last_id == request_id and state == 3:
+            self.save_status = f'保存失败 · {ERRORS.get(error, "未知错误")}（{error}）'
+        else:
+            self.save_status = '板端记录未能确认本次保存'
+
+    @Slot(str, float, float)
+    def receive(self, line, received_at, sent_at=0.0):
+        if not self.connected:
+            return
+        if line.startswith('BOOT IMU_CAL_V1'):
+            self.link(True, self.port)
+            return
+        fields = line.split(',')
+        if len(fields) < 6 or fields[:2] != ['MCTL', '1'] or not self.pending:
+            return
+        rid, action, started = self.pending
+        if fields[2:4] != [str(rid), action]:
+            return
+        try:
+            if fields[4] not in ('OK', 'ERR'):
+                return
+            if action in ('GETPID', 'SETPID') and fields[4] == 'OK':
+                if len(fields) != 17 or fields[5] != 'A' or fields[11] != 'B':
+                    return
+                pid = dict(A=list(map(int, fields[6:11])), B=list(map(int, fields[12:17])))
+                if action == 'SETPID' and pid['A'] != pid['B']:
+                    return
+                self.pid = pid
+            else:
+                values = list(map(int, fields[5:]))
+                if fields[4] == 'ERR':
+                    if len(values) != 1:
+                        return
+                elif action == 'SAVE':
+                    if len(values) != 2 or not 1 <= values[0] <= MAX_ID or values[1] not in (1, 2):
+                        return
+                elif action == 'GETSTORE':
+                    if (len(values) != 6 or values[0] not in STORE_SOURCES or values[1] not in (0, 1)
+                            or values[3] not in (0, 1, 2, 3)
+                            or any(not 0 <= values[i] <= MAX_ID for i in (2, 4, 5))):
+                        return
+                elif action == 'GETSPEED':
+                    if len(values) != 10:
+                        return
+                    sample_us, interval_us, encoder, wheel_mm, *speeds = values
+                    if (not all(0 <= n <= MAX_ID for n in (sample_us, interval_us))
+                            or not 0 <= encoder <= 3 or wheel_mm != WHEEL_DIAMETER_MM
+                            or not all(-(2**31) <= n < 2**31 for n in speeds)):
+                        return
+                elif action in ('GETDZ', 'SETDZ'):
+                    if len(values) != 4 or any(not 0 <= value <= 999 for value in values):
+                        return
+                    self.deadzone = values
+                elif action in ('GETENC', 'SETENC'):
+                    if len(values) != 8 or any(v not in (0, 1) for v in values[2:4]):
+                        return
+                    self.encoder = values
+                else:
+                    if (len(values) != 9 or any(v not in (0, 1) for v in values[:2])
+                            or not 0 <= values[2] <= 3):
+                        return
+                    self.board = dict(zip(('ready', 'run', 'enc', 'fault', 'a', 'b',
+                                           'duty_a', 'duty_b', 'timeout'), values))
+        except ValueError:
+            return
+        self.pending = None
+        elapsed = max(0., received_at - started) * 1000
+        self.late = action != 'SAVE' and elapsed >= 50.
+        if sent_at and started <= sent_at <= received_at:
+            host_ms = (sent_at - started) * 1000
+            round_trip_ms = (received_at - sent_at) * 1000
+            breakdown = f'（主机 {host_ms:.2f} ms + 链路/板端 {round_trip_ms:.2f} ms）'
+        else:
+            breakdown = '（发送时间戳不可用）'
+        self.latency = (f'{action} · 总 {elapsed:.2f} ms{breakdown}'
+                        + (' · 超过 50 ms' if self.late else ''))
+        if fields[4] == 'ERR':
+            code = values[0]
+            self.flow.clear()
+            self.restoring = False
+            self.message = f'{action} · {ERRORS.get(code, "未知错误")}（{code}）'
+            if action == 'GETSPEED':
+                self.speed_status = ('当前板端固件不支持读取轮速快照（4）'
+                                     if code == 4 else self.message)
+            if action == 'SAVE':
+                self.save_attempt = None
+                self.store = None
+                self.save_status = f'板端保存失败 · {ERRORS.get(code, "未知错误")}（{code}）'
+            elif self.save_status == '等待参数应用成功后保存':
+                self.save_status = '参数应用被拒绝，保存请求未发送'
+            if action in ('GETSTORE', 'SAVE') and code == 4:
+                self.store_supported = False
+                if self.save_attempt:
+                    self.save_status = '板端不支持查询保存结果'
+                    self.save_attempt = None
+            if action == 'GETDZ' and code == 4:
+                self.deadzone = None
+                self.message = '板端尚未提供共享 PID / 死区接口'
+            if action in ('START', 'STOP'):
+                self.board = None
+            self.changed.emit()
+            return
+        if action == 'GETSTORE':
+            self.config_revision += 1
+        elif action == 'TARGET':
+            self.target_revision += 1
+        if action == 'GETSPEED':
+            # 单位 µm/s，直接换算为 cm/s，不用轮径重新计算。
+            target_a, raw_a, filtered_a, target_b, raw_b, filtered_b = (
+                f'{value / 10000:.4f}' for value in speeds
+            )
+            self.speed_snapshot = dict(
+                sampleUs=str(sample_us), intervalUs=str(interval_us), encoder=encoder, wheelMm=wheel_mm,
+                targetA=target_a if encoder else '—', targetB=target_b if encoder else '—',
+                rawA=raw_a if encoder == 1 else '—', rawB=raw_b if encoder == 1 else '—',
+                filteredA=filtered_a if encoder == 1 else '—', filteredB=filtered_b if encoder == 1 else '—',
+            )
+            self.speed_status = '板端轮速快照 · ' + (
+                '等待首次采样', '反馈有效', '反馈采样过期', '编码器非法跳变'
+            )[encoder]
+        elif action == 'GETSTORE':
+            self.confirm_store(values)
+        elif action == 'SAVE':
+            sequence, state = values
+            source = self.store[0] if self.store else None
+            self.store = [source, 1, sequence, state, 0, rid]
+            self.save_attempt = None
+            self.save_status = f'已保存到板端 · Flash 记录 {sequence}'
+            if state == 2:
+                self.save_status += ' · 已核对相同记录'
+        elif action in ('SETPID', 'SETDZ', 'SETENC') and self.store:
+            self.store[1] = None
+        if action == 'STOP' and (self.board['run'] or self.board['duty_a'] or self.board['duty_b']):
+            self.board = None
+            self.message = '停止回包未确认待机与零输出，请查询设备状态'
+            self.changed.emit()
+            return
+        if action == 'START' and self.board['run']:
+            self.heartbeat = True
+            self.start_ack_at = time.monotonic()
+            self.next_ping = self.start_ack_at + .1
+            self.worker.set_motor_ping(True)
+        elif action == 'START':
+            self.message = '启动回包未确认驱动已使能，请查询设备状态'
+            self.changed.emit()
+            return
+        elif self.board and not self.board['run']:
+            self.heartbeat = False
+            self.worker.set_motor_ping(False)
+        self.message = f'{action} 完成'
+        if action == 'TARGET':
+            if not self.board['run']:
+                self.message = '最终目标已设定 · 待机'
+            elif self.board['a'] == 0 and self.board['b'] == 0:
+                self.message = '零速目标已接受 · 板端按斜坡减速，驱动仍使能'
+            else:
+                self.message = '最终目标已接受 · 实际轮速见反馈'
+        elif action == 'START':
+            self.message = '驱动已使能 · 板端从零起步'
+        elif action == 'STOP':
+            self.message = '驱动已关闭 · 车轮可能继续滑行'
+        if action in ('SETPID', 'SETENC', 'SETDZ', 'TARGET') and not self.restoring:
+            config = self.local_config()
+            if action == 'SETPID':
+                config.pop('pid', None)
+                config['shared_pid'] = self.pid['A']
+            elif action == 'SETENC':
+                config['encoder'] = self.encoder[:4]
+            elif action == 'SETDZ':
+                config['deadzone'] = self.deadzone
+            else:
+                config['targets'] = [self.board['a'], self.board['b']]
+            self.save_config(config)
+        self.advance()

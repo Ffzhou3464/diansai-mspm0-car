@@ -1,0 +1,204 @@
+import QtQuick
+import QtQuick.Layouts
+import "../theme" as Theme
+
+Rectangle {
+    id: sidebar
+    signal pageSelected(int index)
+    property int currentIndex: 0
+
+    Layout.preferredWidth: 220
+    Layout.minimumWidth: 200
+    Layout.fillHeight: true
+    color: Theme.Theme.navigation
+    border.color: Theme.Theme.border
+    border.width: 1
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.leftMargin: 16
+        anchors.rightMargin: 16
+        anchors.topMargin: 14
+        anchors.bottomMargin: 14
+        spacing: 10
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+            Rectangle {
+                Layout.preferredWidth: 38
+                Layout.preferredHeight: 38
+                radius: 10
+                color: "#E5EFFF"
+                border.width: 1
+                border.color: "#C8DAF6"
+                Text {
+                    anchors.centerIn: parent
+                    text: "EC"
+                    color: "#2455A0"
+                    font.family: AppFonts.mono
+                    font.pointSize: 11
+                    font.weight: Font.Bold
+                }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+                Text {
+                    text: "电赛检测"
+                    color: Theme.Theme.text
+                    font.family: AppFonts.ui
+                    font.pointSize: 12
+                    font.weight: Font.DemiBold
+                }
+                Text {
+                    text: "ENGINEERING CONSOLE"
+                    color: Theme.Theme.muted
+                    font.family: AppFonts.mono
+                    font.pointSize: 7
+                    font.letterSpacing: 0.7
+                }
+            }
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: connectionControls.implicitHeight + 20
+            radius: 9
+            color: Theme.Theme.surface
+            border.width: 1
+            border.color: Theme.Theme.border
+
+            ColumnLayout {
+                id: connectionControls
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 10
+                spacing: 5
+
+                Text {
+                    text: "设备连接"
+                    color: Theme.Theme.text
+                    font.family: AppFonts.ui
+                    font.pointSize: 10
+                    font.weight: Font.DemiBold
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    ThemedComboBox {
+                        Layout.fillWidth: true
+                        model: serialModel.ports
+                        currentIndex: serialModel.ports.indexOf(serialModel.selectedPort)
+                        displayText: currentIndex < 0 ? "选择串口" : currentText
+                        enabled: !serialModel.connected && !serialModel.connecting && !serialModel.demoMode
+                        onActivated: serialModel.setSelectedPort(currentText)
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 5
+                    ThemedComboBox {
+                        Layout.fillWidth: true
+                        model: serialModel.baudOptions
+                        currentIndex: Math.max(0, serialModel.baudOptions.indexOf(String(serialModel.baudRate)))
+                        enabled: !serialModel.connected && !serialModel.connecting && !serialModel.demoMode
+                        onActivated: serialModel.setBaudRate(Number(currentText))
+                    }
+                    ThemedButton {
+                        text: "刷新"
+                        Layout.preferredWidth: 54
+                        Layout.minimumWidth: 54
+                        enabled: !serialModel.connected && !serialModel.connecting && !serialModel.demoMode
+                        onClicked: serialModel.refreshPorts()
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 5
+                    ThemedButton {
+                        Layout.fillWidth: true
+                        text: serialModel.connecting ? "连接中" : "连接"
+                        enabled: !serialModel.connected && !serialModel.connecting && !serialModel.demoMode
+                        highlighted: true
+                        onClicked: serialModel.openPort(serialModel.selectedPort, serialModel.baudRate)
+                    }
+                    ThemedButton {
+                        Layout.fillWidth: true
+                        text: "断开"
+                        enabled: serialModel.connected || serialModel.connecting
+                        onClicked: serialModel.closePort()
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: (serialModel.demoMode ? "离线模拟" : serialModel.statusText) + " · 8N1"
+                    color: serialModel.connected ? Theme.Theme.success : Theme.Theme.secondary
+                    font.family: AppFonts.ui
+                    font.pointSize: 8
+                    elide: Text.ElideRight
+                }
+            }
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 1
+            color: Theme.Theme.border
+        }
+
+        Text {
+            text: "工作区"
+            color: Theme.Theme.muted
+            font.family: AppFonts.ui
+            font.pointSize: 8
+            font.weight: Font.DemiBold
+            leftPadding: 4
+        }
+
+        NavItem {
+            label: "串口调试"
+            glyph: "RX"
+            current: sidebar.currentIndex === 0
+            onClicked: sidebar.pageSelected(0)
+        }
+
+        NavItem {
+            label: "IMU 监控"
+            glyph: "IMU"
+            current: sidebar.currentIndex === 1
+            onClicked: sidebar.pageSelected(1)
+        }
+
+        NavItem {
+            label: "电机 PID"
+            glyph: "PID"
+            current: sidebar.currentIndex === 2
+            onClicked: sidebar.pageSelected(2)
+        }
+
+        NavItem {
+            objectName: "grayscaleNavigation"
+            label: "灰度循迹"
+            glyph: "8路"
+            current: sidebar.currentIndex === 3
+            onClicked: sidebar.pageSelected(3)
+        }
+
+        Item { Layout.fillHeight: true }
+
+        Text {
+            Layout.fillWidth: true
+            text: "后台接收 · 界面批量更新"
+            color: Theme.Theme.muted
+            font.family: AppFonts.ui
+            font.pointSize: 7
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
+        }
+    }
+}
