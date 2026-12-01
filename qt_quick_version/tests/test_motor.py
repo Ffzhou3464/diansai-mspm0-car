@@ -1,5 +1,6 @@
 import csv
 import time
+from pathlib import Path
 import pytest
 from PySide6.QtCore import QUrl
 from models.motor_model import MotorModel
@@ -49,6 +50,30 @@ def test_heading_frames_expose_lost_stop_reason():
     assert motor.summary['headingState'] == '航向失锁已停机'
     assert motor.summary['headingErrorCdeg'] == -125
     assert motor.summary['headingTrimCrpm'] == 45
+
+
+def test_heading_adjustment_summary_formats_and_gates_live_display():
+    motor = MotorModel()
+    assert not motor.summary['headingAdjustmentVisible']
+    assert motor.summary['headingAdjustmentText'] == ''
+
+    motor.feed(b'MHD,1,7,80000,79000,1,-125,42\n')
+    assert motor.summary['headingAdjustmentVisible']
+    assert motor.summary['headingAdjustmentText'] == '偏差 -1.25° · 纠偏 +0.42 RPM'
+
+    motor.feed(b'MHD,1,8,90000,89000,3,125,-42\n')
+    assert motor.summary['headingAdjustmentVisible']
+    assert motor.summary['headingAdjustmentText'] == '偏差 +1.25° · 纠偏 -0.42 RPM'
+
+    motor.feed(b'MHD,1,9,100000,99000,2,0,0\n')
+    assert not motor.summary['headingAdjustmentVisible']
+
+
+def test_motor_page_binds_heading_adjustment_summary():
+    page = Path(__file__).resolve().parents[1] / 'qml' / 'pages' / 'MotorPage.qml'
+    source = page.read_text(encoding='utf-8')
+    assert 'visible: serialModel.connected && page.summary.headingAdjustmentVisible' in source
+    assert 'text: page.summary.headingAdjustmentText' in source
 
 
 def test_ignores_invalid_and_recovers_after_dropped_bytes():

@@ -56,6 +56,22 @@ def test_boot_after_older_frame_in_same_batch_keeps_imu_awaiting_restart_data():
     assert model._awaiting
 
 
+def test_clear_resets_stale_notification_state():
+    model = ImuModel()
+    model._stale_notified = True
+
+    model.clear()
+
+    assert not model._stale_notified
+
+
+def test_default_logs_are_written_to_new_host_directory():
+    from main import LOG_DIRECTORIES, ROOT
+
+    assert LOG_DIRECTORIES[0] == ROOT / "logs"
+    assert LOG_DIRECTORIES[1] == ROOT.parent / "串口监测助手" / "logs"
+
+
 def test_restart_in_display_queue_is_processed_after_older_frames(tmp_path):
     imu = ImuModel()
     serial_model = SerialModel(imu, tmp_path)

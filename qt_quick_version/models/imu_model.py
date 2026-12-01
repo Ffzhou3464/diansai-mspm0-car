@@ -211,15 +211,7 @@ class ImuModel(QObject):
             if event is None:
                 accepted = False
                 before = self.history.last
-                self.history.mark_restart()
-                self._awaiting = True
-                self._stale_notified = False
-                self._cursor_ratio = -1.0
-                self._cursor_text = "移动鼠标读取数值"
-                self.cursorChanged.emit()
-                self.latestChanged.emit()
-                self.qualityChanged.emit()
-                self.changed.emit()
+                self._handle_restart()
             else:
                 accepted |= self.history.append(event)
         if accepted:
@@ -253,6 +245,9 @@ class ImuModel(QObject):
     def markDeviceRestart(self) -> None:
         """Mark an explicit BOOT line before parsing telemetry from the new session."""
         self.parser.mark_stream_gap()
+        self._handle_restart()
+
+    def _handle_restart(self) -> None:
         self.history.mark_restart()
         self._awaiting = True
         self._stale_notified = False
@@ -272,6 +267,7 @@ class ImuModel(QObject):
         self._plot_samples = []
         self._paused_samples = None
         self._awaiting = True
+        self._stale_notified = False
         self._latest_pending = False
         self._cursor_ratio = -1.0
         self._cursor_text = "移动鼠标读取数值"

@@ -23,12 +23,7 @@ from models.serial_model import SerialModel
 ROOT = Path(__file__).resolve().parent
 WORKSPACE = ROOT.parent
 PAGES = ("serial", "imu", "motor", "gray")
-LOG_DIRECTORIES = (WORKSPACE / "串口监测助手" / "logs", ROOT / "logs")
-
-
-def _legacy_log_directory() -> Path:
-    old_logs, new_logs = LOG_DIRECTORIES
-    return old_logs if old_logs.exists() else new_logs
+LOG_DIRECTORIES = (ROOT / "logs", WORKSPACE / "串口监测助手" / "logs")
 
 
 def run() -> int:
@@ -50,9 +45,9 @@ def run() -> int:
     imu_model = ImuModel()
     serial_model = SerialModel(
         imu_model,
-        _legacy_log_directory(),
+        LOG_DIRECTORIES[0],
         demo_mode=args.preview,
-        additional_log_directories=LOG_DIRECTORIES,
+        additional_log_directories=LOG_DIRECTORIES[1:],
     )
     engine.rootContext().setContextProperty("AppFonts", fonts)
     engine.rootContext().setContextProperty("serialModel", serial_model)

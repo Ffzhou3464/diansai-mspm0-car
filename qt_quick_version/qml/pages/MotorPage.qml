@@ -301,6 +301,14 @@ Item {
                     font.pointSize: 8
                     wrapMode: Text.WordWrap
                 }
+
+                Text {
+                    visible: serialModel.connected && page.summary.headingAdjustmentVisible
+                    text: page.summary.headingAdjustmentText
+                    color: page.summary.headingMode === 3 ? Theme.Theme.error : Theme.Theme.warning
+                    font.family: AppFonts.ui
+                    font.pointSize: 8
+                }
             }
         }
 

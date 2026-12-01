@@ -171,14 +171,23 @@ class MotorModel(QObject):
     def summary(self):
         row = self.rows[-1] if self.rows else None
         heading_mode = self.heading['mode'] if self.heading else -1
+        heading_error = self.heading['errorCdeg'] if self.heading else None
+        heading_trim = self.heading['trimCrpm'] if self.heading else None
+        heading_adjustment_visible = heading_mode in (1, 3) and heading_error is not None
+        heading_adjustment_text = (
+            f"偏差 {heading_error / 100:+.2f}° · 纠偏 {heading_trim / 100:+.2f} RPM"
+            if heading_adjustment_visible and heading_trim is not None else ''
+        )
         data = dict(received=self.received, lost=self.lost, invalid=self.invalid,
                     boardDropped=str(self.stats[3]) if self.stats else '—', scale=self.scale,
                     headingMode=heading_mode,
                     headingState=HEADING[heading_mode] if heading_mode >= 0 else '等待航向状态',
                     headingLost=heading_mode == 3,
-                    headingErrorCdeg=self.heading['errorCdeg'] if self.heading else None,
-                    headingTrimCrpm=self.heading['trimCrpm'] if self.heading else None,
-                    headingSampleUs=self.heading['sampleUs'] if self.heading else None)
+                    headingErrorCdeg=heading_error,
+                    headingTrimCrpm=heading_trim,
+                    headingSampleUs=self.heading['sampleUs'] if self.heading else None,
+                    headingAdjustmentVisible=heading_adjustment_visible,
+                    headingAdjustmentText=heading_adjustment_text)
         if not row:
             return dict(data, state='等待电机数据', encoder='—', fault='—', a='—', b='—',
                         targetA='—', targetB='—', dutyA='—', dutyB='—', dt='—', rate='0.0')

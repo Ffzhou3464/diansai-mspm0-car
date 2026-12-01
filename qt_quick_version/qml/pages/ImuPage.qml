@@ -350,6 +350,7 @@ Item {
         title: "导出当前时间窗 IMU 数据"
         fileMode: FileDialog.SaveFile
         nameFilters: ["CSV 文件 (*.csv)"]
+        defaultSuffix: "csv"
         onAccepted: imuModel.exportCsvUrl(selectedFile)
     }
 

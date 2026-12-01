@@ -207,7 +207,7 @@ Item {
                             insert(length, chunk)
                             if (length > 120000) {
                                 const plain = text
-                                const cut = Math.max(0, plain.length - 100000)
+                                const cut = Math.max(0, plain.length - 80000)
                                 const boundary = plain.indexOf("\n", cut)
                                 remove(0, boundary >= 0 ? boundary + 1 : cut)
                             }
@@ -317,7 +317,7 @@ Item {
         onAccepted: serialModel.clearLogs()
 
         contentItem: Label {
-            text: "确认后将永久删除新旧版上位机日志目录中的串口日志和采集诊断记录。"
+            text: "确认后将永久删除上位机日志目录中的串口日志和采集诊断记录。"
                   + (serialModel.connected ? "\n当前连接将从新日志文件继续记录。" : "")
             wrapMode: Text.Wrap
         }

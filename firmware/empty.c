@@ -118,14 +118,18 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
     }
     static MotorHeadingMode reported_heading;
     static uint32_t last_heading_us;
+    const bool heading_lost_transition = sample.heading_mode == MOTOR_HEADING_LOST &&
+                                         sample.heading_mode != reported_heading;
     if (sample.heading_mode != reported_heading ||
         (sample.heading_mode == MOTOR_HEADING_HOLD && now - last_heading_us >= 50000U)) {
         int n = snprintf(line, capacity, "MHD,1,%lu,%lu,%lu,%u,%ld,%ld\n",
                          (unsigned long)(motor_sequence - 1U), (unsigned long)sample.speed.time_us,
                          (unsigned long)sample.heading_sample_us, (unsigned)sample.heading_mode,
-                         (long)(sample.heading_error_deg * 100.0f),
-                         (long)(sample.heading_trim_rpm * 100.0f));
-        if (send_formatted(false, line, capacity, n) == 0) {
+                         (long)(sample.heading_error_deg * 100.0f +
+                                (sample.heading_error_deg < 0.0f ? -0.5f : 0.5f)),
+                         (long)(sample.heading_trim_rpm * 100.0f +
+                                (sample.heading_trim_rpm < 0.0f ? -0.5f : 0.5f)));
+        if (send_formatted(heading_lost_transition, line, capacity, n) == 0) {
             reported_heading = sample.heading_mode;
             last_heading_us = now;
         }
@@ -307,17 +311,17 @@ int main(void)
                                   (unsigned long)hw, (unsigned long)full);
                 if (length > 0 && (size_t)length < sizeof line) {
                     size_t used = (size_t)length;
-                    if (hw != 0U) {
-                        int appended = snprintf(line + used, sizeof line - used,
-                                                "IERR,1,0,%u,%lu\n",
-                                                (unsigned)IMU_E_UART_RX_ERROR, (unsigned long)hw);
-                        if (appended > 0 && (size_t)appended < sizeof line - used) used += (size_t)appended;
-                        else used = sizeof line;
-                    }
-                    if (full != 0U && used < sizeof line) {
+                    if (full != reported_rx_full) {
                         int appended = snprintf(line + used, sizeof line - used,
                                                 "IERR,1,0,%u,%lu\n",
                                                 (unsigned)IMU_E_UART_RX_FULL, (unsigned long)full);
+                        if (appended > 0 && (size_t)appended < sizeof line - used) used += (size_t)appended;
+                        else used = sizeof line;
+                    }
+                    if (hw != reported_hw_errors && used < sizeof line) {
+                        int appended = snprintf(line + used, sizeof line - used,
+                                                "IERR,1,0,%u,%lu\n",
+                                                (unsigned)IMU_E_UART_RX_ERROR, (unsigned long)hw);
                         if (appended > 0 && (size_t)appended < sizeof line - used) used += (size_t)appended;
                         else used = sizeof line;
                     }
@@ -333,17 +337,17 @@ int main(void)
                                   (unsigned long)h, (unsigned long)l);
                 if (length > 0 && (size_t)length < sizeof line) {
                     size_t used = (size_t)length;
-                    if (h != 0U) {
-                        int appended = snprintf(line + used, sizeof line - used,
-                                                "IERR,1,0,%u,%lu\n",
-                                                (unsigned)IMU_E_TX_HIGH_FULL, (unsigned long)h);
-                        if (appended > 0 && (size_t)appended < sizeof line - used) used += (size_t)appended;
-                        else used = sizeof line;
-                    }
-                    if (l != 0U && used < sizeof line) {
+                    if (l != reported_low) {
                         int appended = snprintf(line + used, sizeof line - used,
                                                 "IERR,1,0,%u,%lu\n",
                                                 (unsigned)IMU_E_TX_LOW_DROPPED, (unsigned long)l);
+                        if (appended > 0 && (size_t)appended < sizeof line - used) used += (size_t)appended;
+                        else used = sizeof line;
+                    }
+                    if (h != reported_high && used < sizeof line) {
+                        int appended = snprintf(line + used, sizeof line - used,
+                                                "IERR,1,0,%u,%lu\n",
+                                                (unsigned)IMU_E_TX_HIGH_FULL, (unsigned long)h);
                         if (appended > 0 && (size_t)appended < sizeof line - used) used += (size_t)appended;
                         else used = sizeof line;
                     }
