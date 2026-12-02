@@ -117,7 +117,8 @@ Item {
                  && !targetA.activeFocus && !targetB.activeFocus
                  && !startDialog.visible
                  && (!configDialog.visible || serialModel.motor.summary.probeActive
-                     || serialModel.motor.summary.stepIdActive)
+                     || serialModel.motor.summary.stepIdActive
+                     || serialModel.motor.summary.turnProbeActive)
                  && !speedDialog.visible && !csvDialog.visible
                  && !timeBox.popup.visible && !modeBox.popup.visible
                  && !channelBox.popup.visible

@@ -15,12 +15,12 @@ typedef enum {
 
 typedef enum {
     UNKNOWN, STATUS, GETPID, SETPID, TARGET, START, STOP, PING, GETENC, SETENC, GETDZ, SETDZ, SAVE, GETSTORE,
-    GETSPEED, PROBEDZ, STEPID,
+    GETSPEED, PROBEDZ, STEPID, PROBETURN,
 } MotorTestAction;
 
 static const char *const actions[] = {
     "UNKNOWN", "STATUS", "GETPID", "SETPID", "TARGET", "START", "STOP", "PING", "GETENC", "SETENC",
-    "GETDZ", "SETDZ", "SAVE", "GETSTORE", "GETSPEED", "PROBEDZ", "STEPID",
+    "GETDZ", "SETDZ", "SAVE", "GETSTORE", "GETSPEED", "PROBEDZ", "STEPID", "PROBETURN",
 };
 
 static bool number(const char *text, uint32_t *value)
@@ -100,15 +100,23 @@ static void pid_reply(MotorTestProtocol *p, uint32_t id, MotorTestAction action,
         kp, ki, kd, (unsigned)pid.duty_limit, rpm_limit);
 }
 
-static void encoder_reply(MotorTestProtocol *p, uint32_t id, MotorTestAction action, const MotorSpeedConfig *c)
+static bool sync_encoder_polarity(MotorTestProtocol *p)
+{
+    return Encoder_GetPolarity(&p->invert_a, &p->invert_b);
+}
+
+static bool encoder_reply(MotorTestProtocol *p, uint32_t id, MotorTestAction action,
+                          const MotorSpeedConfig *c)
 {
     EncoderSnapshot count = {0};
+    if (!sync_encoder_polarity(p)) return false;
     (void)Encoder_Read(&count);
     (void)snprintf(p->last_reply, sizeof p->last_reply,
         "MCTL,1,%lu,%s,OK,%ld,%ld,%u,%u,%ld,%ld,%lu,%lu\n",
         (unsigned long)id, actions[action], scaled(c->encoder.counts_per_rev_1, 1.0f),
         scaled(c->encoder.counts_per_rev_2, 1.0f), p->invert_a ? 1U : 0U, p->invert_b ? 1U : 0U,
         (long)count.count_1, (long)count.count_2, (unsigned long)count.invalid_1, (unsigned long)count.invalid_2);
+    return true;
 }
 
 static MotorTestError write_pid(const char *const *f)
@@ -171,13 +179,16 @@ static bool store_scaled(float value, float scale, uint16_t *stored)
     return true;
 }
 
-static bool store_values(const MotorTestProtocol *p, const MotorSpeedConfig *c, MotorStoreValues *v)
+static bool store_values(MotorTestProtocol *p, const MotorSpeedConfig *c, MotorStoreValues *v)
 {
+    if (!sync_encoder_polarity(p)) return false;
     *v = (MotorStoreValues){
         .duty_limit = c->pid.duty_limit,
         .a_forward = c->deadzone.a_forward, .a_reverse = c->deadzone.a_reverse,
         .b_forward = c->deadzone.b_forward, .b_reverse = c->deadzone.b_reverse,
-        .invert_mask = (uint16_t)(p->invert_a | (p->invert_b << 1)),
+        .invert_mask = (uint16_t)((p->invert_a ? 1U : 0U) |
+                                  (p->invert_b ? 2U : 0U) |
+                                  (c->heading_invert ? 4U : 0U)),
     };
     return store_scaled(c->pid.kp, 1000.0f, &v->kp_m) &&
            store_scaled(c->pid.ki, 1000.0f, &v->ki_m) &&
@@ -270,6 +281,9 @@ static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction
         MotorStepIdInfo step_id;
         if (Motor_StepIdRead(&step_id) && step_id.state == MOTOR_STEP_ID_RUNNING)
             return MCTL_RUNNING;
+        MotorTurnProbeInfo turn_probe;
+        if (Motor_HeadingDirProbeRead(&turn_probe) &&
+            turn_probe.state == MOTOR_TURN_PROBE_RUNNING) return MCTL_RUNNING;
         float a, b;
         if (!centirpm(fields[4], &a) || !centirpm(fields[5], &b) ||
             !Motor_SpeedSetTargets(a, b)) return MCTL_RANGE;
@@ -294,6 +308,11 @@ static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction
         if (base_delta > UINT16_MAX || step_delta > UINT16_MAX) return MCTL_RANGE;
         if (!Motor_StepIdStart(now_us, (uint16_t)base_delta, (uint16_t)step_delta))
             return MCTL_RANGE;
+    } else if (action == PROBETURN) {
+        if (imu_busy) return MCTL_IMU_BUSY;
+        if (state.running) return MCTL_RUNNING;
+        if (!state.feedback_ready) return MCTL_FEEDBACK;
+        if (!Motor_HeadingDirProbeStart(now_us)) return MCTL_FEEDBACK;
     } else if (action == GETPID || action == SETPID) {
         if (action == SETPID) {
             if (state.running) return MCTL_RUNNING;
@@ -319,7 +338,7 @@ static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction
             MotorTestError error = write_encoder(p, fields, &c, now_us);
             if (error) return error;
         }
-        encoder_reply(p, id, action, &c);
+        if (!encoder_reply(p, id, action, &c)) return MCTL_NOT_READY;
         return 0;
     } else {
         return MCTL_BAD_ACTION;

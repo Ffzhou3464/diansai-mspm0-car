@@ -205,6 +205,17 @@ void Encoder_SetPolarity(bool invert_1, bool invert_2)
     __set_PRIMASK(primask);
 }
 
+bool Encoder_GetPolarity(bool *invert_1, bool *invert_2)
+{
+    if (!invert_1 || !invert_2) return false;
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    *invert_1 = motor_1.invert;
+    *invert_2 = motor_2.invert;
+    __set_PRIMASK(primask);
+    return true;
+}
+
 int32_t Encoder_CountDelta(int32_t current, int32_t previous)
 {
     return signed_count((uint32_t)current - (uint32_t)previous);

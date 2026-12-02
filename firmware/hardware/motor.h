@@ -69,6 +69,7 @@ typedef struct {
     MotorSpeedPidConfig pid;
     MotorDeadzone deadzone;
     uint32_t host_timeout_us;
+    bool heading_invert;
 } MotorSpeedConfig;
 
 typedef enum {
@@ -130,6 +131,7 @@ typedef struct {
     MotorDeadzoneProbeState state;
     uint8_t stage; /* A forward, A reverse, B forward, B reverse; 4 means complete. */
     MotorDeadzoneProbeFailure fail_reason;
+    uint8_t flipped_mask; /* bit0: A encoder, bit1: B encoder auto-flipped */
     uint16_t deadzone[4];
     uint16_t breakaway[4];
     uint16_t recommended[4];
@@ -162,6 +164,31 @@ typedef struct {
     uint32_t step_t_us;
 } MotorStepIdInfo;
 
+typedef enum {
+    MOTOR_TURN_PROBE_IDLE = 0,
+    MOTOR_TURN_PROBE_RUNNING = 1,
+    MOTOR_TURN_PROBE_DONE = 2,
+    MOTOR_TURN_PROBE_FAILED = 3,
+    MOTOR_TURN_PROBE_ABORTED = 4,
+} MotorTurnProbeState;
+
+typedef enum {
+    MOTOR_TURN_PROBE_REASON_NONE = 0,
+    MOTOR_TURN_PROBE_REASON_IMU_UNAVAILABLE = 1,
+    MOTOR_TURN_PROBE_REASON_INSUFFICIENT_TURN = 2,
+    MOTOR_TURN_PROBE_REASON_LINK_TIMEOUT = 3,
+    MOTOR_TURN_PROBE_REASON_ENCODER_FAULT = 4,
+    MOTOR_TURN_PROBE_REASON_STOPPED = 5,
+} MotorTurnProbeFailure;
+
+typedef struct {
+    MotorTurnProbeState state;
+    MotorTurnProbeFailure fail_reason;
+    bool heading_invert;
+    int32_t delta_yaw_cdeg;
+    uint16_t current_duty;
+} MotorTurnProbeInfo;
+
 /* 从主循环调用以下速度环接口，时戳统一取现有 micros()。
  * 初始化要求底层 Motor/Encoder 已初始化且驱动处于待机。 */
 bool Motor_SpeedInit(const MotorSpeedConfig *config, uint32_t now_us);
@@ -173,6 +200,8 @@ bool Motor_DeadzoneProbeStart(uint32_t now_us);
 bool Motor_DeadzoneProbeRead(MotorDeadzoneProbeInfo *probe);
 bool Motor_StepIdStart(uint32_t now_us, uint16_t base_delta, uint16_t step_delta);
 bool Motor_StepIdRead(MotorStepIdInfo *step_id);
+bool Motor_HeadingDirProbeStart(uint32_t now_us);
+bool Motor_HeadingDirProbeRead(MotorTurnProbeInfo *probe);
 /* 两路共用参数，各自维护 PID 状态。写入参数和死区只允许在待机时进行。 */
 bool Motor_SpeedSetPid(const MotorSpeedPidConfig *pid);
 bool Motor_SpeedSetDeadzone(const MotorDeadzone *deadzone);

@@ -8,15 +8,57 @@
 
 static unsigned sent_lines;
 static unsigned probe_start_count;
+static unsigned turn_probe_start_count;
 static uint16_t step_base_delta, step_delta;
 static MotorSpeedState test_state;
 static MotorSpeedConfig test_config;
 static char last_reply[192];
+static bool encoder_invert_a, encoder_invert_b;
+
+typedef struct {
+    uint32_t words[2][MOTOR_STORE_WORDS];
+} ProtocolFlash;
+
+static bool flash_read(void *context, unsigned slot, uint32_t *out, unsigned count)
+{
+    ProtocolFlash *flash = context;
+    memcpy(out, flash->words[slot], count * sizeof(uint32_t));
+    return true;
+}
+
+static bool flash_verify(void *context, unsigned slot, const uint32_t *words, unsigned count)
+{
+    ProtocolFlash *flash = context;
+    return memcmp(flash->words[slot], words, count * sizeof(uint32_t)) == 0;
+}
+
+static bool flash_erase(void *context, unsigned slot)
+{
+    ProtocolFlash *flash = context;
+    memset(flash->words[slot], 0xFF, sizeof flash->words[slot]);
+    return true;
+}
+
+static bool flash_program(void *context, unsigned slot, unsigned offset, const uint32_t words[2])
+{
+    ProtocolFlash *flash = context;
+    flash->words[slot][offset] = words[0];
+    flash->words[slot][offset + 1U] = words[1];
+    return true;
+}
 
 bool Encoder_Read(EncoderSnapshot *snapshot)
 {
     (void)snapshot;
     return false;
+}
+
+bool Encoder_GetPolarity(bool *invert_a, bool *invert_b)
+{
+    if (!invert_a || !invert_b) return false;
+    *invert_a = encoder_invert_a;
+    *invert_b = encoder_invert_b;
+    return true;
 }
 
 float Encoder_RpmToMps(float rpm)
@@ -139,6 +181,26 @@ bool Motor_StepIdRead(MotorStepIdInfo *info)
     return true;
 }
 
+bool Motor_HeadingDirProbeStart(uint32_t now_us)
+{
+    (void)now_us;
+    if (!test_state.feedback_ready || test_state.running) return false;
+    ++turn_probe_start_count;
+    test_state.running = true;
+    test_state.duty_a = 55;
+    test_state.duty_b = -55;
+    return true;
+}
+
+bool Motor_HeadingDirProbeRead(MotorTurnProbeInfo *probe)
+{
+    if (!probe) return false;
+    *probe = (MotorTurnProbeInfo){
+        .state = test_state.running ? MOTOR_TURN_PROBE_RUNNING : MOTOR_TURN_PROBE_IDLE,
+    };
+    return true;
+}
+
 void Motor_SpeedStop(void)
 {
     test_state.running = false;
@@ -214,7 +276,45 @@ int main(void)
     receive_line(&protocol, "MCTL,1,20,STEPID,9,160\n", 29000U, false);
     assert(strstr(last_reply, "MCTL,1,20,STEPID,ERR,6") == last_reply);
 
-    puts("motor protocol tests passed: empty lines, PROBEDZ, STEPID, running guards and STOP");
+    receive_line(&protocol, "MCTL,1,21,PROBETURN\n", 30000U, true);
+    assert(strstr(last_reply, "MCTL,1,21,PROBETURN,ERR,8") == last_reply);
+    test_state.feedback_ready = false;
+    receive_line(&protocol, "MCTL,1,22,PROBETURN\n", 31000U, false);
+    assert(strstr(last_reply, "MCTL,1,22,PROBETURN,ERR,9") == last_reply);
+    test_state.feedback_ready = true;
+    receive_line(&protocol, "MCTL,1,23,PROBETURN\n", 32000U, false);
+    assert(turn_probe_start_count == 1U && test_state.running);
+    assert(strstr(last_reply, "MCTL,1,23,PROBETURN,OK,1,1,1,") == last_reply);
+    receive_line(&protocol, "MCTL,1,24,PROBETURN\n", 33000U, false);
+    assert(strstr(last_reply, "MCTL,1,24,PROBETURN,ERR,7") == last_reply);
+    receive_line(&protocol, "MCTL,1,25,TARGET,100,100\n", 34000U, false);
+    assert(strstr(last_reply, "MCTL,1,25,TARGET,ERR,7") == last_reply);
+    receive_line(&protocol, "MCTL,1,26,STOP\n", 35000U, false);
+    assert(!test_state.running && strstr(last_reply, "MCTL,1,26,STOP,OK,") == last_reply);
+
+    ProtocolFlash flash;
+    memset(&flash, 0xFF, sizeof flash);
+    MotorStore store;
+    MotorStore_Init(&store, (MotorStorePort){
+        .context = &flash, .read = flash_read, .verify = flash_verify,
+        .erase = flash_erase, .program_word = flash_program,
+    });
+    test_config = (MotorSpeedConfig){
+        .encoder = {1664.0f, 1664.0f, 50000U},
+        .pid = {.kp = 2.0f, .ki = 6.0f, .duty_limit = 200U, .rpm_limit = 100.0f},
+        .deadzone = {50U, 50U, 50U, 50U},
+        .host_timeout_us = MOTOR_SPEED_DEFAULT_TIMEOUT_US,
+        .heading_invert = true,
+    };
+    encoder_invert_a = encoder_invert_b = true;
+    MotorTest_Init(&protocol, capture_line, NULL, false, false, &store);
+    receive_line(&protocol, "MCTL,1,1,GETENC\n", 36000U, false);
+    assert(strstr(last_reply, "MCTL,1,1,GETENC,OK,1664,1664,1,1,") == last_reply);
+    receive_line(&protocol, "MCTL,1,2,SAVE\n", 37000U, false);
+    assert(strstr(last_reply, "MCTL,1,2,SAVE,OK,") == last_reply);
+    assert(store.saved.invert_mask == 7U);
+
+    puts("motor protocol tests passed: empty lines, PROBEDZ, STEPID, PROBETURN, polarity persistence, running guards and STOP");
     return 0;
 }
 #endif

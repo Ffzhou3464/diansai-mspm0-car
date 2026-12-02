@@ -85,6 +85,13 @@ int main(void)
     MotorStoreValues invalid = initial;
     invalid.a_reverse = initial.duty_limit;
     assert(MotorStore_Save(&store, &invalid, &state) == MOTOR_STORE_RANGE && flash.erases == 0U);
+    MotorStoreValues all_inversions = initial;
+    all_inversions.invert_mask = 7U;
+    assert(MotorStore_Validate(&all_inversions));
+    invalid = all_inversions;
+    invalid.invert_mask = 8U;
+    assert(!MotorStore_Validate(&invalid));
+    assert(MotorStore_Save(&store, &invalid, &state) == MOTOR_STORE_RANGE && flash.erases == 0U);
     assert(MotorStore_Save(&store, &initial, &state) == MOTOR_STORE_OK && state == MOTOR_STORE_WRITTEN);
     assert(store.source == MOTOR_STORE_SOURCE_EMPTY && store.sequence == 1U && store.slot == 0);
     assert(flash.erases == 1U && flash.programs == 6U);

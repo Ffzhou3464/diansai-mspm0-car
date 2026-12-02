@@ -69,6 +69,36 @@ def test_probe_deadzone_requires_valid_encoder_and_controls_heartbeat(tmp_path):
     assert not motor.view['heartbeat'] and not worker._motor_ping
 
 
+def test_probe_turn_direction_starts_keepalive_and_stops_from_telemetry(tmp_path):
+    worker, motor = ready_link(tmp_path)
+    motor.probeTurnDirection()
+    assert motor.pending is None
+
+    motor.board['enc'] = 1
+    motor.probeTurnDirection()
+    assert motor.pending is not None and motor.pending[1] == 'PROBETURN'
+    reply(motor, 'PROBETURN', 'OK,1,1,1,0,2000,2000,55,-55,500')
+    assert motor.view['board']['run'] == 1
+    assert motor.view['heartbeat'] and worker._motor_ping
+
+    motor.start_ack_at = time.monotonic() - .2
+    motor.observe({'run': 0, 'enc': 1, 'fault': 0})
+    assert not motor.view['heartbeat'] and not worker._motor_ping
+
+
+def test_sync_encoder_and_store_reads_sequentially(tmp_path):
+    worker, motor = ready_link(tmp_path)
+    assert motor.syncEncoderAndStore()
+    assert motor.pending is not None and motor.pending[1] == 'GETENC'
+    reply(motor, 'GETENC', 'OK,1664,1664,1,0,20,30,0,0')
+    assert motor.encoder[:4] == [1664, 1664, 1, 0]
+    assert motor.pending is not None and motor.pending[1] == 'GETSTORE'
+    reply(motor, 'GETSTORE', 'OK,1,1,7,1,0,9')
+    assert motor.pending is None
+    assert motor.store == [1, 1, 7, 1, 0, 9]
+    assert motor.view['flashSyncStatus'] == '已存 Flash'
+
+
 def test_timeout_queries_without_retry_and_stale_response_ignored(tmp_path):
     _, motor = ready_link(tmp_path)
     motor.target('1', '2')

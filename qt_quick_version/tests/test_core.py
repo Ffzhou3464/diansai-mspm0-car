@@ -91,6 +91,49 @@ def test_restart_in_display_queue_is_processed_after_older_frames(tmp_path):
         serial_model.shutdown()
 
 
+def test_probe_completion_auto_syncs_once_when_motor_control_is_idle(tmp_path):
+    class ControlStub:
+        def __init__(self):
+            self.can_query = False
+            self.sync_calls = 0
+
+        @property
+        def view(self):
+            return {'canQuery': self.can_query}
+
+        def tick(self):
+            pass
+
+        def link(self, connected, port=''):
+            pass
+
+        def syncEncoderAndStore(self):
+            self.sync_calls += 1
+            return True
+
+    serial_model = SerialModel(ImuModel(), tmp_path)
+    control = ControlStub()
+    serial_model._motor_control = control
+    serial_model._connected = True
+    try:
+        serial_model._worker._display_queue.put_nowait((
+            b'BOOT IMU_CAL_V1 init=1\n'
+            b'MDZ,1,2,4,0,50,55,60,65,40,45,50,55,1\n'
+            b'MHT,1,2,0,1,825\n', time.monotonic()))
+        serial_model.drain()
+        assert control.sync_calls == 0
+
+        control.can_query = True
+        serial_model.drain()
+        assert control.sync_calls == 1
+        serial_model.drain()
+        assert control.sync_calls == 1
+        assert serial_model._last_probe_done_revision == 1
+        assert serial_model._last_turn_probe_done_revision == 1
+    finally:
+        serial_model.shutdown()
+
+
 def test_unchanged_sample_time_accepts_sequence_and_validity_update():
     model = ImuModel()
     model.ingest(line(10, 100_000, valid=1))

@@ -51,6 +51,9 @@ class SerialModel(QObject):
         super().__init__()
         self._imu_model = imu_model
         self._motor = MotorModel()
+        self._last_probe_done_revision = self._motor.probe_done_revision
+        self._last_turn_probe_done_revision = self._motor.turn_probe_done_revision
+        self._last_motor_session_revision = self._motor.session_revision
         self._grayscale = GrayscaleModel()
         self._worker = SerialWorker(log_directory, additional_log_directories=additional_log_directories)
         self._motor_control = MotorControlModel(self._worker)
@@ -323,6 +326,19 @@ class SerialModel(QObject):
 
         now = time.monotonic()
         self._grayscale.update(chunks, dropped, at_line_boundary, now)
+        session_revision = self._motor.session_revision
+        if session_revision != self._last_motor_session_revision:
+            self._last_motor_session_revision = session_revision
+            self._last_probe_done_revision = 0
+            self._last_turn_probe_done_revision = 0
+        probe_revision = self._motor.probe_done_revision
+        turn_revision = self._motor.turn_probe_done_revision
+        if ((probe_revision != self._last_probe_done_revision or
+             turn_revision != self._last_turn_probe_done_revision) and
+                self._motor_control.view['canQuery'] and
+                self._motor_control.syncEncoderAndStore()):
+            self._last_probe_done_revision = probe_revision
+            self._last_turn_probe_done_revision = turn_revision
         elapsed = now - self._last_rate_time
         if elapsed >= 0.25:
             self._rx_rate = self._rate_bytes / elapsed
@@ -335,6 +351,9 @@ class SerialModel(QObject):
         self._motor_control.link(connected, self._selected_port)
         if connected:
             self._motor.reset()
+            self._last_probe_done_revision = self._motor.probe_done_revision
+            self._last_turn_probe_done_revision = self._motor.turn_probe_done_revision
+            self._last_motor_session_revision = self._motor.session_revision
         else:
             self._motor.stream_gap()
         self._calibration.connection(connected, self._selected_port)

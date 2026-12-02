@@ -146,6 +146,34 @@ def test_deadzone_probe_telemetry_exposes_results_and_boot_clears_state():
     assert motor.summary['probeFailureText'] == '编码器检测到反方向位移'
 
 
+def test_mdz_extended_flip_mask_and_mht_turn_probe_summary():
+    motor = MotorModel()
+    motor.feed(b'MDZ,1,2,4,0,50,55,60,65,30,35,40,45,3\n')
+
+    summary = motor.summary
+    assert summary['probeFlippedMask'] == 3
+    assert summary['probeFlippedText'] == '自动翻转编码器方向：A 路、B 路'
+    assert summary['probeDoneRevision'] == 1
+    motor.feed(b'MDZ,1,2,4,0,50,55,60,65,30,35,40,45,3\n')
+    assert motor.summary['probeDoneRevision'] == 1
+
+    motor.feed(b'MHT,1,1,0,0,425\n')
+    assert motor.summary['turnProbeActive']
+    assert motor.summary['turnProbeDeltaText'] == '+4.25°'
+    motor.feed(b'MHT,1,2,0,1,825\n')
+    summary = motor.summary
+    assert summary['turnProbeStateText'] == '方向已标定'
+    assert summary['turnProbeHeadingInvert']
+    assert summary['turnProbeHeadingInvertText'] == '已反向'
+    assert summary['turnProbeDeltaYawCdeg'] == 825
+    assert summary['turnProbeDoneRevision'] == 1
+
+    motor.feed(b'BOOT IMU_CAL_V1 init=1\n')
+    assert motor.summary['probeFlippedMask'] == 0
+    assert motor.summary['turnProbeState'] == -1
+    assert motor.summary['turnProbeDoneRevision'] == 0
+
+
 def test_motor_page_binds_heading_adjustment_summary():
     page = Path(__file__).resolve().parents[1] / 'qml' / 'pages' / 'MotorPage.qml'
     source = page.read_text(encoding='utf-8')
@@ -167,6 +195,14 @@ def test_motor_config_dialog_binds_probe_confirmation_progress_stop_and_fill():
     assert 'text: "停止电机"' in source
     assert 'serialModel.motor.summary.probeRecommended' in source
     assert 'dialog.draftsDirty = true' in source
+    assert 'serialModel.motor.summary.probeFlippedText' in source
+    assert 'text: "自动校准航向方向"' in source
+    assert 'serialModel.motorControl.probeTurnDirection()' in source
+    assert 'turnProbeActive' in source
+    assert 'turnProbeDeltaText' in source
+    assert '保存当前配置到板端”写入 Flash' in source
+    motor_page = Path(__file__).resolve().parents[1] / 'qml' / 'pages' / 'MotorPage.qml'
+    assert '|| serialModel.motor.summary.turnProbeActive' in motor_page.read_text(encoding='utf-8')
 
 
 def test_ignores_invalid_and_recovers_after_dropped_bytes():

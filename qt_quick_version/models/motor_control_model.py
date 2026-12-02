@@ -238,6 +238,19 @@ class MotorControlModel(QObject):
             self.issue('PROBEDZ')
 
     @Slot()
+    def probeTurnDirection(self):
+        if self.view['canTune'] and self.board and self.board.get('enc') == 1:
+            self.issue('PROBETURN')
+
+    @Slot(result=bool)
+    def syncEncoderAndStore(self):
+        if not self.view['canQuery']:
+            return False
+        self.flow = deque([('GETSTORE', ())])
+        self.issue('GETENC')
+        return self.pending is not None
+
+    @Slot()
     @Slot(int, int)
     def startStepId(self, base_delta=40, step_delta=160):
         if not (self.view['canTune'] and self.board and self.board.get('enc') == 1):
@@ -598,7 +611,7 @@ class MotorControlModel(QObject):
             if action == 'GETDZ' and code == 4:
                 self.deadzone = None
                 self.message = '板端尚未提供共享 PID / 死区接口'
-            if action in ('START', 'STOP', 'PROBEDZ', 'STEPID'):
+            if action in ('START', 'STOP', 'PROBEDZ', 'STEPID', 'PROBETURN'):
                 self.board = None
             self.changed.emit()
             return
@@ -640,7 +653,7 @@ class MotorControlModel(QObject):
             self.message = '停止回包未确认待机与零输出，请查询设备状态'
             self.changed.emit()
             return
-        if action in ('START', 'PROBEDZ', 'STEPID') and self.board['run']:
+        if action in ('START', 'PROBEDZ', 'STEPID', 'PROBETURN') and self.board['run']:
             self.heartbeat = True
             self.start_ack_at = time.monotonic()
             self.next_ping = self.start_ack_at + .1
@@ -664,6 +677,10 @@ class MotorControlModel(QObject):
             self.message = '驱动已使能 · 板端从零起步'
         elif action == 'STEPID':
             self.message = '开环阶跃辨识进行中 · 保活已开启'
+        elif action == 'PROBEDZ':
+            self.message = '四向死区标定进行中 · 保活已开启'
+        elif action == 'PROBETURN':
+            self.message = '航向极性探测进行中 · 保活已开启'
         elif action == 'STOP':
             self.message = '驱动已关闭 · 车轮可能继续滑行'
         if action in ('SETPID', 'SETENC', 'SETDZ', 'TARGET') and not self.restoring:

@@ -38,6 +38,9 @@ STEP_ID_FAILURES = (
     '被停止命令打断', '超过四圈安全行程', '参数或安全 PWM 限幅不满足',
 )
 STEP_ID_PHASES = ('', '低速基线阶段', '高 PWM 阶跃响应阶段')
+TURN_PROBE_STATES = ('空闲', '转向探测中', '方向已标定', '转向探测失败', '已中止')
+TURN_PROBE_FAILURES = ('', 'IMU 姿态失效或数据过期', '安全时间内转角不足 8°',
+                       '上位机保活超时', '编码器故障', '被停止命令打断')
 
 
 def uint(value):
@@ -91,6 +94,10 @@ class MotorModel(QObject):
         self.heading_history = deque(maxlen=12000)
         self.pending_headings = {}
         self.deadzone_probe = None
+        self.session_revision = 0
+        self.probe_done_revision = 0
+        self.turn_probe = None
+        self.turn_probe_done_revision = 0
         self.step_id = None
         self.step_id_models = None
         self.step_id_style_results = {}
@@ -211,23 +218,45 @@ class MotorModel(QObject):
                     updated = True
                 elif raw.startswith(b'MDZ,'):
                     fields = raw.split(b',')
-                    if len(fields) != 13 or fields[1] != b'1':
+                    if len(fields) not in (13, 14) or fields[1] != b'1':
                         raise ValueError('MDZ v1')
                     values = list(map(uint, fields[2:]))
                     state, stage, fail_reason = values[:3]
                     deadzone = values[3:7]
                     breakaway = values[7:11]
+                    flipped_mask = values[11] if len(values) == 12 else 0
                     if (state > 4 or stage > 4 or fail_reason > 5
+                            or flipped_mask > 3
                             or any(value > 999 for value in deadzone)
                             or any(value > 300 for value in breakaway)
                             or (state == 1 and stage > 3)
                             or (state == 2 and stage != 4)):
                         raise ValueError('MDZ range')
+                    previous_state = self.deadzone_probe['state'] if self.deadzone_probe else -1
                     self.deadzone_probe = dict(
                         state=state, stage=stage, failReason=fail_reason,
                         deadzone=deadzone, breakaway=breakaway,
+                        flippedMask=flipped_mask,
                         recommended=[value - 10 if value > 10 else 0 for value in breakaway],
                     )
+                    if state == 2 and previous_state != 2 and flipped_mask:
+                        self.probe_done_revision += 1
+                    updated = True
+                elif raw.startswith(b'MHT,'):
+                    fields = raw.split(b',')
+                    if len(fields) != 6 or fields[1] != b'1':
+                        raise ValueError('MHT v1')
+                    state, fail_reason, heading_invert = map(uint, fields[2:5])
+                    delta_yaw_cdeg = int(fields[5])
+                    if (state > 4 or fail_reason > 5 or heading_invert > 1
+                            or not -(2**31) <= delta_yaw_cdeg < 2**31):
+                        raise ValueError('MHT range')
+                    previous_state = self.turn_probe['state'] if self.turn_probe else -1
+                    self.turn_probe = dict(state=state, failReason=fail_reason,
+                                           headingInvert=bool(heading_invert),
+                                           deltaYawCdeg=delta_yaw_cdeg)
+                    if state == 2 and previous_state != 2:
+                        self.turn_probe_done_revision += 1
                     updated = True
                 elif raw.startswith(b'MSID,'):
                     fields = raw.split(b',')
@@ -256,12 +285,16 @@ class MotorModel(QObject):
                     updated = True
                 elif raw.startswith(b'BOOT IMU_CAL_V1'):
                     self.new_session = True
+                    self.session_revision += 1
                     self.stats = None
                     self.heading = None
                     self.heading_history.clear()
                     self._frozen_heading_history = None
                     self.pending_headings.clear()
                     self.deadzone_probe = None
+                    self.turn_probe = None
+                    self.probe_done_revision = 0
+                    self.turn_probe_done_revision = 0
                     self.host_times.clear()
                     self.plot_key = None
                     self._reset_session_analysis()
@@ -363,6 +396,11 @@ class MotorModel(QObject):
         probe_failure = probe['failReason'] if probe else 0
         probe_breakaway = probe['breakaway'] if probe else []
         probe_recommended = probe['recommended'] if probe else []
+        probe_flipped_mask = probe['flippedMask'] if probe else 0
+        flipped_wheels = [name for bit, name in ((1, 'A 路'), (2, 'B 路'))
+                          if probe_flipped_mask & bit]
+        probe_flipped_text = ('自动翻转编码器方向：' + '、'.join(flipped_wheels)
+                              if flipped_wheels else '未自动翻转编码器方向')
         probe_stage_text = (
             f'正在测 {DZ_PROBE_STAGES[probe_stage]}…'
             if probe_state == 1 and 0 <= probe_stage < 4 else
@@ -415,6 +453,14 @@ class MotorModel(QObject):
             '左右轮 FOPDT 模型已完成' if self.step_id_models else
             '等待阶跃结束后的完整 MPID 采样' if step_state == 2 else ''
         )
+        turn = self.turn_probe
+        turn_state = turn['state'] if turn else -1
+        turn_failure = turn['failReason'] if turn else 0
+        turn_delta = turn['deltaYawCdeg'] if turn else None
+        turn_invert = turn['headingInvert'] if turn else False
+        turn_failure_text = (TURN_PROBE_FAILURES[turn_failure]
+                             if 0 <= turn_failure < len(TURN_PROBE_FAILURES) else '未知失败原因')
+        turn_delta_text = '—' if turn_delta is None else f'{turn_delta / 100:+.2f}°'
         data = dict(received=self.received, lost=self.lost, invalid=self.invalid,
                     boardDropped=str(self.stats[3]) if self.stats else '—', scale=self.scale,
                     headingMode=heading_mode,
@@ -436,6 +482,20 @@ class MotorModel(QObject):
                     probeRecommended=probe_recommended,
                     probeBreakawayText=probe_breakaway_text,
                     probeRecommendedText=probe_recommended_text,
+                    probeFlippedMask=probe_flipped_mask,
+                    probeFlippedText=probe_flipped_text,
+                    probeDoneRevision=self.probe_done_revision,
+                    turnProbeState=turn_state,
+                    turnProbeStateText=(TURN_PROBE_STATES[turn_state]
+                                        if 0 <= turn_state < len(TURN_PROBE_STATES)
+                                        else '等待转向校准'),
+                    turnProbeActive=turn_state == 1,
+                    turnProbeFailureText=turn_failure_text,
+                    turnProbeHeadingInvert=turn_invert,
+                    turnProbeHeadingInvertText=('已反向' if turn_invert else '正常'),
+                    turnProbeDeltaYawCdeg=turn_delta,
+                    turnProbeDeltaText=turn_delta_text,
+                    turnProbeDoneRevision=self.turn_probe_done_revision,
                     stepIdState=step_state,
                     stepIdStateText=(STEP_ID_STATES[step_state]
                                      if 0 <= step_state < len(STEP_ID_STATES) else '等待开环辨识'),

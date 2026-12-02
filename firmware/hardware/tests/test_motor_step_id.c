@@ -37,6 +37,13 @@ void Encoder_SetPolarity(bool invert_a, bool invert_b)
     (void)invert_b;
 }
 
+bool Encoder_GetPolarity(bool *invert_a, bool *invert_b)
+{
+    if (!invert_a || !invert_b) return false;
+    *invert_a = *invert_b = false;
+    return true;
+}
+
 float Encoder_MpsToRpm(float mps)
 {
     return mps;

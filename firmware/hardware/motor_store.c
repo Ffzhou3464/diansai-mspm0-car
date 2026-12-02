@@ -51,7 +51,7 @@ bool MotorStore_Validate(const MotorStoreValues *v)
            v->b_forward < v->duty_limit && v->b_reverse < v->duty_limit &&
            v->cpr_a >= 100U && v->cpr_a <= 10000U &&
            v->cpr_b >= 100U && v->cpr_b <= 10000U &&
-           v->invert_mask <= 3U;
+           v->invert_mask <= 7U;
 }
 
 static void encode_values(const MotorStoreValues *v, uint32_t words[6])

@@ -459,6 +459,13 @@ Dialog {
                         text: "推荐死区（起转值 − 10‰）  " + serialModel.motor.summary.probeRecommendedText
                         wrapMode: Text.WordWrap
                     }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: serialModel.motor.summary.probeFlippedMask !== 0
+                        text: serialModel.motor.summary.probeFlippedText
+                        color: Theme.Theme.warning
+                        wrapMode: Text.WordWrap
+                    }
                     ThemedButton {
                         text: "填入推荐死区"
                         enabled: serialModel.motor.summary.probeState === 2
@@ -506,6 +513,68 @@ Dialog {
                           + dialog.controls.encoder[4] + " / " + dialog.controls.encoder[5]
                           + "    非法跳变  " + dialog.controls.encoder[6] + " / " + dialog.controls.encoder[7] : "等待编码器配置"
                     wrapMode: Text.WordWrap
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    RowLayout {
+                        Layout.fillWidth: true
+                        ThemedButton {
+                            text: "自动校准航向方向"
+                            enabled: dialog.controls.canTune && dialog.controls.board.enc === 1
+                            ToolTip.visible: hovered && !enabled
+                            ToolTip.text: "需要编码器有效、IMU 姿态有效且电机停止。"
+                            onClicked: turnProbeSafety.open()
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: serialModel.motor.summary.turnProbeStateText
+                            color: serialModel.motor.summary.turnProbeState === 3
+                                   ? Theme.Theme.error : Theme.Theme.secondary
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: serialModel.motor.summary.turnProbeActive
+                        text: "原地低占空比转向探测中 · 实测转角 "
+                              + serialModel.motor.summary.turnProbeDeltaText
+                        color: Theme.Theme.warning
+                        wrapMode: Text.WordWrap
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: serialModel.motor.summary.turnProbeActive
+                        Label {
+                            Layout.fillWidth: true
+                            text: "探测进行中，可随时停止或按空格急停。"
+                            color: Theme.Theme.warning
+                            wrapMode: Text.WordWrap
+                        }
+                        ThemedButton {
+                            text: "停止电机"
+                            danger: true
+                            enabled: dialog.controls.connected
+                            onClicked: serialModel.motorControl.stop()
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: serialModel.motor.summary.turnProbeState === 3
+                                 || serialModel.motor.summary.turnProbeState === 4
+                        text: "停止原因：" + serialModel.motor.summary.turnProbeFailureText
+                        color: Theme.Theme.error
+                        wrapMode: Text.WordWrap
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: serialModel.motor.summary.turnProbeState === 2
+                        text: "方向极性：" + serialModel.motor.summary.turnProbeHeadingInvertText
+                              + " · 实测转角 " + serialModel.motor.summary.turnProbeDeltaText
+                              + "。结果已写入板端 RAM；请点击上方“保存当前配置到板端”写入 Flash。"
+                        color: Theme.Theme.accent
+                        wrapMode: Text.WordWrap
+                    }
                 }
                 Label {
                     Layout.fillWidth: true
@@ -560,5 +629,18 @@ Dialog {
             wrapMode: Text.WordWrap
         }
         onAccepted: serialModel.motorControl.startStepId()
+    }
+
+    Dialog {
+        id: turnProbeSafety
+        title: "确认自动校准航向方向"
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        contentItem: Label {
+            text: "请将车放在真实比赛地面并预留原地转向空间。探测会以低占空比旋转约 8°；确认周围无障碍，过程中可点击“停止电机”或按空格急停。"
+            wrapMode: Text.WordWrap
+        }
+        onAccepted: serialModel.motorControl.probeTurnDirection()
     }
 }

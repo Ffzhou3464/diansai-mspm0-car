@@ -55,6 +55,7 @@ static void load_motor_config(MotorSpeedConfig *speed, EncoderConfig *encoder)
     speed->encoder.counts_per_rev_2 = (float)v->cpr_b;
     encoder->invert_1 = (v->invert_mask & 1U) != 0U;
     encoder->invert_2 = (v->invert_mask & 2U) != 0U;
+    speed->heading_invert = (v->invert_mask & 4U) != 0U;
 }
 
 static void clock_init(void)
@@ -113,6 +114,8 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
     static uint32_t last_probe_us;
     static MotorStepIdInfo reported_step_id;
     static uint32_t last_step_id_us;
+    static MotorTurnProbeInfo reported_turn_probe;
+    static uint32_t last_turn_probe_us;
     static uint32_t last_mpid_time_us;
     static bool have_mpid_time;
     MotorSpeedSample sample;
@@ -123,8 +126,14 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
     const bool have_probe = Motor_DeadzoneProbeRead(&probe);
     MotorStepIdInfo step_id;
     const bool have_step_id = Motor_StepIdRead(&step_id);
-    const bool probe_state_changed = have_probe && probe.state != reported_probe.state;
+    MotorTurnProbeInfo turn_probe;
+    const bool have_turn_probe = Motor_HeadingDirProbeRead(&turn_probe);
+    const bool probe_state_changed = have_probe &&
+        (probe.state != reported_probe.state || probe.stage != reported_probe.stage ||
+         probe.fail_reason != reported_probe.fail_reason ||
+         probe.flipped_mask != reported_probe.flipped_mask);
     const bool step_state_changed = have_step_id && step_id.state != reported_step_id.state;
+    const bool turn_state_changed = have_turn_probe && turn_probe.state != reported_turn_probe.state;
     const bool stationary = !sample.running && sample.fault == MOTOR_SPEED_FAULT_NONE &&
         sample.encoder_status == ENCODER_SPEED_READY && sample.duty_a == 0 && sample.duty_b == 0 &&
         sample.speed.delta_1 == 0 && sample.speed.delta_2 == 0;
@@ -133,7 +142,8 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
          (sample.speed.delta_1 == 0 && sample.speed.delta_2 == 0));
     imu660rb_set_stationary_hint(&imu, sample.speed.time_us, stationary);
     const bool duplicate_time_transition = have_mpid_time &&
-        sample.speed.time_us == last_mpid_time_us && (probe_state_changed || step_state_changed);
+        sample.speed.time_us == last_mpid_time_us &&
+        (probe_state_changed || step_state_changed || turn_state_changed);
     uint16_t length;
     if (!duplicate_time_transition) {
         length = Motor_SpeedFormatTelemetry(&sample, motor_sequence++, line, capacity);
@@ -171,16 +181,18 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
         }
         const bool state_changed = probe.state != reported_probe.state ||
                                    probe.stage != reported_probe.stage ||
-                                   probe.fail_reason != reported_probe.fail_reason;
+                                   probe.fail_reason != reported_probe.fail_reason ||
+                                   probe.flipped_mask != reported_probe.flipped_mask;
         if (state_changed || result_changed ||
             (probe.state == MOTOR_DZ_PROBE_RUNNING && now - last_probe_us >= 100000U)) {
             int n = snprintf(line, capacity,
-                "MDZ,1,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
+                "MDZ,1,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
                 (unsigned)probe.state, (unsigned)probe.stage, (unsigned)probe.fail_reason,
                 (unsigned)probe.deadzone[0], (unsigned)probe.deadzone[1],
                 (unsigned)probe.deadzone[2], (unsigned)probe.deadzone[3],
                 (unsigned)probe.breakaway[0], (unsigned)probe.breakaway[1],
-                (unsigned)probe.breakaway[2], (unsigned)probe.breakaway[3]);
+                (unsigned)probe.breakaway[2], (unsigned)probe.breakaway[3],
+                (unsigned)probe.flipped_mask);
             const bool terminal_transition = state_changed &&
                 (probe.state == MOTOR_DZ_PROBE_DONE || probe.state == MOTOR_DZ_PROBE_FAILED ||
                  probe.state == MOTOR_DZ_PROBE_ABORTED);
@@ -211,6 +223,26 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
             if (send_formatted(terminal_transition, line, capacity, n) == 0) {
                 reported_step_id = step_id;
                 last_step_id_us = now;
+            }
+        }
+    }
+
+    if (have_turn_probe) {
+        const bool changed = turn_probe.state != reported_turn_probe.state ||
+            turn_probe.fail_reason != reported_turn_probe.fail_reason ||
+            turn_probe.heading_invert != reported_turn_probe.heading_invert;
+        if (turn_state_changed || changed ||
+            (turn_probe.state == MOTOR_TURN_PROBE_RUNNING && now - last_turn_probe_us >= 100000U)) {
+            int n = snprintf(line, capacity, "MHT,1,%u,%u,%u,%ld\n",
+                (unsigned)turn_probe.state, (unsigned)turn_probe.fail_reason,
+                turn_probe.heading_invert ? 1U : 0U, (long)turn_probe.delta_yaw_cdeg);
+            const bool terminal_transition = turn_state_changed &&
+                (turn_probe.state == MOTOR_TURN_PROBE_DONE ||
+                 turn_probe.state == MOTOR_TURN_PROBE_FAILED ||
+                 turn_probe.state == MOTOR_TURN_PROBE_ABORTED);
+            if (send_formatted(terminal_transition, line, capacity, n) == 0) {
+                reported_turn_probe = turn_probe;
+                last_turn_probe_us = now;
             }
         }
     }

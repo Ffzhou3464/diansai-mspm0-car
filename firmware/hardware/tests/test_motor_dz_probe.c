@@ -9,6 +9,7 @@ static int32_t delta_a, delta_b;
 static EncoderSpeedStatus encoder_status = ENCODER_SPEED_READY;
 static uint32_t now_us;
 static uint32_t last_keepalive_us;
+static bool polarity_a, polarity_b, reverse_sensor_a, reverse_sensor_b;
 
 bool Encoder_SpeedInit(const EncoderSpeedConfig *config, uint32_t time_us)
 {
@@ -23,18 +24,26 @@ EncoderSpeedStatus Encoder_SpeedUpdate(uint32_t time_us, EncoderSpeedSample *sam
         *sample = (EncoderSpeedSample){
             .time_us = time_us,
             .interval_us = time_us - encoder_time_us,
-            .delta_1 = delta_a,
-            .delta_2 = delta_b,
+            .delta_1 = delta_a * (polarity_a ? -1 : 1) * (reverse_sensor_a ? -1 : 1),
+            .delta_2 = delta_b * (polarity_b ? -1 : 1) * (reverse_sensor_b ? -1 : 1),
         };
         encoder_time_us = time_us;
     }
     return encoder_status;
 }
 
-void Encoder_SetPolarity(bool invert_a, bool invert_b)
+void Encoder_SetPolarity(bool invert_1, bool invert_2)
 {
-    (void)invert_a;
-    (void)invert_b;
+    polarity_a = invert_1;
+    polarity_b = invert_2;
+}
+
+bool Encoder_GetPolarity(bool *invert_1, bool *invert_2)
+{
+    if (!invert_1 || !invert_2) return false;
+    *invert_1 = polarity_a;
+    *invert_2 = polarity_b;
+    return true;
 }
 
 float Encoder_MpsToRpm(float mps)
@@ -66,6 +75,7 @@ static MotorSpeedState speed_state(void)
 static void start_probe(void)
 {
     Motor_SpeedStop();
+    polarity_a = polarity_b = reverse_sensor_a = reverse_sensor_b = false;
     encoder_status = ENCODER_SPEED_READY;
     delta_a = delta_b = 0;
     assert(Motor_SpeedInit(&config, now_us));
@@ -157,7 +167,12 @@ static void test_four_directions_and_settle_gate(void)
 static void test_reverse_and_upper_limit_failures(void)
 {
     start_probe();
-    MotorSpeedSample sample = probe_tick(-16, 0);
+    (void)probe_tick(16, 0);
+    unsigned settle_ticks = 0U;
+    while (probe_info().stage == 0U && settle_ticks++ < 40U)
+        (void)probe_tick(0, 0);
+    assert(settle_ticks < 40U && probe_info().stage == 1U);
+    MotorSpeedSample sample = probe_tick(16, 0);
     MotorDeadzoneProbeInfo result = probe_info();
     assert(result.state == MOTOR_DZ_PROBE_FAILED);
     assert(result.fail_reason == MOTOR_DZ_PROBE_REASON_ENCODER_REVERSE);
@@ -193,6 +208,50 @@ static void test_reverse_and_upper_limit_failures(void)
     assert(result.state == MOTOR_DZ_PROBE_FAILED);
     assert(result.fail_reason == MOTOR_DZ_PROBE_REASON_NO_BREAKAWAY);
     config.pid.duty_limit = 600U;
+}
+
+static void verify_forward_encoder_auto_flip(bool reverse_a, bool reverse_b,
+                                             uint8_t expected_mask, uint8_t forward_stage)
+{
+    static const uint16_t thresholds[4] = {30U, 40U, 25U, 35U};
+    start_probe();
+    reverse_sensor_a = reverse_a;
+    reverse_sensor_b = reverse_b;
+    bool saw_flip = false;
+    bool saw_retry_at_start_duty = false;
+    unsigned iterations = 0U;
+    while (probe_info().state == MOTOR_DZ_PROBE_RUNNING && iterations++ < 1400U) {
+        MotorDeadzoneProbeInfo info = probe_info();
+        int32_t da = 0, db = 0;
+        if (info.current_duty != 0U && info.current_duty >= thresholds[info.stage]) {
+            if (info.stage < 2U) da = info.stage == 0U ? 16 : -16;
+            else db = info.stage == 2U ? 16 : -16;
+        }
+        (void)probe_tick(da, db);
+        MotorDeadzoneProbeInfo after = probe_info();
+        if ((after.flipped_mask & 1U) && !saw_flip) {
+            saw_flip = true;
+            assert(after.stage == forward_stage);
+        }
+        if ((after.flipped_mask & 2U) && !saw_flip) {
+            saw_flip = true;
+            assert(after.stage == forward_stage);
+        }
+        if (saw_flip && after.stage == forward_stage && after.current_duty == 20U)
+            saw_retry_at_start_duty = true;
+    }
+    MotorDeadzoneProbeInfo result = probe_info();
+    assert(iterations < 1400U && result.state == MOTOR_DZ_PROBE_DONE);
+    assert(saw_flip && saw_retry_at_start_duty && result.flipped_mask == expected_mask);
+    assert(result.breakaway[forward_stage] == thresholds[forward_stage]);
+    assert(result.recommended[forward_stage] == thresholds[forward_stage] - 10U);
+    assert(polarity_a == reverse_a && polarity_b == reverse_b);
+}
+
+static void test_forward_encoder_auto_flip_and_retry(void)
+{
+    verify_forward_encoder_auto_flip(true, false, 1U, 0U);
+    verify_forward_encoder_auto_flip(false, true, 2U, 2U);
 }
 
 static void test_keepalive_link_loss_and_stop(void)
@@ -239,6 +298,7 @@ int main(void)
     now_us = 1000U;
     test_four_directions_and_settle_gate();
     test_reverse_and_upper_limit_failures();
+    test_forward_encoder_auto_flip_and_retry();
     test_keepalive_link_loss_and_stop();
     puts("motor deadzone probe tests passed");
     return 0;

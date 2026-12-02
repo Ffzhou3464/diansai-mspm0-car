@@ -36,6 +36,7 @@ bool Encoder_Init(const EncoderConfig *config);
 bool Encoder_Read(EncoderSnapshot *snapshot);
 /* 停机时设置反馈方向。调用者随后重新建立采样基线。 */
 void Encoder_SetPolarity(bool invert_1, bool invert_2);
+bool Encoder_GetPolarity(bool *invert_1, bool *invert_2);
 
 /* 支持 32 位回绕，要求两次采样间的实际变化量处于 int32_t 范围。 */
 int32_t Encoder_CountDelta(int32_t current, int32_t previous);
