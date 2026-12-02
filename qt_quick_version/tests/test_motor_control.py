@@ -128,6 +128,7 @@ def test_motion_commands_and_keepalive_lifecycle(tmp_path):
     motor.start_ack_at = time.monotonic() - .2
     motor.observe({'run': 0, 'enc': 1, 'fault': 0}, motion_active=True)
     assert motor.view['heartbeat'] and worker._motor_ping
+    assert not motor.view['canEdit']
     assert not motor.view['canTarget'] and not motor.view['canTune']
 
     motor.observe({'run': 0, 'enc': 1, 'fault': 0}, motion_active=False)

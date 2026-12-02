@@ -212,11 +212,14 @@ def test_motion_page_and_navigation_bindings_exist():
     main = (QML / "Main.qml").read_text(encoding="utf-8")
     sidebar = (QML / "components" / "SideBar.qml").read_text(encoding="utf-8")
     motion = (QML / "pages" / "MotionPage.qml").read_text(encoding="utf-8")
+    motor = (QML / "pages" / "MotorPage.qml").read_text(encoding="utf-8")
     assert 'objectName: "motionPageShortcut"' in main
     assert "MotionPage {" in main
     assert 'objectName: "motionNavigation"' in sidebar
     assert 'label: "综合测试"' in sidebar
     assert "serialModel.motor.summary.motionActive" in sidebar
+    shortcut = motor.split('sequence: "Space"', 1)[1].split("&& !speedDialog.visible", 1)[0]
+    assert "|| serialModel.motor.summary.motionActive" in shortcut
     for name in ("motionEmergencyStopButton", "odometryResetButton", "attitudeResetButton",
                  "moveDistanceInput", "moveSpeedInput", "turnAngleInput", "turnRpmInput",
                  "openGrayscalePageButton", "trackSpeedInput", "trackKpInput", "trackKdInput",

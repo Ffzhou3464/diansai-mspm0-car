@@ -133,7 +133,7 @@ class MotorControlModel(QObject):
             legacyConflict=bool(legacy and legacy.get('A') != legacy.get('B')),
             legacyPid=legacy,
             statusKnown=self.board is not None, connected=self.connected,
-            canQuery=idle, canEdit=idle and ready and not running,
+            canQuery=idle, canEdit=idle and ready and not running and not self.motion_active,
             canReadSpeed=idle and ready,
             speedSnapshot=self.speed_snapshot or {}, speedStatus=self.speed_status,
             canTune=bool(editable),

@@ -118,7 +118,8 @@ Item {
                  && !startDialog.visible
                  && (!configDialog.visible || serialModel.motor.summary.probeActive
                      || serialModel.motor.summary.stepIdActive
-                     || serialModel.motor.summary.turnProbeActive)
+                     || serialModel.motor.summary.turnProbeActive
+                     || serialModel.motor.summary.motionActive)
                  && !speedDialog.visible && !csvDialog.visible
                  && !timeBox.popup.visible && !modeBox.popup.visible
                  && !channelBox.popup.visible
