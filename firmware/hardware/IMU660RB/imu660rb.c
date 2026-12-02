@@ -75,12 +75,14 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #define ATTITUDE_TELEMETRY_MAX_LAG_DEG 0.10f
 #define ATTITUDE_TELEMETRY_MAX_PITCH_DEG 85.0f
 #define TRIM_TIME_CONSTANT_S 2.0f
-#define TRIM_LIMIT_DPS 0.03f
+#define TRIM_LIMIT_DPS 0.20f
 #define TRIM_QUIET_RATE_DPS 0.5f
 #define CAL_GRAVITY_DROP_LIMIT 8U
 #define CAL_GRAVITY_RUN_LIMIT 2U
 #define GYRO_LSB_DPS 0.035f
-#define ACCEL_LSB_G 0.000122f
+#define ACCEL_LSB_G 0.000244f
+#define ATTITUDE_INTEGRAL_KI 0.05f
+#define ATTITUDE_INTEGRAL_LIMIT 0.02f
 #define RECORD_MAGIC 0x494D5543U
 #define RECORD_VERSION 2U
 #define RECORD_SENSOR 0x6B0468U
@@ -329,6 +331,7 @@ void imu660rb_reset_attitude(Imu660rb *s)
     }
     s->q[0] = 1;
     s->q[1] = s->q[2] = s->q[3] = 0;
+    memset(s->attitude_integral, 0, sizeof s->attitude_integral);
     s->roll_deg = s->pitch_deg = s->yaw_deg = s->yaw_continuous_deg = 0;
     s->euler_cache_valid = false;
     s->attitude_valid = s->tilt_started = s->reference_started = false;
@@ -380,7 +383,7 @@ int imu660rb_init(Imu660rb *s, const ImuPort *p)
     TRY_IO(update_register(s, REG_CTRL9, 0x02, 0x02)); /* 关闭 I3C。 */
     TRY_IO(update_register(s, 0x62, 0x18, 0));
     TRY_IO(update_register(s, REG_CTRL3, 0x4c, 0x44)); /* BDU、自增、传感器四线 SPI。 */
-    TRY_IO(update_register(s, REG_ACCEL, 0xfc, 0x68)); /* ±4 g、416 Hz。 */
+    TRY_IO(update_register(s, REG_ACCEL, 0xfc, 0x6c)); /* ±8 g、416 Hz。 */
     TRY_IO(update_register(s, REG_GYRO, 0xff, 0x68));  /* ±1000 °/s、416 Hz。 */
     TRY_IO(update_register(s, REG_CTRL4, 0x02, 0x02)); /* 硬件一级低通。 */
     TRY_IO(update_register(s, REG_CTRL6, 0x07, 0x03));
@@ -775,7 +778,8 @@ static void update_runtime_trim(Imu660rb *s, const float corrected[3], float dt)
 
     /* Learn only a small residual rate in RAM. A moving chassis keeps the
      * last trim fixed, so even a sustained slow rotation is integrated. */
-    const float alpha = dt / (TRIM_TIME_CONSTANT_S + dt);
+    const float time_constant = s->trim_quiet_s < 2.5f ? 0.6f : TRIM_TIME_CONSTANT_S;
+    const float alpha = dt / (time_constant + dt);
     for (unsigned i = 0; i < 3; ++i)
     {
         float trim = s->runtime_gyro_trim_dps[i];
@@ -786,7 +790,10 @@ static void update_runtime_trim(Imu660rb *s, const float corrected[3], float dt)
 
 static bool attitude(Imu660rb *s, const float corrected[3], float dt)
 {
-    float w[3], a[3], norm = 0;
+    float w[3], a[3], error[3] = {0}, norm = 0;
+    bool zero_velocity_lock = s->stationary_hint &&
+        s->sample_us - s->stationary_hint_us <= STATIONARY_HINT_MAX_AGE_US &&
+        s->trim_quiet_s >= TRIM_QUIET_SECONDS;
     /* 相邻帧角速度取均值积分；不叠加输出软件低通的相位延迟。
      * 输出 gyro_dps 仍保留软件低通，芯片的硬件低通始终有效。
      */
@@ -794,10 +801,13 @@ static bool attitude(Imu660rb *s, const float corrected[3], float dt)
     {
         w[i] = ((s->previous_gyro[i] + corrected[i]) * 0.5f -
                 s->runtime_gyro_trim_dps[i]) * RAD;
+        if (fabsf(w[i] / RAD) >= 0.08f) zero_velocity_lock = false;
         s->previous_gyro[i] = corrected[i];
         a[i] = s->accel_g[i];
         norm += a[i] * a[i];
     }
+    if (zero_velocity_lock)
+        w[0] = w[1] = w[2] = 0.0f;
     float q0 = s->q[0], q1 = s->q[1], q2 = s->q[2], q3 = s->q[3];
     if (norm > 0.81f && norm < 1.21f)
     {
@@ -813,9 +823,23 @@ static bool attitude(Imu660rb *s, const float corrected[3], float dt)
          */
         if (a[0] * v[0] + a[1] * v[1] + a[2] * v[2] > 0.93969262f)
         {
-            w[0] += s->gain * (a[1] * v[2] - a[2] * v[1]);
-            w[1] += s->gain * (a[2] * v[0] - a[0] * v[2]);
-            w[2] += s->gain * (a[0] * v[1] - a[1] * v[0]);
+            for (unsigned i = 0; i < 3; ++i)
+                error[i] = i == 0U ? a[1] * v[2] - a[2] * v[1] :
+                           i == 1U ? a[2] * v[0] - a[0] * v[2] :
+                                     a[0] * v[1] - a[1] * v[0];
+            const bool quiet_gravity = fabsf(norm - 1.0f) <= 0.08f &&
+                fabsf(corrected[0]) <= 10.0f && fabsf(corrected[1]) <= 10.0f &&
+                fabsf(corrected[2]) <= 10.0f;
+            const float feedback_gain = quiet_gravity ? s->gain : s->gain * 0.15f;
+            for (unsigned i = 0; i < 3; ++i)
+            {
+                if (quiet_gravity)
+                    s->attitude_integral[i] = clamp(s->attitude_integral[i] +
+                        ATTITUDE_INTEGRAL_KI * error[i] * dt,
+                        -ATTITUDE_INTEGRAL_LIMIT, ATTITUDE_INTEGRAL_LIMIT);
+                w[i] += feedback_gain * error[i] +
+                        (quiet_gravity ? s->attitude_integral[i] : 0.0f);
+            }
         }
     }
     float h = dt * 0.5f;
@@ -906,7 +930,7 @@ int imu660rb_poll(Imu660rb *s, uint32_t now, bool confirmed)
     {
         s->gyro_raw_dps[i] = (float)word(bytes + 2 + 2 * i) * GYRO_LSB_DPS;
         s->accel_raw_g[i] = (float)word(bytes + 8 + 2 * i) * ACCEL_LSB_G;
-        if (fabsf(s->gyro_raw_dps[i]) >= 980.0f || fabsf(s->accel_raw_g[i]) >= 3.92f)
+        if (fabsf(s->gyro_raw_dps[i]) >= 980.0f || fabsf(s->accel_raw_g[i]) >= 7.84f)
         {
             saturated = true;
         }

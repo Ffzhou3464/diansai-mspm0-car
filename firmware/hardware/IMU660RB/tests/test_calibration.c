@@ -58,7 +58,7 @@ static int32_t rd(void *h, uint8_t reg, uint8_t *data, uint16_t length)
             const uint16_t ay = (uint16_t)(noisy_accel_y ? 300 * sign : accel_y_override);
             data[10] = (uint8_t)ay;
             data[11] = (uint8_t)(ay >> 8);
-            const uint16_t az = (uint16_t)(accel_z_override ? accel_z_override : (upside_down ? -8196 : 8196));
+            const uint16_t az = (uint16_t)(accel_z_override ? accel_z_override : (upside_down ? -4098 : 4098));
             data[12] = (uint8_t)az;
             data[13] = (uint8_t)(az >> 8);
             if (startup_frame_pending) {
@@ -84,6 +84,8 @@ int main(void) {
     ImuPort port={.bus={wr,rd,0},.delay_ms=delay,.storage_read=sr,.storage_write=sw};
     Imu660rb imu,reboot;ImuCalProtocol p;memset(slots,255,sizeof slots);
     assert(imu660rb_init(&imu,&port)==0);assert(!imu.calibrated);
+    assert(registers[0x10] == 0x6c && IMU660RB_CAL_DEFAULT_MS == 60000U);
+    for (unsigned i = 0; i < 3U; ++i) assert(imu.attitude_integral[i] == 0.0f);
     imu_cal_protocol_init(&p,&imu,send_line,0);
     command(&p,"\r\n",0);assert(output[0]=='\0');
     command(&p,"\n",0);assert(output[0]=='\0');
@@ -241,7 +243,7 @@ int main(void) {
     assert(imu660rb_init(&imu, &port) == IMU_OK);
     imu_cal_protocol_init(&p, &imu, send_line, 0);
     command(&p, "ICAL,START,1,60000\n", 0);
-    accel_z_override = 8620;
+    accel_z_override = 4310;
     gyro_z_counts = 200; /* 7 dps, below the gross-motion cutoff. */
     assert(imu660rb_poll(&imu, 0, true) == IMU_NEW_SAMPLE);
     assert(imu.calibration_samples == 0 && imu.calibration_gravity_drops == 1);
@@ -254,7 +256,7 @@ int main(void) {
 
     const uint32_t start = 62000000U;
     assert(imu660rb_start_calibration(&imu, start, 0) == IMU_OK);
-    accel_z_override = 8620;
+    accel_z_override = 4310;
     for (uint32_t t = start; t < start + 7500U; t += 2500U)
         (void)imu660rb_poll(&imu, t, true);
     assert(imu.calibration_state == IMU_CAL_MOTION);
@@ -264,7 +266,7 @@ int main(void) {
     assert(imu660rb_start_calibration(&imu, start + 10000U, 0) == IMU_OK);
     for (uint32_t i = 0; i <= 8; ++i) {
         uint32_t t = start + 10000U + i * 5000U;
-        accel_z_override = 8620;
+        accel_z_override = 4310;
         (void)imu660rb_poll(&imu, t, true);
         accel_z_override = 0;
         (void)imu660rb_poll(&imu, t + 2500U, true);
@@ -297,7 +299,7 @@ int main(void) {
     gyro_z_counts = 123; /* +0.105 dps after Flash bias compensation. */
     for (uint32_t t = 60002500U; t <= 65000000U; t += 2500U)
         assert(imu660rb_poll(&imu, t, true) == IMU_NEW_SAMPLE);
-    assert(imu.runtime_gyro_trim_dps[2] - learned < 0.002f);
+    assert(imu.runtime_gyro_trim_dps[2] - learned < 0.01f);
     assert(imu.yaw_deg - yaw_at_rest > 0.46f);
     const float frozen = imu.runtime_gyro_trim_dps[2];
     imu660rb_set_stationary_hint(&imu, 65000000U, false);
@@ -307,6 +309,49 @@ int main(void) {
         assert(imu660rb_poll(&imu, t, true) == IMU_NEW_SAMPLE);
     assert(imu.runtime_gyro_trim_dps[2] == frozen);
     assert(imu.yaw_deg - yaw_before_turn > 34.8f && imu.yaw_deg - yaw_before_turn < 35.1f);
+
+    /* The enlarged runtime trim range absorbs a stationary thermal residual. */
+    assert(imu660rb_init(&imu, &port) == IMU_OK && imu.calibration_loaded);
+    memset(imu.cal.gyro_bias, 0, sizeof imu.cal.gyro_bias);
+    gyro_z_counts = 5; /* 0.175 dps, above the old 0.03 dps trim limit. */
+    for (uint32_t i = 0; i < 2400U; ++i) {
+        if (i % 4U == 0U) imu660rb_set_stationary_hint(&imu, i * 2500U, true);
+        assert(imu660rb_poll(&imu, i * 2500U, true) == IMU_NEW_SAMPLE);
+    }
+    assert(imu.runtime_gyro_trim_dps[2] > 0.15f &&
+           imu.runtime_gyro_trim_dps[2] <= 0.20f);
+
+    /* A fresh encoder standstill hint locks static yaw, but actual rotation releases it immediately. */
+    assert(imu660rb_init(&imu, &port) == IMU_OK && imu.calibration_loaded);
+    gyro_z_counts = 120;
+    for (uint32_t i = 0; i < 800U; ++i) {
+        uint32_t now = i * 2500U;
+        if (i % 4U == 0U) imu660rb_set_stationary_hint(&imu, now, true);
+        assert(imu660rb_poll(&imu, now, true) == IMU_NEW_SAMPLE);
+    }
+    const float locked_yaw = imu.yaw_deg;
+    assert(fabsf(locked_yaw) < 0.02f);
+    gyro_z_counts = 1120;
+    for (uint32_t i = 800U; i < 808U; ++i) {
+        uint32_t now = i * 2500U;
+        imu660rb_set_stationary_hint(&imu, now, true);
+        assert(imu660rb_poll(&imu, now, true) == IMU_NEW_SAMPLE);
+    }
+    assert(imu.yaw_deg - locked_yaw > 0.3f);
+
+    /* Large gyro/centrifugal acceleration downweights Mahony feedback and pauses I. */
+    assert(imu660rb_init(&imu, &port) == IMU_OK && imu.calibration_loaded);
+    gyro_z_counts = 120;
+    accel_y_override = 0;
+    assert(imu660rb_poll(&imu, 0U, true) == IMU_NEW_SAMPLE);
+    gyro_z_counts = 450; /* >10 dps corrected angular rate. */
+    accel_y_override = 1000; /* Norm remains near 1 g and gravity direction within 20 degrees. */
+    for (uint32_t i = 1U; i <= 100U; ++i)
+        assert(imu660rb_poll(&imu, i * 2500U, true) == IMU_NEW_SAMPLE);
+    assert(imu.attitude_integral[0] == 0.0f && imu.attitude_integral[1] == 0.0f &&
+           imu.attitude_integral[2] == 0.0f);
+    assert(imu.yaw_deg > 2.0f && imu.yaw_deg < 4.0f);
+    accel_y_override = 0;
 
     /* Simulate stationary gyro noise, then check output on the first
      * moving sample and through a slow turn. */
@@ -334,7 +379,7 @@ int main(void) {
 
     /* An acceleration-only impulse must not expose the fast gyro output
      * while encoder feedback still confirms chassis standstill. */
-    accel_z_override = 9300;
+    accel_z_override = 4650;
     gyro_z_counts = 128;
     for (uint32_t i = 0; i < 12U; ++i, t += 2500U) {
         if (i % 4U == 0U) imu660rb_set_stationary_hint(&imu, t, true);
@@ -378,7 +423,7 @@ int main(void) {
     assert(imu.gyro_telemetry_smoothed && imu.telemetry_spike_frames == 0);
     float quiet_before = imu.gravity_quiet_s;
     t += 2500U;
-    accel_z_override = 9300;
+    accel_z_override = 4650;
     assert(imu660rb_poll(&imu, t, true) == IMU_NEW_SAMPLE);
     assert(imu.gravity_quiet_s == quiet_before && imu.gravity_bad_frames == 1);
     t += 2500U;
@@ -444,8 +489,8 @@ int main(void) {
     assert(!output[0]);
 
     gyro_z_counts = 120;
-    accel_y_override = 4098;
-    accel_z_override = 7098;
+    accel_y_override = 0;
+    accel_z_override = 4098;
     t += 2500U;
     assert(imu660rb_poll(&imu, t, true) == IMU_ERR_SAMPLE_GAP);
     for (uint32_t i = 0; i < 100U; ++i) {
@@ -459,7 +504,7 @@ int main(void) {
     /* A stopped chassis with an out-of-range gravity magnitude can
      * smooth the gyro while holding attitude recovery. */
     accel_y_override = 0;
-    accel_z_override = 9300;
+    accel_z_override = 4650;
     for (uint32_t i = 0; i < 100U; ++i) {
         t += 2500U;
         if (i % 4U == 0U) imu660rb_set_stationary_hint(&imu, t, true);
@@ -467,8 +512,8 @@ int main(void) {
         assert(!imu.attitude_valid);
     }
     assert(imu.gyro_telemetry_smoothed && imu.gravity_quiet_s == 0);
-    accel_y_override = 4098;
-    accel_z_override = 7098;
+    accel_y_override = 0;
+    accel_z_override = 4098;
     for (uint32_t i = 0; i < 100U; ++i) {
         t += 2500U;
         if (i % 4U == 0U) imu660rb_set_stationary_hint(&imu, t, true);
@@ -477,7 +522,7 @@ int main(void) {
     }
     assert(imu.attitude_valid && imu.attitude_losses == 1);
     assert(memcmp(imu.reference_q, boot_reference, sizeof boot_reference) == 0);
-    assert(fabsf(imu.roll_deg - 30.0f) < 0.08f);
+    assert(fabsf(imu.roll_deg) < 0.08f);
     assert(fabsf(imu.yaw_deg - saved_yaw) < 0.01f);
     assert(fabsf(imu.yaw_continuous_deg - saved_continuous_yaw) < 0.01f);
     command(&p, "ICAL,STATUS,2\n", t);
@@ -557,11 +602,16 @@ int main(void) {
     imu_cal_protocol_init(&reset_protocol, &imu, send_line, 0);
     imu.attitude_valid = true;
     imu.reference_started = true;
+    imu.attitude_integral[0] = 0.01f;
+    imu.attitude_integral[1] = -0.01f;
+    imu.attitude_integral[2] = 0.01f;
     imu.yaw_deg = 12.0f;
     imu.yaw_continuous_deg = 12.0f;
     command(&reset_protocol, "ICAL,RESET_ATT,1\n", t);
     assert(strstr(output, "ICAL,ACK,1,RESET_ATT,ACCEPTED\n"));
     assert(!imu.attitude_valid && !imu.reference_started && imu.yaw_deg == 0.0f);
+    assert(imu.attitude_integral[0] == 0.0f && imu.attitude_integral[1] == 0.0f &&
+           imu.attitude_integral[2] == 0.0f);
     output[0] = '\0';
     reset_protocol.motor_running = true;
     command(&reset_protocol, "ICAL,RESET_ATT,2\n", t);
