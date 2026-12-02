@@ -101,6 +101,25 @@ Dialog {
                                   + serialModel.motorControl.speedText(targets[1]) + " cm/s" : "未保存")
                     }
                 }
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: !dialog.controls.connected
+                    ThemedButton {
+                        text: "自动测死区"
+                        enabled: false
+                    }
+                    ThemedButton {
+                        text: "自动整定 PID"
+                        enabled: false
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    visible: !dialog.controls.connected
+                    text: "连接电机板并确认编码器反馈有效后，才可运行自动测死区和自动整定 PID。"
+                    color: Theme.Theme.secondary
+                    wrapMode: Text.WordWrap
+                }
             }
             ColumnLayout {
                 Layout.fillWidth: true
