@@ -111,10 +111,13 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
     if (!Motor_SpeedUpdate(now, &sample)) {
         return;
     }
+    const bool stationary = !sample.running && sample.fault == MOTOR_SPEED_FAULT_NONE &&
+        sample.encoder_status == ENCODER_SPEED_READY && sample.duty_a == 0 && sample.duty_b == 0 &&
+        sample.speed.delta_1 == 0 && sample.speed.delta_2 == 0;
     cal_chassis_stationary = !sample.running && sample.duty_a == 0 && sample.duty_b == 0 &&
         (sample.encoder_status != ENCODER_SPEED_READY ||
          (sample.speed.delta_1 == 0 && sample.speed.delta_2 == 0));
-    imu660rb_set_stationary_hint(&imu, sample.speed.time_us, cal_chassis_stationary);
+    imu660rb_set_stationary_hint(&imu, sample.speed.time_us, stationary);
     uint16_t length = Motor_SpeedFormatTelemetry(&sample, motor_sequence++, line, capacity);
     if (length != 0U && imu_tx_enqueue(&tx, false, line, length) == 0) {
         ++motor_frames_queued;
