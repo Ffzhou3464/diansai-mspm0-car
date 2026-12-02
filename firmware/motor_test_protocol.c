@@ -15,12 +15,12 @@ typedef enum {
 
 typedef enum {
     UNKNOWN, STATUS, GETPID, SETPID, TARGET, START, STOP, PING, GETENC, SETENC, GETDZ, SETDZ, SAVE, GETSTORE,
-    GETSPEED, PROBEDZ,
+    GETSPEED, PROBEDZ, STEPID,
 } MotorTestAction;
 
 static const char *const actions[] = {
     "UNKNOWN", "STATUS", "GETPID", "SETPID", "TARGET", "START", "STOP", "PING", "GETENC", "SETENC",
-    "GETDZ", "SETDZ", "SAVE", "GETSTORE", "GETSPEED", "PROBEDZ",
+    "GETDZ", "SETDZ", "SAVE", "GETSTORE", "GETSPEED", "PROBEDZ", "STEPID",
 };
 
 static bool number(const char *text, uint32_t *value)
@@ -267,6 +267,9 @@ static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction
         MotorDeadzoneProbeInfo probe;
         if (Motor_DeadzoneProbeRead(&probe) && probe.state == MOTOR_DZ_PROBE_RUNNING)
             return MCTL_RUNNING;
+        MotorStepIdInfo step_id;
+        if (Motor_StepIdRead(&step_id) && step_id.state == MOTOR_STEP_ID_RUNNING)
+            return MCTL_RUNNING;
         float a, b;
         if (!centirpm(fields[4], &a) || !centirpm(fields[5], &b) ||
             !Motor_SpeedSetTargets(a, b)) return MCTL_RANGE;
@@ -281,6 +284,16 @@ static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction
         if (state.running) return MCTL_RUNNING;
         if (!state.feedback_ready) return MCTL_FEEDBACK;
         if (!Motor_DeadzoneProbeStart(now_us)) return MCTL_RANGE;
+    } else if (action == STEPID) {
+        if (imu_busy) return MCTL_IMU_BUSY;
+        if (state.running) return MCTL_RUNNING;
+        if (!state.feedback_ready) return MCTL_FEEDBACK;
+        uint32_t base_delta, step_delta;
+        if (!number(fields[4], &base_delta) || !number(fields[5], &step_delta))
+            return MCTL_BAD_FORMAT;
+        if (base_delta > UINT16_MAX || step_delta > UINT16_MAX) return MCTL_RANGE;
+        if (!Motor_StepIdStart(now_us, (uint16_t)base_delta, (uint16_t)step_delta))
+            return MCTL_RANGE;
     } else if (action == GETPID || action == SETPID) {
         if (action == SETPID) {
             if (state.running) return MCTL_RUNNING;
@@ -352,7 +365,7 @@ static void command(MotorTestProtocol *p, uint32_t now_us, bool imu_busy, bool r
         return;
     }
     unsigned expected = 4U;
-    if (action == TARGET) expected = 6U;
+    if (action == TARGET || action == STEPID) expected = 6U;
     if (action == SETPID) expected = 10U;
     if (action == SETENC || action == SETDZ) expected = 8U;
     bool valid_shape = !extra && count == expected;

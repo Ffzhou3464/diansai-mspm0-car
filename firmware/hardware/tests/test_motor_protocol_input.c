@@ -8,6 +8,7 @@
 
 static unsigned sent_lines;
 static unsigned probe_start_count;
+static uint16_t step_base_delta, step_delta;
 static MotorSpeedState test_state;
 static MotorSpeedConfig test_config;
 static char last_reply[192];
@@ -117,6 +118,27 @@ bool Motor_DeadzoneProbeRead(MotorDeadzoneProbeInfo *probe)
     return true;
 }
 
+bool Motor_StepIdStart(uint32_t now_us, uint16_t base, uint16_t step)
+{
+    (void)now_us;
+    if (!test_state.feedback_ready || test_state.running || base < 10U || step < 40U) return false;
+    step_base_delta = base;
+    step_delta = step;
+    test_state.running = true;
+    test_state.duty_a = 90;
+    test_state.duty_b = 110;
+    return true;
+}
+
+bool Motor_StepIdRead(MotorStepIdInfo *info)
+{
+    if (!info) return false;
+    *info = (MotorStepIdInfo){
+        .state = test_state.running ? MOTOR_STEP_ID_RUNNING : MOTOR_STEP_ID_IDLE,
+    };
+    return true;
+}
+
 void Motor_SpeedStop(void)
 {
     test_state.running = false;
@@ -169,7 +191,30 @@ int main(void)
     receive_line(&protocol, "MCTL,1,10,PROBEDZ\n", 19000U, false);
     assert(strstr(last_reply, "MCTL,1,10,PROBEDZ,ERR,9") == last_reply);
 
-    puts("motor protocol tests passed: empty LF/CRLF ignored, PROBEDZ guards and STOP");
+    test_state.feedback_ready = true;
+    receive_line(&protocol, "MCTL,1,11,STEPID,40,160\n", 20000U, false);
+    assert(step_base_delta == 40U && step_delta == 160U && test_state.running);
+    assert(strstr(last_reply, "MCTL,1,11,STEPID,OK,1,1,1,") == last_reply);
+    receive_line(&protocol, "MCTL,1,12,PROBEDZ\n", 21000U, false);
+    assert(strstr(last_reply, "MCTL,1,12,PROBEDZ,ERR,7") == last_reply);
+    receive_line(&protocol, "MCTL,1,13,SETDZ,1,1,1,1\n", 22000U, false);
+    assert(strstr(last_reply, "MCTL,1,13,SETDZ,ERR,7") == last_reply);
+    receive_line(&protocol, "MCTL,1,14,SETPID,AB,1000,0,0,300,10000\n", 23000U, false);
+    assert(strstr(last_reply, "MCTL,1,14,SETPID,ERR,7") == last_reply);
+    receive_line(&protocol, "MCTL,1,15,SETENC,1000,1000,0,0\n", 24000U, false);
+    assert(strstr(last_reply, "MCTL,1,15,SETENC,ERR,7") == last_reply);
+    receive_line(&protocol, "MCTL,1,16,SAVE\n", 25000U, false);
+    assert(strstr(last_reply, "MCTL,1,16,SAVE,ERR,7") == last_reply);
+    receive_line(&protocol, "MCTL,1,17,START\n", 26000U, false);
+    assert(strstr(last_reply, "MCTL,1,17,START,ERR,7") == last_reply);
+    receive_line(&protocol, "MCTL,1,18,TARGET,100,100\n", 27000U, false);
+    assert(strstr(last_reply, "MCTL,1,18,TARGET,ERR,7") == last_reply);
+    receive_line(&protocol, "MCTL,1,19,STOP\n", 28000U, false);
+    assert(!test_state.running && strstr(last_reply, "MCTL,1,19,STOP,OK,") == last_reply);
+    receive_line(&protocol, "MCTL,1,20,STEPID,9,160\n", 29000U, false);
+    assert(strstr(last_reply, "MCTL,1,20,STEPID,ERR,6") == last_reply);
+
+    puts("motor protocol tests passed: empty lines, PROBEDZ, STEPID, running guards and STOP");
     return 0;
 }
 #endif

@@ -171,6 +171,33 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
             }
         }
     }
+
+    static MotorStepIdInfo reported_step_id;
+    static uint32_t last_step_id_us;
+    MotorStepIdInfo step_id;
+    if (Motor_StepIdRead(&step_id)) {
+        const bool changed = step_id.state != reported_step_id.state ||
+            step_id.phase != reported_step_id.phase ||
+            step_id.fail_reason != reported_step_id.fail_reason ||
+            step_id.low_a != reported_step_id.low_a || step_id.high_a != reported_step_id.high_a ||
+            step_id.low_b != reported_step_id.low_b || step_id.high_b != reported_step_id.high_b ||
+            step_id.step_t_us != reported_step_id.step_t_us;
+        if (changed || (step_id.state == MOTOR_STEP_ID_RUNNING && now - last_step_id_us >= 100000U)) {
+            int n = snprintf(line, capacity,
+                "MSID,1,%u,%u,%u,%u,%u,%u,%u,%lu\n",
+                (unsigned)step_id.state, (unsigned)step_id.phase, (unsigned)step_id.fail_reason,
+                (unsigned)step_id.low_a, (unsigned)step_id.high_a,
+                (unsigned)step_id.low_b, (unsigned)step_id.high_b,
+                (unsigned long)step_id.step_t_us);
+            const bool terminal_transition = step_id.state != reported_step_id.state &&
+                (step_id.state == MOTOR_STEP_ID_DONE || step_id.state == MOTOR_STEP_ID_FAILED ||
+                 step_id.state == MOTOR_STEP_ID_ABORTED);
+            if (send_formatted(terminal_transition, line, capacity, n) == 0) {
+                reported_step_id = step_id;
+                last_step_id_us = now;
+            }
+        }
+    }
 }
 
 static void uart_service(void)

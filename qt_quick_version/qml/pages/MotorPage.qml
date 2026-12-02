@@ -91,7 +91,8 @@ Item {
         enabled: page.visible && serialModel.connected
                  && !targetA.activeFocus && !targetB.activeFocus
                  && !startDialog.visible
-                 && (!configDialog.visible || serialModel.motor.summary.probeActive)
+                 && (!configDialog.visible || serialModel.motor.summary.probeActive
+                     || serialModel.motor.summary.stepIdActive)
                  && !speedDialog.visible && !csvDialog.visible
                  && !timeBox.popup.visible && !modeBox.popup.visible
                  && !channelBox.popup.visible

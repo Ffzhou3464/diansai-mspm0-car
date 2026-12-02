@@ -4,10 +4,12 @@ import math
 import time
 from bisect import bisect_left
 from collections import deque
+from dataclasses import asdict
 from operator import itemgetter
 
 from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
 from backend.plot_buckets import MAX_PLOT_BUCKETS, PlotBuckets
+from backend.pid_autotune import STYLE_NAMES, compute_imc_pi, evaluate_closed_loop_step, identify_fopdt
 from backend.wheel_speed import rpm_to_cm_s
 
 MASK = 0xffffffff
@@ -30,6 +32,12 @@ DZ_PROBE_FAILURES = (
     '上位机保活超时', '编码器故障', '被停止命令打断',
 )
 DZ_PROBE_WHEELS = ('A 正', 'A 反', 'B 正', 'B 反')
+STEP_ID_STATES = ('空闲', '阶跃辨识进行中', '阶跃采样完成', '辨识动作失败', '已中止')
+STEP_ID_FAILURES = (
+    '', '编码器方向与前进定义相反', '上位机保活超时', '编码器故障',
+    '被停止命令打断', '超过四圈安全行程', '参数或安全 PWM 限幅不满足',
+)
+STEP_ID_PHASES = ('', '低速基线阶段', '高 PWM 阶跃响应阶段')
 
 
 def uint(value):
@@ -72,6 +80,7 @@ class MotorModel(QObject):
 
     def reset(self):
         self.rows.clear()
+        self.session_rows = deque(maxlen=12000)
         self.buffer = b''
         self.discard = False
         self.gap = True
@@ -80,6 +89,15 @@ class MotorModel(QObject):
         self.stats = None
         self.heading = None
         self.deadzone_probe = None
+        self.step_id = None
+        self.step_id_models = None
+        self.step_id_style_results = {}
+        self.step_id_analysis_error = ''
+        self.step_id_analysis_final = False
+        self.pid_tune_style = 'balanced'
+        self._closed_loop_samples = {channel: deque(maxlen=2000) for channel in ('a', 'b')}
+        self._closed_loop_targets = {'a': None, 'b': None}
+        self.closed_loop_eval = {'a': None, 'b': None}
         self.host_times = deque(maxlen=201)
         self.scale = '转速换算系数待实物核对'
         self.stale = False
@@ -94,6 +112,55 @@ class MotorModel(QObject):
         self.buffer = b''
         self.discard = True
         self.gap = True
+
+    def _reset_session_analysis(self):
+        self.session_rows.clear()
+        self.step_id = None
+        self.step_id_models = None
+        self.step_id_style_results = {}
+        self.step_id_analysis_error = ''
+        self.step_id_analysis_final = False
+        for channel in ('a', 'b'):
+            self._closed_loop_samples[channel].clear()
+            self._closed_loop_targets[channel] = None
+            self.closed_loop_eval[channel] = None
+
+    def _try_identify_step(self):
+        if (not self.step_id or self.step_id['state'] != 2 or self.step_id_analysis_final
+                or not self.session_rows):
+            return
+        last = self.session_rows[-1]
+        if last['run']:
+            return
+        relative_us = (last['t_us'] - self.step_id['step_t_us']) & MASK
+        if relative_us >= HALF or relative_us < 500000:
+            return
+
+        self.step_id_analysis_final = True
+        try:
+            samples = tuple(self.session_rows)
+            models = {
+                'a': identify_fopdt(samples, self.step_id['step_t_us'],
+                                    self.step_id['lowA'], self.step_id['highA'], 'a'),
+                'b': identify_fopdt(samples, self.step_id['step_t_us'],
+                                    self.step_id['lowB'], self.step_id['highB'], 'b'),
+            }
+            styles = {
+                style: compute_imc_pi(models['a'], models['b'], style)
+                for style in STYLE_NAMES
+            }
+        except ValueError as exc:
+            self.step_id_analysis_error = str(exc)
+            return
+        self.step_id_models = {channel: asdict(model) for channel, model in models.items()}
+        self.step_id_style_results = styles
+
+    @Slot(str)
+    def setPidTuneStyle(self, style):
+        if style not in STYLE_NAMES or style == self.pid_tune_style:
+            return
+        self.pid_tune_style = style
+        self.changed.emit()
 
     def feed(self, data):
         parts = data.split(b'\n')
@@ -150,12 +217,38 @@ class MotorModel(QObject):
                         recommended=[value - 10 if value > 10 else 0 for value in breakaway],
                     )
                     updated = True
+                elif raw.startswith(b'MSID,'):
+                    fields = raw.split(b',')
+                    if len(fields) != 10 or fields[1] != b'1':
+                        raise ValueError('MSID v1')
+                    values = list(map(uint, fields[2:]))
+                    state, phase, fail_reason, low_a, high_a, low_b, high_b, step_t_us = values
+                    if (state > 4 or phase > 2 or fail_reason > 6
+                            or any(value > 400 for value in (low_a, high_a, low_b, high_b))
+                            or (state == 1 and phase not in (1, 2))
+                            or (state == 2 and phase != 2)):
+                        raise ValueError('MSID range')
+                    previous_state = self.step_id['state'] if self.step_id else -1
+                    if state == 1 and previous_state != 1:
+                        self.step_id_models = None
+                        self.step_id_style_results = {}
+                        self.step_id_analysis_error = ''
+                        self.step_id_analysis_final = False
+                    self.step_id = dict(
+                        state=state, phase=phase, failReason=fail_reason,
+                        lowA=low_a, highA=high_a, lowB=low_b, highB=high_b,
+                        step_t_us=step_t_us,
+                    )
+                    if state == 2:
+                        self._try_identify_step()
+                    updated = True
                 elif raw.startswith(b'BOOT IMU_CAL_V1'):
                     self.new_session = True
                     self.stats = None
                     self.heading = None
                     self.deadzone_probe = None
                     self.host_times.clear()
+                    self._reset_session_analysis()
                     updated = True
                 elif raw.startswith(b'LOG MPID_V1 '):
                     self.scale = ('电机初始化失败' if b'init=0' in raw else
@@ -173,11 +266,13 @@ class MotorModel(QObject):
 
     def append(self, row, now):
         previous = self.rows[-1] if self.rows else None
+        session_restart = self.new_session
         seconds, gap = 0., self.gap
         if previous:
             seq_delta = (row['seq'] - previous['seq']) & MASK
             time_delta = (row['t_us'] - previous['t_us']) & MASK
             if self.new_session or (seq_delta >= HALF and time_delta >= HALF):
+                session_restart = True
                 self.host_times.clear()
                 self.stats = None
                 seconds = previous['seconds'] + 0.01
@@ -188,6 +283,8 @@ class MotorModel(QObject):
                 self.lost += seq_delta - 1
                 seconds = previous['seconds'] + time_delta / 1e6
                 gap |= seq_delta != 1 or time_delta > 50000
+        if session_restart:
+            self._reset_session_analysis()
         heading = self.heading or {}
         row.update(seconds=seconds, break_before=int(gap),
                    heading_mode=heading.get('mode', ''),
@@ -197,8 +294,26 @@ class MotorModel(QObject):
         self.stale = False
         self.gap = False
         self.rows.append(row)
+        self.session_rows.append(row)
         self.received += 1
         self.host_times.append(now)
+        for channel in ('a', 'b'):
+            target = row[f'target_{channel}']
+            old_target = self._closed_loop_targets[channel]
+            target_changed = old_target is not None and abs(target - old_target) > 0.005
+            samples = self._closed_loop_samples[channel]
+            if target_changed:
+                samples.clear()
+                if previous is not None and not session_restart:
+                    samples.append(previous)
+            self._closed_loop_targets[channel] = target
+            samples.append(row)
+            if target_changed or self.received % 10 == 0:
+                try:
+                    self.closed_loop_eval[channel] = evaluate_closed_loop_step(samples, target, channel)
+                except ValueError:
+                    self.closed_loop_eval[channel] = None
+        self._try_identify_step()
 
     @Property('QVariantMap', notify=changed)
     def summary(self):
@@ -234,6 +349,42 @@ class MotorModel(QObject):
             f'{name} {value}‰' if probe_breakaway[index] else f'{name} —'
             for index, (name, value) in enumerate(zip(DZ_PROBE_WHEELS, probe_recommended))
         ) if probe_recommended else '尚无推荐值'
+        step = self.step_id
+        step_state = step['state'] if step else -1
+        step_phase = step['phase'] if step else 0
+        step_failure = step['failReason'] if step else 0
+        step_failure_text = (STEP_ID_FAILURES[step_failure]
+                             if 0 <= step_failure < len(STEP_ID_FAILURES) else '未知失败原因')
+        step_phase_text = STEP_ID_PHASES[step_phase] if 0 <= step_phase < len(STEP_ID_PHASES) else ''
+        model_text = ''
+        if self.step_id_models:
+            model_text = '  ·  '.join(
+                f"{channel.upper()}：K {model['K']:.4f} RPM/‰ · τ {model['tau']:.3f} s · L {model['L']:.3f} s"
+                for channel, model in self.step_id_models.items()
+            )
+        recommendation = self.step_id_style_results.get(self.pid_tune_style, {})
+        recommendation_text = (
+            f"Kp {recommendation['kp']:.3f} · Ki {recommendation['ki']:.3f} · Kd {recommendation['kd']:.3f}"
+            if recommendation else ''
+        )
+
+        def closed_loop_text(channel):
+            metrics = self.closed_loop_eval[channel]
+            if not metrics:
+                return '等待该轮最近一次闭环目标阶跃'
+            rise = metrics['rise_time_s']
+            settling = metrics['settling_time_s']
+            error_rpm = metrics['steady_error_rpm']
+            error_cm_s = metrics['steady_error_cm_s']
+            return (f"上升 {rise:.3f} s · 超调 {metrics['overshoot_pct']:.1f}% · "
+                    f"调节 {'未进入 ±5% 带' if settling is None else f'{settling:.3f} s'} · "
+                    f"稳态误差 {'—' if error_rpm is None else f'{error_rpm:+.2f} RPM（{error_cm_s:+.2f} cm/s）'}")
+
+        step_result_text = (
+            f'辨识失败：{self.step_id_analysis_error}' if self.step_id_analysis_error else
+            '左右轮 FOPDT 模型已完成' if self.step_id_models else
+            '等待阶跃结束后的完整 MPID 采样' if step_state == 2 else ''
+        )
         data = dict(received=self.received, lost=self.lost, invalid=self.invalid,
                     boardDropped=str(self.stats[3]) if self.stats else '—', scale=self.scale,
                     headingMode=heading_mode,
@@ -254,7 +405,25 @@ class MotorModel(QObject):
                     probeBreakaway=probe_breakaway,
                     probeRecommended=probe_recommended,
                     probeBreakawayText=probe_breakaway_text,
-                    probeRecommendedText=probe_recommended_text)
+                    probeRecommendedText=probe_recommended_text,
+                    stepIdState=step_state,
+                    stepIdStateText=(STEP_ID_STATES[step_state]
+                                     if 0 <= step_state < len(STEP_ID_STATES) else '等待开环辨识'),
+                    stepIdPhase=step_phase,
+                    stepIdPhaseText=step_phase_text,
+                    stepIdActive=step_state == 1,
+                    stepIdFailureText=step_failure_text,
+                    stepIdModels=self.step_id_models or {},
+                    stepIdModelText=model_text,
+                    stepIdResultText=step_result_text,
+                    pidTuneStyle=self.pid_tune_style,
+                    pidTuneStyleText=STYLE_NAMES[self.pid_tune_style],
+                    pidTuneReady=bool(recommendation),
+                    pidTuneRecommendation=recommendation,
+                    pidTuneRecommendationText=recommendation_text,
+                    pidTuneWarningText=recommendation.get('warning', ''),
+                    closedLoopTextA=closed_loop_text('a'),
+                    closedLoopTextB=closed_loop_text('b'))
         if not row:
             return dict(data, state='等待电机数据', encoder='—', fault='—', a='—', b='—',
                         targetA='—', targetB='—', dutyA='—', dutyB='—', dt='—', rate='0.0')

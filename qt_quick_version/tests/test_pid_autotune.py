@@ -1,0 +1,184 @@
+import math
+import time
+from pathlib import Path
+
+import pytest
+from PySide6.QtCore import QSettings
+
+from backend.pid_autotune import FopdtModel, compute_imc_pi, evaluate_closed_loop_step, identify_fopdt
+from backend.serial_worker import SerialWorker
+from backend.wheel_speed import rpm_to_cm_s
+from models.motor_control_model import MotorControlModel
+from models.motor_model import MotorModel
+
+MASK = 0xFFFFFFFF
+
+
+def synthetic_open_loop_samples(step_t_us=0xFFFF0000):
+    low, high, gain, tau, delay = 100, 260, 0.08, 0.25, 0.08
+    samples = []
+    sequence = 0
+    for relative_us in range(-300_000, 810_000, 10_000):
+        t = relative_us / 1_000_000
+        y0 = 20.0
+        response = 0.0 if t < delay else gain * (high - low) * (1.0 - math.exp(-(t - delay) / tau))
+        value = y0 + response
+        timestamp = (step_t_us + relative_us) & MASK
+        samples.append({
+            'seq': sequence, 't_us': timestamp, 'dt_us': 10_000,
+            'run': 0 if relative_us >= 800_000 else 1, 'enc': 1,
+            'filtered_a': value, 'filtered_b': value * 1.1,
+        })
+        sequence += 1
+    return samples, low, high
+
+
+def test_identify_fopdt_recovers_wrapped_filtered_response():
+    samples, low, high = synthetic_open_loop_samples()
+    model = identify_fopdt(samples, 0xFFFF0000, low, high, 'a')
+
+    # K uses the mean of the final 200 ms window, not the asymptotic plant gain.
+    assert model.K == pytest.approx(0.073, abs=0.002)
+    assert model.tau == pytest.approx(0.21, abs=0.02)
+    assert model.L == pytest.approx(0.08, abs=0.025)
+    assert model.y0 == pytest.approx(20.0, abs=0.01)
+    assert model.channel == 'a'
+
+
+def test_identify_fopdt_rejects_insufficient_response_and_wrong_channels():
+    samples, low, high = synthetic_open_loop_samples()
+    with pytest.raises(ValueError, match='通道'):
+        identify_fopdt(samples, 0xFFFF0000, low, high, 'left')
+    with pytest.raises(ValueError, match='占空比'):
+        identify_fopdt(samples, 0xFFFF0000, high, low, 'a')
+    flat = [dict(sample, filtered_a=20.0) for sample in samples]
+    with pytest.raises(ValueError, match='不足 5 RPM'):
+        identify_fopdt(flat, 0xFFFF0000, low, high, 'a')
+
+
+def test_imc_styles_are_monotonic_and_shared_gain_is_conservative():
+    model_a = FopdtModel('a', 0.08, 0.25, 0.08, 20.0, 32.8, 100, 260)
+    model_b = FopdtModel('b', 0.12, 0.30, 0.10, 18.0, 37.2, 100, 260)
+    results = {style: compute_imc_pi(model_a, model_b, style)
+               for style in ('conservative', 'balanced', 'aggressive')}
+
+    assert results['conservative']['kp'] < results['balanced']['kp'] < results['aggressive']['kp']
+    assert results['conservative']['ki'] < results['balanced']['ki'] < results['aggressive']['ki']
+    for result in results.values():
+        assert result['kp'] == round(min(result['kp_a'], result['kp_b']), 3)
+        assert result['ki'] == round(min(result['ki_a'], result['ki_b']), 3)
+        assert result['kd'] == 0.0
+        assert '差异超过 25%' in result['warning']
+
+    capped = compute_imc_pi(
+        FopdtModel('a', 0.001, 5.0, 1.0, 0, 1, 100, 260),
+        FopdtModel('b', 0.001, 5.0, 1.0, 0, 1, 100, 260),
+    )
+    assert capped['kp'] == 20.0 and capped['ki'] == 50.0
+
+
+def test_evaluate_closed_loop_step_metrics_are_accurate():
+    times_and_values = [
+        (-100_000, 0.0, 0.0),
+        (0, 100.0, 0.0),
+        (100_000, 100.0, 10.0),
+        (200_000, 100.0, 50.0),
+        (300_000, 100.0, 90.0),
+        (400_000, 100.0, 110.0),
+        (500_000, 100.0, 102.0),
+        (600_000, 100.0, 98.0),
+        (700_000, 100.0, 98.0),
+        (800_000, 100.0, 98.0),
+    ]
+    samples = [
+        dict(t_us=(2_000_000 + t) & MASK, target_a=target, filtered_a=value, enc=1)
+        for t, target, value in times_and_values
+    ]
+    metrics = evaluate_closed_loop_step(samples, 100.0, 'a')
+
+    assert metrics['rise_time_s'] == pytest.approx(0.2)
+    assert metrics['overshoot_pct'] == pytest.approx(10.0)
+    assert metrics['settling_time_s'] == pytest.approx(0.5)
+    assert metrics['steady_error_rpm'] == pytest.approx(2.0)
+    assert metrics['steady_error_cm_s'] == pytest.approx(rpm_to_cm_s(2.0))
+
+
+def mpid_line(sequence, time_us, filtered_a, filtered_b, run):
+    return (f'MPID,1,{sequence},{time_us},10000,{run},1,0,0.00,{filtered_a:.3f},'
+            f'{filtered_a:.3f},100,0.00,{filtered_b:.3f},{filtered_b:.3f},100\n').encode()
+
+
+def test_msid_completion_waits_for_final_mpid_then_exposes_tuning(tmp_path):
+    step_t_us = 0xFFFF0000
+    samples, low, high = synthetic_open_loop_samples(step_t_us)
+    motor = MotorModel()
+    motor.feed(b'MSID,1,1,1,0,100,260,100,260,0\n')
+    payload = bytearray()
+    for sample in samples:
+        relative_us = (sample['t_us'] - step_t_us) & MASK
+        if relative_us >= 0x80000000:
+            relative_us = -((step_t_us - sample['t_us']) & MASK)
+        relative_s = relative_us / 1_000_000
+        if relative_s < 0:
+            value_a, value_b = 20.0, 22.0
+        else:
+            response_a = 0.0 if relative_s < 0.08 else 12.8 * (1.0 - math.exp(-(relative_s - 0.08) / 0.25))
+            response_b = 0.0 if relative_s < 0.08 else 14.08 * (1.0 - math.exp(-(relative_s - 0.08) / 0.25))
+            value_a, value_b = 20.0 + response_a, 22.0 + response_b
+        payload.extend(mpid_line(sample['seq'], sample['t_us'], value_a, value_b,
+                                 sample['run']))
+    motor.feed(bytes(payload))
+    motor.feed(b'MSID,1,1,2,0,100,260,100,260,4294901760\n')
+    motor.feed(b'MSID,1,2,2,0,100,260,100,260,4294901760\n')
+
+    summary = motor.summary
+    assert summary['stepIdStateText'] == '阶跃采样完成'
+    assert summary['pidTuneReady']
+    assert summary['stepIdModels']['a']['K'] == pytest.approx(0.073, abs=0.002)
+    assert summary['stepIdModels']['b']['K'] == pytest.approx(0.080, abs=0.002)
+    assert summary['pidTuneRecommendation']['kd'] == 0.0
+    assert summary['pidTuneStyle'] == 'balanced'
+    assert summary['closedLoopTextA']
+
+    motor.feed(b'BOOT IMU_CAL_V1 init=1\n')
+    assert motor.summary['stepIdState'] == -1
+    assert not motor.summary['pidTuneReady']
+
+
+def test_step_id_control_gate_heartbeat_and_qml_bindings(tmp_path):
+    worker = SerialWorker(tmp_path)
+    motor = MotorControlModel(worker)
+    motor.settings = QSettings(str(tmp_path / 'step.ini'), QSettings.Format.IniFormat)
+    motor.link(True, 'COM_TEST')
+    for action, body in (
+        ('STATUS', 'OK,1,0,3,0,0,0,0,0,500'),
+        ('GETPID', 'OK,A,2000,6000,0,200,20000,B,2000,6000,0,200,20000'),
+        ('GETENC', 'OK,1664,1664,0,0,0,0,0,0'),
+        ('GETDZ', 'OK,50,50,50,50'),
+        ('GETSTORE', 'OK,2,0,0,0,0,0'),
+    ):
+        request, pending_action, started = motor.pending
+        assert pending_action == action
+        motor.receive(f'MCTL,1,{request},{action},{body}', started + .01)
+    motor.board['enc'] = 3
+    motor.startStepId()
+    assert motor.pending is None
+
+    motor.board['enc'] = 1
+    motor.startStepId()
+    assert motor.pending is not None and motor.pending[1] == 'STEPID'
+    request, action, started = motor.pending
+    motor.receive(f'MCTL,1,{request},STEPID,OK,1,1,1,0,0,0,70,100,500', started + .02)
+    assert motor.view['heartbeat'] and worker._motor_ping
+    motor.start_ack_at = time.monotonic() - .2
+    motor.observe({'run': 0, 'enc': 1, 'fault': 0})
+    assert not motor.view['heartbeat'] and not worker._motor_ping
+
+    page = Path(__file__).resolve().parents[1] / 'qml' / 'pages' / 'MotorConfigDialog.qml'
+    source = page.read_text(encoding='utf-8')
+    assert 'text: "自动整定 PID"' in source
+    assert 'stepIdSafety.open()' in source
+    assert 'serialModel.motorControl.startStepId()' in source
+    assert '填入推荐 PID' in source
+    assert 'pidTuneRecommendation' in source
+    assert 'closedLoopTextA' in source and 'closedLoopTextB' in source

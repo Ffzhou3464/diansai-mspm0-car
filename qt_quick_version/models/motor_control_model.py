@@ -233,6 +233,16 @@ class MotorControlModel(QObject):
             self.issue('PROBEDZ')
 
     @Slot()
+    @Slot(int, int)
+    def startStepId(self, base_delta=40, step_delta=160):
+        if not (self.view['canTune'] and self.board and self.board.get('enc') == 1):
+            return
+        if not (0 <= base_delta <= 65535 and 0 <= step_delta <= 65535):
+            self.bad_input()
+            return
+        self.issue('STEPID', (base_delta, step_delta))
+
+    @Slot()
     def stop(self):
         if not self.connected:
             return
@@ -583,7 +593,7 @@ class MotorControlModel(QObject):
             if action == 'GETDZ' and code == 4:
                 self.deadzone = None
                 self.message = '板端尚未提供共享 PID / 死区接口'
-            if action in ('START', 'STOP'):
+            if action in ('START', 'STOP', 'PROBEDZ', 'STEPID'):
                 self.board = None
             self.changed.emit()
             return
@@ -625,7 +635,7 @@ class MotorControlModel(QObject):
             self.message = '停止回包未确认待机与零输出，请查询设备状态'
             self.changed.emit()
             return
-        if action in ('START', 'PROBEDZ') and self.board['run']:
+        if action in ('START', 'PROBEDZ', 'STEPID') and self.board['run']:
             self.heartbeat = True
             self.start_ack_at = time.monotonic()
             self.next_ping = self.start_ack_at + .1
@@ -647,6 +657,8 @@ class MotorControlModel(QObject):
                 self.message = '最终目标已接受 · 实际轮速见反馈'
         elif action == 'START':
             self.message = '驱动已使能 · 板端从零起步'
+        elif action == 'STEPID':
+            self.message = '开环阶跃辨识进行中 · 保活已开启'
         elif action == 'STOP':
             self.message = '驱动已关闭 · 车轮可能继续滑行'
         if action in ('SETPID', 'SETENC', 'SETDZ', 'TARGET') and not self.restoring:

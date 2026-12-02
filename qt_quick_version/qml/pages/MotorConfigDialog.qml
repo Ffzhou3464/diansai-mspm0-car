@@ -209,6 +209,113 @@ Dialog {
                             persistOnApply.enabled && persistOnApply.checked, true)
                     }
                 }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    RowLayout {
+                        Layout.fillWidth: true
+                        ThemedButton {
+                            text: "自动整定 PID"
+                            enabled: dialog.controls.canTune && dialog.controls.board.enc === 1
+                            onClicked: stepIdSafety.open()
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: serialModel.motor.summary.stepIdStateText
+                            color: serialModel.motor.summary.stepIdState === 3
+                                   ? Theme.Theme.error : Theme.Theme.secondary
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: serialModel.motor.summary.stepIdActive
+                        text: serialModel.motor.summary.stepIdPhaseText
+                        color: Theme.Theme.warning
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: serialModel.motor.summary.stepIdActive
+                        Label {
+                            Layout.fillWidth: true
+                            text: "开环阶跃辨识进行中；可点停止电机或按空格急停。"
+                            color: Theme.Theme.warning
+                            wrapMode: Text.WordWrap
+                        }
+                        ThemedButton {
+                            text: "停止电机"
+                            danger: true
+                            enabled: dialog.controls.connected
+                            onClicked: serialModel.motorControl.stop()
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: (serialModel.motor.summary.stepIdState === 3
+                                  || serialModel.motor.summary.stepIdState === 4)
+                                 && serialModel.motor.summary.stepIdFailureText.length > 0
+                        text: "固件停止原因：" + serialModel.motor.summary.stepIdFailureText
+                        color: Theme.Theme.error
+                        wrapMode: Text.WordWrap
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: serialModel.motor.summary.stepIdState === 2
+                        text: serialModel.motor.summary.stepIdResultText
+                        color: serialModel.motor.summary.pidTuneReady
+                               ? Theme.Theme.secondary : Theme.Theme.warning
+                        wrapMode: Text.WordWrap
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: serialModel.motor.summary.pidTuneReady
+                        text: serialModel.motor.summary.stepIdModelText
+                        wrapMode: Text.WordWrap
+                    }
+                    RowLayout {
+                        visible: serialModel.motor.summary.pidTuneReady
+                        Label { text: "整定风格" }
+                        ThemedComboBox {
+                            id: tuneStyle
+                            model: ["保守", "均衡", "灵敏"]
+                            currentIndex: ["conservative", "balanced", "aggressive"]
+                                          .indexOf(serialModel.motor.summary.pidTuneStyle)
+                            onActivated: serialModel.motor.setPidTuneStyle(
+                                ["conservative", "balanced", "aggressive"][currentIndex])
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: serialModel.motor.summary.pidTuneRecommendationText
+                            font.bold: true
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: serialModel.motor.summary.pidTuneReady
+                                 && serialModel.motor.summary.pidTuneWarningText.length > 0
+                        text: serialModel.motor.summary.pidTuneWarningText
+                        color: Theme.Theme.warning
+                        wrapMode: Text.WordWrap
+                    }
+                    ThemedButton {
+                        text: "填入推荐 PID"
+                        enabled: serialModel.motor.summary.pidTuneReady
+                        onClicked: {
+                            const values = serialModel.motor.summary.pidTuneRecommendation
+                            kp.text = Number(values.kp).toFixed(3)
+                            ki.text = Number(values.ki).toFixed(3)
+                            kd.text = Number(values.kd).toFixed(3)
+                            dialog.draftsDirty = true
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: "最近闭环阶跃评估 · A：" + serialModel.motor.summary.closedLoopTextA
+                              + "\nB：" + serialModel.motor.summary.closedLoopTextB
+                        color: Theme.Theme.secondary
+                        wrapMode: Text.WordWrap
+                    }
+                }
                 Label {
                     text: "死区补偿 · 最小有效 PWM（‰，0 关闭）"
                     font.bold: true
@@ -384,5 +491,18 @@ Dialog {
             wrapMode: Text.WordWrap
         }
         onAccepted: serialModel.motorControl.probeDeadzone()
+    }
+
+    Dialog {
+        id: stepIdSafety
+        title: "确认自动整定 PID"
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        contentItem: Label {
+            text: "开始前请确认死区已经标定，车辆位于真实比赛地面，前方至少预留 1.5 m 直线空地。辨识中可点击「停止电机」或按空格急停。"
+            wrapMode: Text.WordWrap
+        }
+        onAccepted: serialModel.motorControl.startStepId()
     }
 }
