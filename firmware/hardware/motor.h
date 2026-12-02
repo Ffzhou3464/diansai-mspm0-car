@@ -65,6 +65,7 @@ typedef struct {
 } MotorDeadzone;
 
 typedef struct {
+    /* 两路驱动、编码器与限幅配置；死区按 A正/A反/B正/B反排列。 */
     EncoderSpeedConfig encoder;
     MotorSpeedPidConfig pid;
     MotorDeadzone deadzone;
@@ -83,6 +84,7 @@ typedef enum {
 } MotorSpeedFault;
 
 typedef enum {
+    /* MHD 模式：失锁态代表控制器已停机，不应仅看 MPID fault。 */
     MOTOR_HEADING_OFF = 0,
     MOTOR_HEADING_HOLD = 1,
     MOTOR_HEADING_UNAVAILABLE = 2,
@@ -90,6 +92,7 @@ typedef enum {
 } MotorHeadingMode;
 
 typedef struct {
+    /* 同一控制周期的设备端快照；heading_trim_rpm 加到 A 轮目标。 */
     EncoderSpeedSample speed;
     EncoderSpeedStatus encoder_status;
     float target_a_rpm, target_b_rpm;

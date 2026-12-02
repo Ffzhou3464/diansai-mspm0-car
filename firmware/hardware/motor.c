@@ -823,6 +823,7 @@ bool Motor_SpeedSetTargetsMps(float target_a_mps, float target_b_mps)
 
 bool Motor_SpeedStart(uint32_t now_us)
 {
+    /* 每次显式启动都重新建立保活时基；失联后必须由主机再次启动。 */
     if (!speed_initialized || enabled || motion_running() ||
         current_encoder_status(now_us) != ENCODER_SPEED_READY) {
         return false;

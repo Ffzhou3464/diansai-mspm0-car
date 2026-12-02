@@ -790,6 +790,7 @@ static void update_runtime_trim(Imu660rb *s, const float corrected[3], float dt)
 
 static bool attitude(Imu660rb *s, const float corrected[3], float dt)
 {
+    /* 静止新鲜提示可锁零角速率；动态时降低重力反馈并暂停积分项。 */
     float w[3], a[3], error[3] = {0}, norm = 0;
     bool zero_velocity_lock = s->stationary_hint &&
         s->sample_us - s->stationary_hint_us <= STATIONARY_HINT_MAX_AGE_US &&

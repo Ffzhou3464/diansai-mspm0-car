@@ -211,6 +211,7 @@ static int send_formatted(bool high, const char *line, size_t capacity, int leng
 
 static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
 {
+    /* 遥测由主循环快照生成；队列优先级仅影响输出顺序，不改变状态源。 */
     static MotorHeadingMode reported_heading;
     static uint32_t last_heading_us;
     static MotorDeadzoneProbeInfo reported_probe;

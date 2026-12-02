@@ -13,6 +13,7 @@ Item {
     readonly property var summary: serialModel.motor.summary
     readonly property var controls: serialModel.motorControl.view
     readonly property var grayscale: serialModel.grayscale.snapshot
+    // 页面绑定只消费模型快照；本地轨迹点用于里程计坐标的轻量可视化。
     property var trajectoryPoints: []
     property real lastTrajectoryX: NaN
     property real lastTrajectoryY: NaN

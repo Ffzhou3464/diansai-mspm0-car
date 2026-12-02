@@ -1,40 +1,55 @@
 # MSPM0G3507 电赛小车
 
-仓库包含 MSPM0G3507 固件与 PySide6 / Qt Quick 上位机，作为后续开发和代码审阅的统一入口。
+仓库是电赛小车固件与「咕咕嘎嘎」PySide6/Qt Quick 上位机的统一开发入口。
 
 ## 项目结构
 
-- [`firmware/`](firmware/)：CCS 固件工程、MSPM0G3507 应用源码、IMU660RB / 电机 / 编码器 / 灰度模块、主机单元测试与工程文档。
-- [`qt_quick_version/`](qt_quick_version/)：新版 PySide6 + Qt Quick/QML 上位机源码、模型、串口协议、离线测试和运行说明。旧版 Tkinter 上位机不在本仓库中。
+- `firmware/`：CCS 工程、MSPM0G3507 主程序、IMU660RB、双路电机/编码器、`motion.h/.c` 运动任务与序列、`line_track.h/.c` 八路灰度循迹，以及主机测试和硬件文档。
+- `qt_quick_version/`：「咕咕嘎嘎」新版上位机，包含串口后端、状态模型、QML 与离线测试。主界面共 5 页：串口调试、IMU 监控、电机 PID、灰度循迹、综合测试。
+- 旧版 `上位机/串口监测助手/` 不属于新版运行入口。
 
 ## 文档导航
 
 - [硬件资源分配](firmware/docs/A00_hardware.md)
+- [协议与控制架构](firmware/docs/A01_protocol_and_control.md)
 - [IMU 校准协议与接入说明](firmware/hardware/IMU660RB/docs/校准协议与接入说明.md)
 - [IMU 错误码登记表](firmware/hardware/IMU660RB/docs/错误码登记表.md)
-- [新版上位机完整说明](qt_quick_version/docs/上位机完整说明.md)
+- [上位机完整说明](qt_quick_version/docs/上位机完整说明.md)
+- [上位机启动与测试](qt_quick_version/README.md)
 
 ## 硬件与串口速查
 
-- 主控：嘉立创地猛星 MSPM0G3507，LQFP-48。
-- UART1：PA8 TX、PA9 RX，460800 baud、8N1。
-- IMU660RB：SPI1，PB9 SCK、PB8 MOSI、PB7 MISO、PA12 CS，4 MHz、Mode 3。
-- 底盘：双路电机驱动，两路四倍频编码器反馈。
-- 循迹：8 路灰度模块。
-
-详细引脚和接口以 [A00 硬件资源分配](firmware/docs/A00_hardware.md) 为准。
+- 主控：MSPM0G3507；UART1 PA8/PA9，460800 baud、8N1。
+- IMU660RB：SPI1；引脚、时钟和复用以 [A00 硬件表](firmware/docs/A00_hardware.md) 与 SysConfig 为准。
+- 底盘：双路电机、双路四倍频编码器；循迹传感器 8 路灰度。
+- 控制命令及遥测字段详见 [A01 协议与控制架构](firmware/docs/A01_protocol_and_control.md)。
 
 ## 一键运行离线测试
 
-在 Windows PowerShell 仓库根目录运行。上位机环境先按 `qt_quick_version/README.md` 安装依赖；固件主机测试要求 `gcc` 在 `PATH` 中。
+以下命令在 Windows PowerShell、仓库根目录执行。固件主机测试需 `gcc` 在 PATH；目标构建还需设置 `MSPM0_SDK_ROOT`、`TI_ARMCLANG_ROOT` 和 `SYSCONFIG_CLI`。
 
 ```powershell
-python -m pytest .\qt_quick_version\tests -q
 powershell -ExecutionPolicy Bypass -File .\firmware\hardware\IMU660RB\tools\run_offline_tests.ps1
+.\qt_quick_version\.venv\Scripts\python.exe -m pytest .\qt_quick_version\tests -q
+$files = Get-ChildItem .\qt_quick_version\qml -Recurse -Filter *.qml | ForEach-Object FullName
+.\qt_quick_version\.venv\Scripts\pyside6-qmllint.exe @files
 ```
 
-固件脚本会运行校准协议、UART TX 队列、电机存储和电机输入协议共 4 项主机测试。
+固件脚本当前包含 10 组主机测试：calibration、queue、motor-store、motor-protocol-input、motor-heading、motor-dz-probe、motor-step-id、motor-turn-probe、line-track、motion。每组使用 `-Wall -Wextra -Wshadow -Werror` 编译后运行。
 
-## 固件目标构建
+固件 TI ARM Clang 构建：
 
-`firmware/hardware/IMU660RB/tools/build_firmware.ps1` 使用仓库相对路径定位工程源文件。TI 工具安装目录通过环境变量提供：`MSPM0_SDK_ROOT`（SDK 根目录）、`TI_ARMCLANG_ROOT`（含 `bin/tiarmclang.exe` 与 `lib/` 的编译器目录）、`SYSCONFIG_CLI`（SysConfig CLI 完整路径）。
+```powershell
+powershell -ExecutionPolicy Bypass -File .\firmware\hardware\IMU660RB\tools\build_firmware.ps1
+```
+
+## 实车标定与竞赛联调速查
+
+1. 在 CCS 中确认目标板和工程配置；擦除设置只选择升级所需扇区，保留其他 Flash 数据。烧录后先确认串口启动信息与传感器就绪状态。
+2. 将车辆架空或放在测量区域，执行编码器实测距离校准：记录里程计读数和卷尺实际距离，按提示校准脉冲/圈并核对回读结果。
+3. 在真实比赛地面低速检查四向死区；再完成转向方向/角度校准，最后整定速度 PID。每步确认写入状态与回读参数。
+4. 先用低速 MOVE、TURN、TRACK 验证方向、急停、丢线和路口停车；再运行综合任务序列，检查每一步进度及错误原因。离线测试通过不等于实车动作已经验收。
+
+## 运行新版上位机
+
+详见 [`qt_quick_version/README.md`](qt_quick_version/README.md)。参数记忆保存在本机 `.user_profile.json`，不作为设备状态或仓库配置。

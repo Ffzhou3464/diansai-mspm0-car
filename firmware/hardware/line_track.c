@@ -39,6 +39,7 @@ bool LineTrack_Init(LineTrackState *state, const LineTrackConfig *config)
 bool LineTrack_Update(LineTrackState *state, uint8_t gray_bits, bool active_high, float dt_s,
                       LineTrackResult *result)
 {
+    /* 单帧同时产生线位、路口/丢线状态与差速；调用方负责新鲜度检查。 */
     if (!state || !result || !isfinite(dt_s) || dt_s <= 0.0f) return false;
 
     const uint8_t active_mask = active_high ? gray_bits : (uint8_t)~gray_bits;

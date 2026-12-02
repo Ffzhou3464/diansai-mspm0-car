@@ -183,6 +183,7 @@ class MotorModel(QObject):
         self.changed.emit()
 
     def feed(self, data):
+        # 以行帧分派并保留设备时间戳；图表快照由解析后的样本统一构建。
         parts = data.split(b'\n')
         parts[0] = self.buffer + parts[0]
         updated = False

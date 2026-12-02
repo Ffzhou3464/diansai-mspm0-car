@@ -13,6 +13,7 @@ typedef enum {
 
 #define MOTION_SEQUENCE_MAX_STEPS 8U
 
+/* 队列只存静态步骤参数；步骤类型与 MMOT/MSEQ 遥测 mode 数值一致。 */
 typedef enum {
     SEQ_STEP_MOVE = MOTION_MODE_DISTANCE,
     SEQ_STEP_TURN = MOTION_MODE_TURN,
@@ -21,6 +22,7 @@ typedef enum {
 } MotionSeqStepType;
 
 typedef struct {
+    /* 各原语共用一个定长记录，仅对应当前 type 的参数参与校验。 */
     MotionSeqStepType type;
     int32_t distance_mm;
     uint32_t speed_cms;
@@ -82,6 +84,7 @@ typedef struct {
 } MotionTaskInfo;
 
 typedef struct {
+    /* current_step 为零基索引；step_mode 描述当前原语。 */
     MotionSeqState state;
     MotionFailure reason;
     uint8_t current_step;

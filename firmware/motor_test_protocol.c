@@ -285,6 +285,7 @@ static MotorTestError speed_reply(MotorTestProtocol *p, uint32_t id, uint32_t no
 static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction action,
                               const char *const *fields, uint32_t now_us, bool imu_busy)
 {
+    /* 命令先做互斥/范围检查，再进入模块接口；错误码供上位机直接展示。 */
     if (action == STOP || action == STATUS) {
         state_reply(p->last_reply, sizeof p->last_reply, id, action, now_us);
         return 0;

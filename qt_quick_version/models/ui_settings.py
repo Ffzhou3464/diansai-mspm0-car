@@ -40,6 +40,7 @@ class UiSettings:
         except Exception:
             pass
     def set(self, key: str, value: Any) -> None:
+        # 只保存 DEFAULTS 白名单中的界面偏好，不持久化设备运行状态。
         default = DEFAULTS.get(key)
         if default is None or not isinstance(value, type(default)):
             return

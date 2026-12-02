@@ -53,6 +53,7 @@ static void set_targets_zero(void)
 
 static void finish(MotionTaskState state, MotionFailure reason)
 {
+    /* 所有终止路径统一停机、归零目标并恢复直线航向保持许可。 */
     if (task.state != MOTION_STATE_RUNNING) return;
     Motor_SpeedStop();
     set_targets_zero();
@@ -139,6 +140,7 @@ bool Motion_ReadSeq(MotionSeqInfo *result)
 
 static bool valid_sequence_step(const MotionSeqStep *step)
 {
+    /* 入队时完整校验范围，执行时按 type 调用对应运动原语。 */
     if (!step) return false;
     switch (step->type) {
     case SEQ_STEP_MOVE:

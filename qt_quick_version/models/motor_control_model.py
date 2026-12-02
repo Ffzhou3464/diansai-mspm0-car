@@ -185,6 +185,7 @@ class MotorControlModel(QObject):
         self.changed.emit()
 
     def issue(self, action, args=()):
+        # 请求编号与回包关联在模型层维护，串口线程只负责传输和时间戳。
         started = time.monotonic()
         try:
             rid = int(self.settings.value(self.key('next'), '1'))

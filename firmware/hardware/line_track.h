@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 typedef struct {
+    /* 循迹参数；adaptive 控制弯道增益、微分抑噪与速度缩放。 */
     float kp_rpm_per_unit;
     float kd_rpm_s_per_unit;
     float max_diff_rpm;
@@ -14,6 +15,7 @@ typedef struct {
 } LineTrackConfig;
 
 typedef struct {
+    /* position 以探头阵列中心为零，左负右正；speed_scale 乘基准速度。 */
     uint8_t active_mask;
     uint8_t active_count;
     float position;
@@ -27,6 +29,7 @@ typedef struct {
 } LineTrackResult;
 
 typedef struct {
+    /* 跨采样保存丢线、路口和自适应趋势状态，不在更新中分配内存。 */
     LineTrackConfig config;
     LineTrackResult result;
     float previous_position;
