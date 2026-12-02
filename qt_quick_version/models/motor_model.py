@@ -542,7 +542,7 @@ class MotorModel(QObject):
                     f"偏差 {heading['errorCdeg'] / 100:+.2f}° · "
                     f"纠偏 {rpm_to_cm_s(heading['trimCrpm'] / 100):+.2f} cm/s")
         rows = self._display_rows
-        if not rows or not 0 <= ratio <= 1 or channel not in ('a', 'b'):
+        if not rows or not 0 <= ratio <= 1 or channel not in ('a', 'b', 'ab'):
             return ''
         start, end = self._plot['xStart'], self._plot['xEnd']
         seconds = start + (end - start) * ratio
@@ -569,6 +569,15 @@ class MotorModel(QObject):
             target = rpm_to_cm_s((row['target_a'] + row['target_b']) / 2)
             return (f"{row['seconds']:.3f} s · A {speed_a:.2f} cm/s · B {speed_b:.2f} cm/s · "
                     f"差值 {speed_a - speed_b:+.2f} cm/s · 目标 {target:.2f} cm/s")
+        if channel == 'ab' and mode in ('速度', 'PID 对照'):
+            feedback_a = f"{rpm_to_cm_s(row['filtered_a']):.2f}" if row['enc'] == 1 else '—'
+            feedback_b = f"{rpm_to_cm_s(row['filtered_b']):.2f}" if row['enc'] == 1 else '—'
+            return (f"{row['seconds']:.3f} s · A 目标 {rpm_to_cm_s(row['target_a']):.2f} / "
+                    f"反馈 {feedback_a} / PWM {row['duty_a']} ‰   "
+                    f"B 目标 {rpm_to_cm_s(row['target_b']):.2f} / "
+                    f"反馈 {feedback_b} / PWM {row['duty_b']} ‰")
+        if channel == 'ab':
+            return ''
         target = rpm_to_cm_s(row[f'target_{channel}'])
         feedback = f"{rpm_to_cm_s(row[f'filtered_{channel}']):.2f}" if row['enc'] == 1 else '—'
         return (f"{row['seconds']:.3f} s · {channel.upper()} 路   最终目标 {target:.2f} cm/s"
@@ -642,6 +651,10 @@ class MotorModel(QObject):
         lanes = []
         if mode == '双轮对比':
             keys = ['filtered_a', 'filtered_b', 'target_avg']
+        elif mode in ('速度', 'PID 对照') and channel == 'ab':
+            keys = ['filtered_a', 'filtered_b', 'target_a', 'target_b']
+            if raw:
+                keys.extend(('raw_a', 'raw_b'))
         elif mode in ('速度', 'PID 对照'):
             keys = [f'target_{channel}', f'filtered_{channel}']
             if raw:

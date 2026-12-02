@@ -2,8 +2,9 @@ import csv
 import time
 from pathlib import Path
 import pytest
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QUrl, Qt
 from models.motor_model import MotorModel
+from models.telemetry_plot import TelemetryPlot
 
 
 def frame(seq, timestamp, encoder=1, fault=0):
@@ -191,6 +192,81 @@ def test_linear_speed_plot_keeps_pwm_and_raw_rpm():
     motor.refreshPlot(500, 2, "a", "PWM", False)
     assert motor.plotData["curves"]["duty_a"][0][0][1] == 123
     assert motor.rows[-1]["filtered_a"] == 90
+
+
+@pytest.mark.parametrize("mode", ["速度", "PID 对照"])
+@pytest.mark.parametrize("raw", [False, True])
+def test_ab_channel_builds_four_or_six_wheel_speed_curves(mode, raw):
+    motor = MotorModel()
+    motor.feed(frame(1, 10_000) + frame(2, 20_000))
+
+    motor.refreshPlot(500, 1, "ab", mode, raw)
+
+    expected = ["filtered_a", "filtered_b", "target_a", "target_b"]
+    if raw:
+        expected.extend(("raw_a", "raw_b"))
+    assert motor.plotData["seriesOrder"] == expected
+    assert list(motor.plotData["curves"]) == expected
+    assert all(motor.plotData["curves"][name] for name in expected)
+    if mode == "PID 对照":
+        assert motor.pwmPlotData["seriesOrder"] == ["duty_a", "duty_b"]
+        assert all(motor.pwmPlotData["curves"][name] for name in ("duty_a", "duty_b"))
+
+
+def test_ab_cursor_reports_both_targets_filtered_feedback_and_pwm():
+    motor = MotorModel()
+    motor.feed(
+        b"MPID,1,1,10000,10000,0,1,0,20.00,19.85,19.80,180,"
+        b"20.00,19.90,19.80,175\n"
+    )
+    motor.refreshPlot(500, 1, "ab", "速度", False)
+
+    text = motor.inspectPlot(0, "ab", "速度")
+    assert "A 目标" in text and "反馈" in text and "PWM 180" in text
+    assert "B 目标" in text and "PWM 175" in text
+    assert text.count("反馈") == 2
+
+
+@pytest.mark.parametrize("raw,expected_count", [(False, 4), (True, 6)])
+def test_telemetry_plot_paints_all_ab_speed_series(raw, expected_count):
+    class RecordingPainter:
+        def __init__(self):
+            self.pen = None
+            self.polylines = []
+
+        def setRenderHint(self, *_args):
+            pass
+
+        def setClipRect(self, *_args):
+            pass
+
+        def setPen(self, pen):
+            self.pen = pen
+
+        def drawLine(self, *_args):
+            pass
+
+        def drawPolyline(self, points):
+            self.polylines.append((self.pen, points))
+
+    motor = MotorModel()
+    motor.feed(frame(1, 10_000) + frame(2, 20_000))
+    motor.refreshPlot(500, 1, "ab", "速度", raw)
+    plot = TelemetryPlot()
+    plot._source = motor
+    plot.setWidth(400)
+    plot.setHeight(120)
+    painter = RecordingPainter()
+
+    plot.paint(painter)
+
+    assert len(painter.polylines) == expected_count
+    assert len(plot._pens) == 6
+    if raw:
+        assert [pen.color().name().upper() for pen, _ in painter.polylines] == [
+            "#D73651", "#008875", "#2164C8", "#D97706", "#E17C8C", "#4BB5A4"
+        ]
+        assert all(pen.style() == Qt.PenStyle.DashLine for pen, _ in painter.polylines[4:])
 
 
 def test_summary_exposes_latest_pwm_and_hides_it_when_stale():

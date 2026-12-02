@@ -80,3 +80,16 @@ def test_navigation_items_show_motor_and_imu_activity_indicators():
     assert 'serialModel.calibration.status.state === "采样中"' in sidebar
     assert "serialModel.motorControl.view.statusKnown" in sidebar
     assert "serialModel.motorControl.view.board.run" in sidebar
+
+
+def test_motor_page_defaults_to_ab_and_shows_matching_dual_channel_legends():
+    motor = (QML / "pages" / "MotorPage.qml").read_text(encoding="utf-8")
+    assert 'readonly property string selectedChannel: channelBox.currentIndex === 0 ? "ab"' in motor
+    assert 'model: ["A+B", "A", "B"]' in motor
+    assert "currentIndex: 0" in motor
+    for label in ("A 滤波", "B 滤波", "A 目标", "B 目标", "A 原始", "B 原始"):
+        assert f'label: "{label}"' in motor
+    assert 'page.selectedChannel === "ab"' in motor
+    assert "page.bothWheelSpeedLegend.concat" in motor
+    assert "page.bothWheelRawLegend" in motor
+    assert '"时间 / s  ·  PWM / ‰  ·  A / B 同屏"' in motor

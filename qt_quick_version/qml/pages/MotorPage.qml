@@ -17,11 +17,26 @@ Item {
     property bool targetRequestPending: false
     property int observedTargetRevision: controls.targetRevision
     property int observedConnectionRevision: controls.connectionRevision
-    readonly property string selectedChannel: channelBox.currentIndex === 0 ? "a" : "b"
+    readonly property string selectedChannel: channelBox.currentIndex === 0 ? "ab"
+                                              : channelBox.currentIndex === 1 ? "a" : "b"
     readonly property bool comparisonMode: modeBox.currentText === "PID 对照"
     readonly property bool dualWheelMode: modeBox.currentText === "双轮对比"
     readonly property bool speedMode: ["PID 对照", "双轮对比", "速度", "目标差值"].indexOf(modeBox.currentText) >= 0
     readonly property int boardFault: controls.statusKnown ? controls.board.fault : 0
+    readonly property var bothWheelSpeedLegend: [
+        {label: "A 滤波", tone: "#D73651"},
+        {label: "B 滤波", tone: "#008875"},
+        {label: "A 目标", tone: "#2164C8"},
+        {label: "B 目标", tone: "#D97706"}
+    ]
+    readonly property var bothWheelRawLegend: [
+        {label: "A 原始", tone: "#E17C8C"},
+        {label: "B 原始", tone: "#4BB5A4"}
+    ]
+    readonly property var bothWheelPwmLegend: [
+        {label: "PWM A", tone: Theme.Theme.roll, channel: "a"},
+        {label: "PWM B", tone: Theme.Theme.pitch, channel: "b"}
+    ]
 
     function inspectAt(ratio) {
         page.cursorRatio = ratio
@@ -406,7 +421,8 @@ Item {
                         id: channelBox
                         Layout.preferredWidth: 82
                         Layout.minimumWidth: 82
-                        model: ["A", "B"]
+                        model: ["A+B", "A", "B"]
+                        currentIndex: 0
                     }
                     CheckBox {
                         id: rawFeedback
@@ -439,20 +455,24 @@ Item {
                         spacing: 9
                         Repeater {
                             model: page.comparisonMode
-                                   ? (rawFeedback.checked
-                                      ? [
-                                          {label: "目标", tone: Theme.Theme.roll},
-                                          {label: "滤波", tone: Theme.Theme.pitch},
-                                          {label: "原始", tone: Theme.Theme.yaw},
-                                          {label: "PWM A", tone: Theme.Theme.roll, channel: "a"},
-                                          {label: "PWM B", tone: Theme.Theme.pitch, channel: "b"}
-                                        ]
-                                      : [
-                                          {label: "目标", tone: Theme.Theme.roll},
-                                          {label: "滤波", tone: Theme.Theme.pitch},
-                                          {label: "PWM A", tone: Theme.Theme.roll, channel: "a"},
-                                          {label: "PWM B", tone: Theme.Theme.pitch, channel: "b"}
-                                        ])
+                                   ? (page.selectedChannel === "ab"
+                                      ? page.bothWheelSpeedLegend.concat(
+                                            rawFeedback.checked ? page.bothWheelRawLegend : [],
+                                            page.bothWheelPwmLegend)
+                                      : (rawFeedback.checked
+                                         ? [
+                                             {label: "目标", tone: Theme.Theme.roll},
+                                             {label: "滤波", tone: Theme.Theme.pitch},
+                                             {label: "原始", tone: Theme.Theme.yaw},
+                                             {label: "PWM A", tone: Theme.Theme.roll, channel: "a"},
+                                             {label: "PWM B", tone: Theme.Theme.pitch, channel: "b"}
+                                           ]
+                                         : [
+                                             {label: "目标", tone: Theme.Theme.roll},
+                                             {label: "滤波", tone: Theme.Theme.pitch},
+                                             {label: "PWM A", tone: Theme.Theme.roll, channel: "a"},
+                                             {label: "PWM B", tone: Theme.Theme.pitch, channel: "b"}
+                                           ]))
                                    : page.dualWheelMode
                                      ? [
                                          {label: "A 路滤波", tone: Theme.Theme.roll, channel: "a"},
@@ -464,17 +484,20 @@ Item {
                                          {label: "航向偏差", tone: Theme.Theme.roll},
                                          {label: "差速纠偏", tone: Theme.Theme.pitch}
                                        ]
-                                   : modeBox.currentText === "速度"
-                                     ? (rawFeedback.checked
-                                        ? [
-                                            {label: "目标", tone: Theme.Theme.roll},
-                                            {label: "滤波", tone: Theme.Theme.pitch},
-                                            {label: "原始", tone: Theme.Theme.yaw}
-                                          ]
-                                        : [
-                                            {label: "目标", tone: Theme.Theme.roll},
-                                            {label: "滤波", tone: Theme.Theme.pitch}
-                                          ])
+                                    : modeBox.currentText === "速度"
+                                      ? (page.selectedChannel === "ab"
+                                         ? page.bothWheelSpeedLegend.concat(
+                                               rawFeedback.checked ? page.bothWheelRawLegend : [])
+                                         : (rawFeedback.checked
+                                            ? [
+                                                {label: "目标", tone: Theme.Theme.roll},
+                                                {label: "滤波", tone: Theme.Theme.pitch},
+                                                {label: "原始", tone: Theme.Theme.yaw}
+                                              ]
+                                            : [
+                                                {label: "目标", tone: Theme.Theme.roll},
+                                                {label: "滤波", tone: Theme.Theme.pitch}
+                                              ]))
                                      : [
                                          {label: modeBox.currentText === "PWM" ? "A 路 PWM" : "A 路目标差值", tone: Theme.Theme.roll, channel: "a"},
                                          {label: modeBox.currentText === "PWM" ? "B 路 PWM" : "B 路目标差值", tone: Theme.Theme.pitch, channel: "b"}
@@ -492,13 +515,14 @@ Item {
                                 }
                                 Text {
                                     text: legendItem.modelData.label
-                                    color: legendItem.modelData.channel
+                                    color: legendItem.modelData.channel && page.selectedChannel !== "ab"
                                            ? (legendItem.modelData.channel === page.selectedChannel
                                               ? Theme.Theme.text : Theme.Theme.muted)
                                            : Theme.Theme.secondary
                                     font.family: AppFonts.ui
                                     font.pointSize: 7
-                                    font.weight: legendItem.modelData.channel === page.selectedChannel
+                                    font.weight: page.selectedChannel !== "ab"
+                                                  && legendItem.modelData.channel === page.selectedChannel
                                                  ? Font.DemiBold : Font.Normal
                                 }
                             }
@@ -544,7 +568,9 @@ Item {
                     externalCursorEnabled: true
                     externalCursorRatio: page.cursorRatio
                     onCursorMoved: ratio => page.inspectAt(ratio)
-                    axisLabel: "时间 / s  ·  PWM / ‰  ·  当前选择 " + page.selectedChannel.toUpperCase()
+                    axisLabel: page.selectedChannel === "ab"
+                               ? "时间 / s  ·  PWM / ‰  ·  A / B 同屏"
+                               : "时间 / s  ·  PWM / ‰  ·  当前选择 " + page.selectedChannel.toUpperCase()
                     plotSource: serialModel.motor
                     plotData: serialModel.motor.pwmPlotAxes
                     pwmPlot: true
