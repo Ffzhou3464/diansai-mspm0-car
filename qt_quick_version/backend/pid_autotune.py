@@ -91,7 +91,15 @@ def identify_fopdt(samples, step_t_us, low_duty, high_duty, channel):
     points.sort(key=lambda point: point[0])
 
     baseline = [value for t, value in points if -0.150 <= t < 0.0]
-    steady = [value for t, value in points if 0.600 <= t < STEP_RESPONSE_END_S]
+    response_points = [(t, value) for t, value in points
+                       if 0.0 <= t <= STEP_RESPONSE_END_S]
+    max_t = max((t for t, _ in response_points), default=0.0)
+    end_t = min(STEP_RESPONSE_END_S, max_t)
+    if end_t < 0.45:
+        raise ValueError('阶跃后有效响应不足 450 ms')
+    steady_start = end_t - STEADY_WINDOW_S
+    steady = [value for t, value in response_points
+              if steady_start - 1e-9 <= t <= end_t + 1e-9]
     if len(baseline) < 5:
         raise ValueError('阶跃前有效基线样本不足 150 ms')
     if len(steady) < 5:
@@ -102,7 +110,7 @@ def identify_fopdt(samples, step_t_us, low_duty, high_duty, channel):
         raise ValueError(f'稳态转速变化不足 5 RPM（当前 {delta_y:.2f} RPM）')
 
     response = [(0.0, y0)]
-    response.extend((t, value) for t, value in points if 0.0 <= t < STEP_RESPONSE_END_S)
+    response.extend(response_points)
     response.sort(key=lambda point: point[0])
     t28 = _crossing_time(response, y0 + 0.283 * delta_y)
     t63 = _crossing_time(response, y0 + 0.632 * delta_y)
@@ -173,11 +181,11 @@ def _ordered_valid_rows(samples, channel):
     rows = []
     elapsed_us = 0
     previous_us = None
-    previous_target = None
     for sample in samples:
         try:
             timestamp = int(sample['t_us'])
             target = float(sample[target_key])
+            run = int(sample.get('run', 1))
         except (KeyError, TypeError, ValueError):
             continue
         value = _valid_sample_value(sample, rpm_key)
@@ -187,15 +195,13 @@ def _ordered_valid_rows(samples, channel):
             rows.clear()
             elapsed_us = 0
             previous_us = None
-            previous_target = None
         if previous_us is not None:
             delta = (timestamp - previous_us) & MASK
             if delta == 0 or delta >= HALF:
                 continue
             elapsed_us += delta
-        rows.append((elapsed_us / 1_000_000.0, target, value))
+        rows.append((elapsed_us / 1_000_000.0, target, value, run))
         previous_us = timestamp
-        previous_target = target
     return rows
 
 
@@ -215,21 +221,25 @@ def evaluate_closed_loop_step(samples, target_rpm, channel):
     rows = _ordered_valid_rows(samples, channel)
     target_step_index = None
     for index in range(1, len(rows)):
-        current = rows[index][1]
-        previous = rows[index - 1][1]
-        if abs(current - target_rpm) <= 0.005 and abs(previous - target_rpm) > 0.005:
+        _, current_target, _, current_run = rows[index]
+        _, previous_target, _, previous_run = rows[index - 1]
+        target_changed = (abs(current_target - target_rpm) <= 0.005
+                          and abs(previous_target - target_rpm) > 0.005)
+        started_at_target = (previous_run == 0 and current_run == 1
+                             and abs(current_target - target_rpm) <= 0.005)
+        if target_changed or started_at_target:
             target_step_index = index
     if target_step_index is None:
         raise ValueError('没有找到最近一次目标转速阶跃')
 
-    start_time, _, y_start = rows[target_step_index]
+    start_time, _, y_start, _ = rows[target_step_index]
     y_before = rows[target_step_index - 1][2]
     delta = target_rpm - y_before
     if abs(delta) < 0.1:
         raise ValueError('闭环阶跃幅度过小')
     response = [(0.0, 0.0)]
     post = []
-    for timestamp, target, value in rows[target_step_index:]:
+    for timestamp, target, value, _ in rows[target_step_index:]:
         if abs(target - target_rpm) > 0.005:
             continue
         relative = timestamp - start_time

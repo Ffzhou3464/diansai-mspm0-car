@@ -45,6 +45,19 @@ def test_identify_fopdt_recovers_wrapped_filtered_response():
     assert model.channel == 'a'
 
 
+def test_identify_fopdt_uses_last_valid_window_when_safety_limit_ends_early():
+    samples, low, high = synthetic_open_loop_samples()
+    samples = [sample for sample in samples if sample['seq'] <= 85]
+
+    model = identify_fopdt(samples, 0xFFFF0000, low, high, 'a')
+
+    response = [sample['filtered_a'] for sample in samples
+                if 65 <= sample['seq'] <= 85]
+    assert len(response) >= 5
+    assert model.y_inf == pytest.approx(sum(response) / len(response))
+    assert model.K == pytest.approx((model.y_inf - model.y0) / (high - low))
+
+
 def test_identify_fopdt_rejects_insufficient_response_and_wrong_channels():
     samples, low, high = synthetic_open_loop_samples()
     with pytest.raises(ValueError, match='通道'):
@@ -101,6 +114,33 @@ def test_evaluate_closed_loop_step_metrics_are_accurate():
     assert metrics['settling_time_s'] == pytest.approx(0.5)
     assert metrics['steady_error_rpm'] == pytest.approx(2.0)
     assert metrics['steady_error_cm_s'] == pytest.approx(rpm_to_cm_s(2.0))
+
+
+def test_evaluate_closed_loop_step_starts_when_run_rises_after_target_is_staged():
+    times_and_values = [
+        (0, 0.0, 0.0, 0),
+        (100_000, 100.0, 0.0, 0),
+        (1_900_000, 100.0, 0.0, 0),
+        (2_000_000, 100.0, 0.0, 1),
+        (2_100_000, 100.0, 10.0, 1),
+        (2_200_000, 100.0, 50.0, 1),
+        (2_300_000, 100.0, 90.0, 1),
+        (2_400_000, 100.0, 110.0, 1),
+        (2_500_000, 100.0, 102.0, 1),
+        (2_600_000, 100.0, 98.0, 1),
+        (2_700_000, 100.0, 98.0, 1),
+        (2_800_000, 100.0, 98.0, 1),
+    ]
+    samples = [
+        dict(t_us=(2_000_000 + t) & MASK, target_a=target,
+             filtered_a=value, run=run, enc=1)
+        for t, target, value, run in times_and_values
+    ]
+
+    metrics = evaluate_closed_loop_step(samples, 100.0, 'a')
+
+    assert metrics['rise_time_s'] == pytest.approx(0.2)
+    assert metrics['settling_time_s'] == pytest.approx(0.5)
 
 
 def mpid_line(sequence, time_us, filtered_a, filtered_b, run):
