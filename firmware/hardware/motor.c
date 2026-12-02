@@ -3,6 +3,34 @@
 #include <math.h>
 #include <stdio.h>
 
+#ifdef MOTOR_HEADING_HOST_TEST
+static bool initialized;
+static bool enabled;
+
+const MotorConfig Motor_BoardConfig = {0};
+
+bool Motor_Init(const MotorConfig *config)
+{
+    (void)config;
+    initialized = true;
+    return true;
+}
+
+void Motor_Enable(bool enable)
+{
+    enabled = enable;
+}
+
+void Motor_SetSpeed(int32_t duty_a, int32_t duty_b)
+{
+    (void)duty_a;
+    (void)duty_b;
+}
+
+void Motor_Stop(void)
+{
+}
+#else
 /* 地猛星核心板丝印对应拓展板 J1/J2 排母，也可从等网的 J3/J4 引出。
  * J_CTRL-1..7 依次接 B19/A02/A23/A27/B20/B24/A22。
  * 走 IO 扩展排针时依次接 J3-12/J3-15/J4-6/J4-2/J3-13/J3-14/J4-7。 */
@@ -253,6 +281,7 @@ void Motor_Stop(void)
         apply_output(&motor_b, MOTOR_BRAKE, 0U);
     }
 }
+#endif
 
 #define FEEDBACK_TIMEOUT_US 500000U
 #define SPEED_ACCEL_RPM_PER_S 120.0f
@@ -262,9 +291,11 @@ void Motor_Stop(void)
 #define PWM_FALL_PERMILLE_PER_S 600.0f
 #define HEADING_MAX_AGE_US 30000U
 #define HEADING_KP_RPM_PER_DEG 0.22f
+#define HEADING_KI_RPM_PER_DEG_S 0.06f
 #define HEADING_KD_RPM_PER_DPS 0.08f
 #define HEADING_MAX_TRIM_RPM 3.0f
 #define HEADING_MAX_TRIM_RATIO 0.25f
+#define HEADING_INTEGRAL_LIMIT_RPM 1.5f
 
 typedef struct {
     float reference_rpm;
@@ -294,6 +325,7 @@ static struct {
 static MotorHeadingMode heading_mode;
 static float heading_start_deg;
 static uint32_t heading_start_losses;
+static float heading_integral;
 
 static float limit_float(float value, float low, float high)
 {
@@ -338,6 +370,7 @@ bool Motor_SpeedInit(const MotorSpeedConfig *config, uint32_t now_us)
     target_b = 0.0f;
     speed_fault = MOTOR_SPEED_FAULT_NONE;
     heading_mode = MOTOR_HEADING_OFF;
+    heading_integral = 0.0f;
     latest_speed = (MotorSpeedSample){0};
     speed_initialized = true;
     return true;
@@ -435,7 +468,7 @@ static int target_direction(float target)
 
 static bool heading_can_hold(float a, float b)
 {
-    return a > 0.0f && a == b;
+    return a != 0.0f && a == b;
 }
 
 void Motor_SpeedSetHeading(float yaw_deg, float gz_dps, uint32_t sample_us,
@@ -464,6 +497,9 @@ bool Motor_SpeedSetTargets(float target_a_rpm, float target_b_rpm)
     target_a = target_a_rpm;
     target_b = target_b_rpm;
     if (speed_running && !heading_can_hold(target_a, target_b)) {
+        if (heading_mode == MOTOR_HEADING_HOLD) {
+            heading_integral = 0.0f;
+        }
         heading_mode = MOTOR_HEADING_OFF;
     }
     return true;
@@ -482,6 +518,7 @@ bool Motor_SpeedStart(uint32_t now_us)
     last_host_us = now_us;
     speed_fault = MOTOR_SPEED_FAULT_NONE;
     heading_mode = MOTOR_HEADING_OFF;
+    heading_integral = 0.0f;
     if (heading_can_hold(target_a, target_b)) {
         if (heading_is_fresh(now_us)) {
             heading_start_deg = heading.yaw_deg;
@@ -504,6 +541,7 @@ void Motor_SpeedStop(void)
     }
     pid_a = (SpeedPid){0};
     pid_b = (SpeedPid){0};
+    heading_integral = 0.0f;
     heading_mode = MOTOR_HEADING_OFF;
 }
 
@@ -579,14 +617,19 @@ static float ramp_reference(float current, float requested, float raw, float fil
     return fabsf(difference) <= step ? requested : current + limit_float(difference, -step, step);
 }
 
-static bool speed_pid_step(SpeedPid *pid, float requested, float raw, float measured, float seconds,
+static void advance_speed_reference(SpeedPid *pid, float requested, float raw, float filtered,
+                                    float seconds)
+{
+    if (pid->reference_rpm != 0.0f || pid->pwm == 0.0f) {
+        pid->reference_rpm = ramp_reference(pid->reference_rpm, requested, raw, filtered, seconds);
+    }
+}
+
+static bool speed_pid_step(SpeedPid *pid, float trim_rpm, float measured, float seconds,
                            uint16_t forward_min, uint16_t reverse_min)
 {
-    /* Drain the old output before changing direction at a zero reference. */
-    if (pid->reference_rpm != 0.0f || pid->pwm == 0.0f) {
-        pid->reference_rpm = ramp_reference(pid->reference_rpm, requested, raw, measured, seconds);
-    }
-    int direction = target_direction(pid->reference_rpm);
+    const float effective_reference = pid->reference_rpm + trim_rpm;
+    int direction = target_direction(effective_reference);
     const float limit = (float)speed_config.pid.duty_limit;
     const float pwm_floor = limit_float(pid->pwm - PWM_FALL_PERMILLE_PER_S * seconds, 0.0f, limit);
     const float pwm_ceiling = limit_float(pid->pwm + PWM_RISE_PERMILLE_PER_S * seconds, 0.0f, limit);
@@ -602,7 +645,7 @@ static bool speed_pid_step(SpeedPid *pid, float requested, float raw, float meas
     }
     const MotorSpeedPidConfig config = speed_config.pid;
     measured *= (float)direction;
-    float error = fabsf(pid->reference_rpm) - measured;
+    float error = fabsf(effective_reference) - measured;
     float pd = config.kp * error;
     if (pid->has_measurement) {
         pd -= config.kd * ((measured - pid->last_measurement) / seconds);
@@ -656,17 +699,46 @@ bool Motor_SpeedUpdate(uint32_t now_us, MotorSpeedSample *sample)
             Motor_SpeedStop();
             heading_mode = MOTOR_HEADING_LOST;
         } else {
+            /* Ramp only the base targets first; heading correction is applied to these references. */
+            advance_speed_reference(&pid_a, target_a, speed.rpm_1, speed.filtered_rpm_1, seconds);
+            advance_speed_reference(&pid_b, target_b, speed.rpm_2, speed.filtered_rpm_2, seconds);
+            if (heading_mode == MOTOR_HEADING_OFF && heading_can_hold(target_a, target_b)) {
+                heading_integral = 0.0f;
+                if (heading_is_fresh(now_us)) {
+                    heading_start_deg = heading.yaw_deg;
+                    heading_start_losses = heading.attitude_losses;
+                    heading_mode = MOTOR_HEADING_HOLD;
+                } else {
+                    heading_mode = MOTOR_HEADING_UNAVAILABLE;
+                }
+            }
             if (heading_mode == MOTOR_HEADING_HOLD) {
                 heading_error = remainderf(heading.yaw_deg - heading_start_deg, 360.0f);
-                const float limit = fminf(HEADING_MAX_TRIM_RPM,
-                    fminf(HEADING_MAX_TRIM_RATIO * target_a, speed_config.pid.rpm_limit - target_a));
+                const float base_abs = fminf(fabsf(pid_a.reference_rpm), fabsf(pid_b.reference_rpm));
+                const float limit = fmaxf(0.0f, fminf(HEADING_MAX_TRIM_RPM,
+                    fminf(HEADING_MAX_TRIM_RATIO * base_abs,
+                          speed_config.pid.rpm_limit - base_abs)));
                 /* This chassis shows positive yaw when B advances faster than A. */
-                heading_trim = limit_float(HEADING_KP_RPM_PER_DEG * heading_error +
-                    HEADING_KD_RPM_PER_DPS * heading.gz_dps, -limit, limit);
+                float unsaturated = HEADING_KP_RPM_PER_DEG * heading_error + heading_integral +
+                                    HEADING_KD_RPM_PER_DPS * heading.gz_dps;
+                const bool saturated_with_error =
+                    (unsaturated >= limit && heading_error > 0.0f) ||
+                    (unsaturated <= -limit && heading_error < 0.0f);
+                const float integral_limit = fminf(limit, HEADING_INTEGRAL_LIMIT_RPM);
+                if (base_abs >= 5.0f && !saturated_with_error) {
+                    heading_integral = limit_float(heading_integral +
+                        HEADING_KI_RPM_PER_DEG_S * heading_error * seconds,
+                        -integral_limit, integral_limit);
+                } else {
+                    heading_integral = limit_float(heading_integral, -integral_limit, integral_limit);
+                }
+                unsaturated = HEADING_KP_RPM_PER_DEG * heading_error + heading_integral +
+                              HEADING_KD_RPM_PER_DPS * heading.gz_dps;
+                heading_trim = limit_float(unsaturated, -limit, limit);
             }
-            if (!speed_pid_step(&pid_a, target_a + heading_trim, speed.rpm_1, speed.filtered_rpm_1,
+            if (!speed_pid_step(&pid_a, heading_trim, speed.filtered_rpm_1,
                                 seconds, speed_config.deadzone.a_forward, speed_config.deadzone.a_reverse) ||
-                !speed_pid_step(&pid_b, target_b - heading_trim, speed.rpm_2, speed.filtered_rpm_2,
+                !speed_pid_step(&pid_b, -heading_trim, speed.filtered_rpm_2,
                                 seconds, speed_config.deadzone.b_forward, speed_config.deadzone.b_reverse)) {
                 speed_stop_with_fault(MOTOR_SPEED_FAULT_PID);
                 heading_error = heading_trim = 0.0f;

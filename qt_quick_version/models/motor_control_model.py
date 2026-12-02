@@ -526,7 +526,7 @@ class MotorControlModel(QObject):
                         return
                     sample_us, interval_us, encoder, wheel_mm, *speeds = values
                     if (not all(0 <= n <= MAX_ID for n in (sample_us, interval_us))
-                            or not 0 <= encoder <= 3 or wheel_mm != WHEEL_DIAMETER_MM
+                            or not 0 <= encoder <= 3 or not 1 <= wheel_mm <= 500
                             or not all(-(2**31) <= n < 2**31 for n in speeds)):
                         return
                 elif action in ('GETDZ', 'SETDZ'):
@@ -600,6 +600,9 @@ class MotorControlModel(QObject):
             self.speed_status = '板端轮速快照 · ' + (
                 '等待首次采样', '反馈有效', '反馈采样过期', '编码器非法跳变'
             )[encoder]
+            if wheel_mm != WHEEL_DIAMETER_MM:
+                self.speed_status += (f' · 注意：板端轮径 {wheel_mm} mm 与上位机默认 '
+                                      f'{WHEEL_DIAMETER_MM} mm 不一致')
         elif action == 'GETSTORE':
             self.confirm_store(values)
         elif action == 'SAVE':

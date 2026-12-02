@@ -338,6 +338,18 @@ def test_board_speed_snapshot_uses_wire_values_and_hides_invalid_feedback(tmp_pa
     assert '过期' in motor.view['speedStatus']
 
 
+def test_board_speed_snapshot_accepts_custom_wheel_diameter_with_warning(tmp_path):
+    _, motor = ready_link(tmp_path)
+    motor.readSpeed()
+    reply(motor, 'GETSPEED', 'OK,7000,12500,1,80,150000,30000,25000,-150000,-30000,-25000')
+
+    assert motor.pending is None
+    assert motor.view['speedSnapshot']['wheelMm'] == 80
+    assert motor.view['speedSnapshot']['targetA'] == '15.0000'
+    assert '轮径 80 mm' in motor.view['speedStatus']
+    assert '默认 65 mm 不一致' in motor.view['speedStatus']
+
+
 def test_board_speed_query_failure_leaves_motor_control_available(tmp_path):
     _, motor = ready_link(tmp_path)
     motor.readSpeed()

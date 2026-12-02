@@ -159,7 +159,11 @@ class MotorModel(QObject):
                 self.lost += seq_delta - 1
                 seconds = previous['seconds'] + time_delta / 1e6
                 gap |= seq_delta != 1 or time_delta > 50000
-        row.update(seconds=seconds, break_before=int(gap))
+        heading = self.heading or {}
+        row.update(seconds=seconds, break_before=int(gap),
+                   heading_mode=heading.get('mode', ''),
+                   heading_error_cdeg=heading.get('errorCdeg', ''),
+                   heading_trim_crpm=heading.get('trimCrpm', ''))
         self.new_session = False
         self.stale = False
         self.gap = False
@@ -176,6 +180,7 @@ class MotorModel(QObject):
         heading_adjustment_visible = heading_mode in (1, 3) and heading_error is not None
         heading_adjustment_text = (
             f"偏差 {heading_error / 100:+.2f}° · 纠偏 {heading_trim / 100:+.2f} RPM"
+            f"（{rpm_to_cm_s(heading_trim / 100):+.2f} cm/s）"
             if heading_adjustment_visible and heading_trim is not None else ''
         )
         data = dict(received=self.received, lost=self.lost, invalid=self.invalid,
@@ -346,7 +351,9 @@ class MotorModel(QObject):
             return
         try:
             with open(url.toLocalFile(), 'w', encoding='utf-8-sig', newline='') as stream:
-                writer = csv.DictWriter(stream, ('seconds', *FIELDS, 'break_before'))
+                writer = csv.DictWriter(stream, ('seconds', *FIELDS, 'heading_mode',
+                                                 'heading_error_cdeg', 'heading_trim_crpm',
+                                                 'break_before'))
                 writer.writeheader()
                 writer.writerows(rows)
         except OSError as exc:

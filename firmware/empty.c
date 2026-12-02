@@ -19,9 +19,13 @@ static Imu660rb imu;
 static ImuCalProtocol protocol;
 static MotorTestProtocol motor_protocol;
 static MotorStore motor_store;
+static bool motor_ready;
 static uint32_t previous_ticks, time_us, remaining_ticks;
 static uint32_t motor_sequence, motor_frames_queued;
-static uint32_t gray_started_us;
+static bool cal_chassis_stationary = true;
+static uint8_t latest_gray_bits;
+static uint32_t latest_gray_us;
+static bool latest_gray_valid;
 
 /* WHEELTEC MG370 Hall: 13 pulses per motor shaft turn, x4, 32:1 gearbox. */
 #define MG370_COUNTS_PER_REV (13U * 4U * 32U)
@@ -107,11 +111,10 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
     if (!Motor_SpeedUpdate(now, &sample)) {
         return;
     }
-    const bool stationary = !sample.running && sample.fault == MOTOR_SPEED_FAULT_NONE &&
-                            sample.encoder_status == ENCODER_SPEED_READY &&
-                            sample.duty_a == 0 && sample.duty_b == 0 &&
-                            sample.speed.delta_1 == 0 && sample.speed.delta_2 == 0;
-    imu660rb_set_stationary_hint(&imu, sample.speed.time_us, stationary);
+    cal_chassis_stationary = !sample.running && sample.duty_a == 0 && sample.duty_b == 0 &&
+        (sample.encoder_status != ENCODER_SPEED_READY ||
+         (sample.speed.delta_1 == 0 && sample.speed.delta_2 == 0));
+    imu660rb_set_stationary_hint(&imu, sample.speed.time_us, cal_chassis_stationary);
     uint16_t length = Motor_SpeedFormatTelemetry(&sample, motor_sequence++, line, capacity);
     if (length != 0U && imu_tx_enqueue(&tx, false, line, length) == 0) {
         ++motor_frames_queued;
@@ -161,7 +164,10 @@ static void uart_service(void)
     if (fault) {
         MotorTest_ResetInput(&motor_protocol);
         Motor_SpeedLinkLost();
-        imu660rb_set_stationary_hint(&imu, micros(), false);
+        if (motor_ready) {
+            cal_chassis_stationary = false;
+            imu660rb_set_stationary_hint(&imu, micros(), false);
+        }
         discard_line = true;
         line_start = true;
     }
@@ -183,7 +189,8 @@ static void uart_service(void)
                               tx.high_count < IMU_TX_HIGH_SLOTS);
             if (line_start) {
                 MotorSpeedState state;
-                if (!Motor_SpeedReadState(now, &state) || state.running) {
+                if (motor_ready && (!Motor_SpeedReadState(now, &state) || state.running)) {
+                    cal_chassis_stationary = false;
                     imu660rb_set_stationary_hint(&imu, now, false);
                 }
             }
@@ -240,13 +247,14 @@ int main(void)
 {
     static char line[192];
     uint32_t sequence = 0, gray_sequence = 0;
-    uint32_t last_imu = 0, last_gray = 0, last_stats = 0, last_motor_stats = 0;
+    uint32_t last_imu = 0, last_gray_scan = 0, last_gray_report = 0;
+    uint32_t last_stats = 0, last_motor_stats = 0;
     uint32_t reported_high = 0, reported_low = 0;
     uint32_t reported_hw_errors = 0, reported_rx_full = 0;
     SYSCFG_DL_init();
     clock_init();
     /* Hold STBY low before probing Flash. Only configuration is restored. */
-    bool motor_ready = Motor_Init(&Motor_BoardConfig);
+    motor_ready = Motor_Init(&Motor_BoardConfig);
     MotorSpeedConfig boot_speed;
     EncoderConfig boot_encoder;
     load_motor_config(&boot_speed, &boot_encoder);
@@ -269,7 +277,8 @@ int main(void)
         uint32_t now = micros();
         /* Operator must keep the module stationary after requesting START.
          * No claim of an independently measured vehicle stop state is made. */
-        if (imu.ready) imu_cal_protocol_note_sample(&protocol, imu660rb_poll(&imu, now, true));
+        if (imu.ready)
+            imu_cal_protocol_note_sample(&protocol, imu660rb_poll(&imu, now, cal_chassis_stationary));
         imu_cal_protocol_update(&protocol, micros());
         if (motor_ready) {
             Motor_SpeedSetHeading(imu.yaw_continuous_deg, imu.gyro_dps[2], imu.euler_cache_us,
@@ -285,18 +294,26 @@ int main(void)
             uint16_t n = imu660rb_format_telemetry(&imu, sequence, line, sizeof line);
             if (n && imu_tx_enqueue(&tx, false, line, n) == 0) ++sequence;
         }
-        if ((uint32_t)(now - last_gray) >= 50000U) {
-            last_gray += ((uint32_t)(now - last_gray) / 50000U) * 50000U;
-            if (grayscale_start()) gray_started_us = now;
+        if ((uint32_t)(now - last_gray_scan) >= 10000U) {
+            last_gray_scan += ((uint32_t)(now - last_gray_scan) / 10000U) * 10000U;
+            (void)grayscale_start();
         }
         uint8_t gray;
-        if (grayscale_poll(micros(), &gray)) {
+        uint32_t gray_now = micros();
+        if (grayscale_poll(gray_now, &gray)) {
+            latest_gray_bits = gray;
+            latest_gray_us = gray_now;
+            latest_gray_valid = true;
+        }
+        if (latest_gray_valid && (uint32_t)(now - last_gray_report) >= 50000U) {
+            last_gray_report = now;
             if (tx.low_count < IMU_TX_LOW_SLOTS) {
                 char bits[9];
-                for (unsigned i = 0; i < 8U; ++i) bits[i] = (char)('0' + ((gray >> i) & 1U));
+                for (unsigned i = 0; i < 8U; ++i)
+                    bits[i] = (char)('0' + ((latest_gray_bits >> i) & 1U));
                 bits[8] = '\0';
                 length = snprintf(line, sizeof line, "GRAY X1..X8=%s LOG seq=%lu uptime_ms=%lu\n",
-                                  bits, (unsigned long)gray_sequence, (unsigned long)(gray_started_us / 1000U));
+                                  bits, (unsigned long)gray_sequence, (unsigned long)(latest_gray_us / 1000U));
                 if (send_formatted(false, line, sizeof line, length) == 0) ++gray_sequence;
             } else {
                 /* Count the report skipped before enqueue in the existing ITX statistic. */

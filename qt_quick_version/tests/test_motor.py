@@ -59,14 +59,31 @@ def test_heading_adjustment_summary_formats_and_gates_live_display():
 
     motor.feed(b'MHD,1,7,80000,79000,1,-125,42\n')
     assert motor.summary['headingAdjustmentVisible']
-    assert motor.summary['headingAdjustmentText'] == '偏差 -1.25° · 纠偏 +0.42 RPM'
+    assert motor.summary['headingAdjustmentText'] == '偏差 -1.25° · 纠偏 +0.42 RPM（+0.14 cm/s）'
 
     motor.feed(b'MHD,1,8,90000,89000,3,125,-42\n')
     assert motor.summary['headingAdjustmentVisible']
-    assert motor.summary['headingAdjustmentText'] == '偏差 +1.25° · 纠偏 -0.42 RPM'
+    assert motor.summary['headingAdjustmentText'] == '偏差 +1.25° · 纠偏 -0.42 RPM（-0.14 cm/s）'
 
     motor.feed(b'MHD,1,9,100000,99000,2,0,0\n')
     assert not motor.summary['headingAdjustmentVisible']
+
+
+def test_latest_heading_fields_are_snapshotted_in_motor_csv(tmp_path):
+    motor = MotorModel()
+    motor.feed(frame(1, 10000))
+    motor.feed(b'MHD,1,2,20000,19000,1,-125,42\n' + frame(2, 20000))
+
+    path = tmp_path / 'heading.csv'
+    motor.exportCsv(QUrl.fromLocalFile(str(path)))
+    with path.open(encoding='utf-8-sig', newline='') as stream:
+        rows = list(csv.DictReader(stream))
+
+    assert rows[0]['heading_mode'] == ''
+    assert rows[0]['heading_error_cdeg'] == ''
+    assert rows[1]['heading_mode'] == '1'
+    assert rows[1]['heading_error_cdeg'] == '-125'
+    assert rows[1]['heading_trim_crpm'] == '42'
 
 
 def test_motor_page_binds_heading_adjustment_summary():

@@ -1,7 +1,8 @@
-#ifdef MOTOR_PROTOCOL_HOST_TEST
+#if defined(MOTOR_PROTOCOL_HOST_TEST) || defined(MOTOR_HEADING_HOST_TEST)
 #ifndef TEST_TI_MSP_DL_CONFIG_H
 #define TEST_TI_MSP_DL_CONFIG_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 typedef struct GPIO_Regs GPIO_Regs;

@@ -5,7 +5,8 @@ $tests = @(
     @{Name='calibration'; Defines=@('IMU_CAL_PROTOCOL_TEST','IMU660RB_HOST_TEST'); Sources=@('imu660rb.c','imu660rb_calibration_protocol.c','tests/test_calibration.c')},
     @{Name='queue'; Defines=@('IMU_CAL_PROTOCOL_TEST'); Sources=@('imu660rb_uart_tx_queue.c','tests/test_uart_tx_queue.c')},
     @{Name='motor-store'; Defines=@('MOTOR_STORE_HOST_TEST'); Sources=@((Join-Path $project 'hardware/motor_store.c'),(Join-Path $project 'hardware/tests/test_motor_store.c'))},
-    @{Name='motor-protocol-input'; Defines=@('MOTOR_PROTOCOL_HOST_TEST','MOTOR_STORE_HOST_TEST'); Sources=@((Join-Path $project 'motor_test_protocol.c'),(Join-Path $project 'hardware/motor_store.c'),(Join-Path $project 'hardware/tests/test_motor_protocol_input.c'))}
+    @{Name='motor-protocol-input'; Defines=@('MOTOR_PROTOCOL_HOST_TEST','MOTOR_STORE_HOST_TEST'); Sources=@((Join-Path $project 'motor_test_protocol.c'),(Join-Path $project 'hardware/motor_store.c'),(Join-Path $project 'hardware/tests/test_motor_protocol_input.c'))},
+    @{Name='motor-heading'; Defines=@('MOTOR_HEADING_HOST_TEST'); Sources=@((Join-Path $project 'hardware/motor.c'),(Join-Path $project 'hardware/tests/test_motor_heading.c'))}
 )
 foreach ($test in $tests) {
     $args = @('-std=c11','-Wall','-Wextra','-Wshadow','-Werror','-I',$base,'-I',$project,'-I',(Join-Path $project 'hardware/tests'))

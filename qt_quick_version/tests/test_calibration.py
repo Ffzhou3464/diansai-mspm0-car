@@ -1,4 +1,5 @@
 import time
+import pytest
 from PySide6.QtCore import QSettings
 from backend.calibration_protocol import ControlLines, describe
 from models.calibration_model import CalibrationModel
@@ -59,6 +60,17 @@ def test_rx_tx_diagnostics_and_background_zero_do_not_replace_error(tmp_path):
     assert '姿态解算异常' in describe(1007)
     assert '串口接收硬件错误' in describe(4003)
     assert '缓冲区满' in describe(4004)
+
+@pytest.mark.parametrize(('detail', 'reason'), [
+    (1, '底盘移动'), (11, 'X 轴角速度'), (12, 'Y 轴角速度'), (13, 'Z 轴角速度'),
+    (20, '重力模长异常'), (31, 'X 轴陀螺仪方差'), (32, 'Y 轴陀螺仪方差'),
+    (33, 'Z 轴陀螺仪方差'), (41, 'X 轴加速度方差'), (42, 'Y 轴加速度方差'),
+    (43, 'Z 轴加速度方差'), (50, '温升超过 2°C'), (60, '传感器量程饱和'),
+])
+def test_calibration_motion_detail_has_chinese_reason(detail, reason):
+    diagnostic = describe(3001, detail)
+    assert reason in diagnostic
+    assert f'detail={detail}' in diagnostic
 
 def test_status_diagnostic_not_query_failure(tmp_path):
     m,w=model(tmp_path); status(m)

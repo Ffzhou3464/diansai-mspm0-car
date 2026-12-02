@@ -1,0 +1,161 @@
+#ifdef MOTOR_HEADING_HOST_TEST
+#include "../motor.h"
+
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+
+static uint32_t encoder_time_us;
+static int32_t encoder_delta;
+static EncoderSpeedStatus encoder_status = ENCODER_SPEED_READY;
+
+bool Encoder_SpeedInit(const EncoderSpeedConfig *config, uint32_t now_us)
+{
+    (void)config;
+    encoder_time_us = now_us;
+    return true;
+}
+
+EncoderSpeedStatus Encoder_SpeedUpdate(uint32_t now_us, EncoderSpeedSample *sample)
+{
+    if (encoder_status == ENCODER_SPEED_READY && sample) {
+        *sample = (EncoderSpeedSample){
+            .time_us = now_us,
+            .interval_us = now_us - encoder_time_us,
+            .delta_1 = encoder_delta,
+            .delta_2 = encoder_delta,
+        };
+        encoder_time_us = now_us;
+    }
+    return encoder_status;
+}
+
+void Encoder_SetPolarity(bool invert_1, bool invert_2)
+{
+    (void)invert_1;
+    (void)invert_2;
+}
+
+float Encoder_MpsToRpm(float mps)
+{
+    return mps;
+}
+
+static const MotorSpeedConfig config = {
+    .encoder = {1000.0f, 1000.0f, 0U},
+    .pid = {.kp = 5.0f, .ki = 0.0f, .kd = 0.0f, .duty_limit = 1000U, .rpm_limit = 100.0f},
+    .deadzone = {0U, 0U, 0U, 0U},
+    .host_timeout_us = MOTOR_SPEED_DEFAULT_TIMEOUT_US,
+};
+
+static uint32_t now_us;
+static uint32_t last_keepalive_us;
+
+static void start_run(float target_a, float target_b, float initial_yaw, int32_t direction)
+{
+    Motor_SpeedStop();
+    encoder_status = ENCODER_SPEED_READY;
+    encoder_delta = 0;
+    assert(Motor_SpeedInit(&config, now_us));
+
+    MotorSpeedSample sample;
+    now_us += ENCODER_SPEED_PERIOD_US;
+    assert(Motor_SpeedUpdate(now_us, &sample));
+    assert(sample.encoder_status == ENCODER_SPEED_READY);
+
+    Motor_SpeedSetHeading(initial_yaw, 0.0f, now_us, 7U, true);
+    assert(Motor_SpeedSetTargets(target_a, target_b));
+    assert(Motor_SpeedStart(now_us));
+    last_keepalive_us = now_us;
+    encoder_delta = direction;
+}
+
+static MotorSpeedSample update(float yaw, bool valid, int32_t direction)
+{
+    now_us += ENCODER_SPEED_PERIOD_US;
+    if (now_us - last_keepalive_us >= 100000U) {
+        assert(Motor_SpeedKeepAlive(now_us));
+        last_keepalive_us = now_us;
+    }
+    encoder_delta = direction;
+    Motor_SpeedSetHeading(yaw, 0.0f, now_us, 7U, valid);
+    MotorSpeedSample sample;
+    assert(Motor_SpeedUpdate(now_us, &sample));
+    return sample;
+}
+
+static void test_startup_trim_and_reference_limits(void)
+{
+    start_run(80.0f, 80.0f, 0.0f, 1);
+    MotorSpeedSample sample = update(5.0f, true, 1);
+    assert(sample.heading_mode == MOTOR_HEADING_HOLD);
+    assert(sample.reference_a_rpm > 0.0f && sample.reference_b_rpm > 0.0f);
+    assert(sample.heading_trim_rpm > 0.0f);
+    assert(sample.duty_a > sample.duty_b && sample.duty_b > 0);
+    assert(sample.reference_a_rpm + sample.heading_trim_rpm >
+           sample.reference_b_rpm - sample.heading_trim_rpm);
+
+    for (unsigned i = 0; i < 199U; ++i) {
+        sample = update(5.0f, true, 1);
+        const float base_abs = fminf(fabsf(sample.reference_a_rpm),
+                                     fabsf(sample.reference_b_rpm));
+        assert(base_abs + fabsf(sample.heading_trim_rpm) <= 100.001f);
+        assert(sample.reference_a_rpm + sample.heading_trim_rpm >= 0.0f);
+        assert(sample.reference_b_rpm - sample.heading_trim_rpm >= 0.0f);
+    }
+    assert(sample.duty_a > sample.duty_b && sample.duty_b > 0);
+}
+
+static void test_integral_and_conditional_anti_windup(void)
+{
+    start_run(20.0f, 20.0f, 0.0f, 1);
+    MotorSpeedSample sample = update(0.5f, true, 1);
+    const float initial_trim = sample.heading_trim_rpm;
+    for (unsigned i = 0; i < 500U; ++i) sample = update(0.5f, true, 1);
+    assert(sample.heading_trim_rpm > initial_trim + 0.1f);
+    assert(sample.heading_trim_rpm <= 3.0f);
+
+    start_run(10.0f, 10.0f, 0.0f, 1);
+    for (unsigned i = 0; i < 300U; ++i) sample = update(30.0f, true, 1);
+    assert(fabsf(sample.heading_trim_rpm - 2.5f) < 0.02f);
+    sample = update(0.0f, true, 1);
+    assert(fabsf(sample.heading_trim_rpm) < 0.001f);
+}
+
+static void test_reverse_hold_and_running_relock(void)
+{
+    start_run(-20.0f, -20.0f, 0.0f, -1);
+    MotorSpeedSample sample = update(5.0f, true, -1);
+    assert(sample.heading_mode == MOTOR_HEADING_HOLD);
+    assert(sample.reference_a_rpm < 0.0f && sample.reference_b_rpm < 0.0f);
+    assert(sample.reference_a_rpm + sample.heading_trim_rpm < 0.0f);
+    assert(sample.reference_b_rpm - sample.heading_trim_rpm < 0.0f);
+    assert(sample.duty_a < 0 && sample.duty_b < 0);
+
+    start_run(20.0f, 30.0f, 12.0f, 1);
+    sample = update(12.0f, true, 1);
+    assert(sample.heading_mode == MOTOR_HEADING_OFF);
+    assert(Motor_SpeedSetTargets(20.0f, 20.0f));
+    sample = update(12.0f, true, 1);
+    assert(sample.heading_mode == MOTOR_HEADING_HOLD);
+    sample = update(14.0f, true, 1);
+    assert(fabsf(sample.heading_error_deg - 2.0f) < 0.001f);
+
+    sample = update(14.0f, false, 1);
+    assert(!sample.running && sample.heading_mode == MOTOR_HEADING_LOST);
+    Motor_SpeedSetHeading(14.0f, 0.0f, now_us, 7U, true);
+    assert(Motor_SpeedUpdate(now_us + ENCODER_SPEED_PERIOD_US, &sample));
+    assert(sample.heading_mode == MOTOR_HEADING_LOST);
+}
+
+int main(void)
+{
+    assert(Motor_Init(NULL));
+    now_us = 1000U;
+    test_startup_trim_and_reference_limits();
+    test_integral_and_conditional_anti_windup();
+    test_reverse_hold_and_running_relock();
+    puts("motor heading tests passed");
+    return 0;
+}
+#endif

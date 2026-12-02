@@ -39,7 +39,7 @@ bool grayscale_poll(uint32_t now_us, uint8_t *out_bits)
     if (DL_GPIO_readPins(GRAY_GPIO_PORT, GRAY_GPIO_OUT_PIN) != 0U)
         scan_bits |= (uint8_t)(1U << scan_channel);
     if (++scan_channel == 8U) {
-        *out_bits = scan_bits;
+        if (out_bits) *out_bits = scan_bits;
         scan_state = SCAN_IDLE;
         return true;
     }

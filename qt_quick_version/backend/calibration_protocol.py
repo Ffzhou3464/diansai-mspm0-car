@@ -30,8 +30,26 @@ ERRORS = {
 4004: ('串口接收缓冲区满', '降低串口输入负载并检查前台解析是否及时消费接收数据。'),
 }
 
+CAL_MOTION_DETAILS = {
+    1: '静止确认已撤销，检测到底盘移动',
+    11: 'X 轴角速度超过静止阈值',
+    12: 'Y 轴角速度超过静止阈值',
+    13: 'Z 轴角速度超过静止阈值',
+    20: '重力模长异常或存在振动',
+    31: 'X 轴陀螺仪方差超限',
+    32: 'Y 轴陀螺仪方差超限',
+    33: 'Z 轴陀螺仪方差超限',
+    41: 'X 轴加速度方差超限',
+    42: 'Y 轴加速度方差超限',
+    43: 'Z 轴加速度方差超限',
+    50: '校准期间温升超过 2°C',
+    60: '传感器量程饱和',
+}
+
 def describe(code, detail=None):
     title, advice = ERRORS.get(code, (f'未知错误（{code}）', '保留原始回包并核对固件错误码登记表。'))
+    if code == 3001 and detail in CAL_MOTION_DETAILS:
+        title += f'：{CAL_MOTION_DETAILS[detail]}'
     return f'{title}（代码 {code}' + (f'，detail={detail}' if detail is not None else '') + f'）。{advice}'
 
 class ControlLines:
