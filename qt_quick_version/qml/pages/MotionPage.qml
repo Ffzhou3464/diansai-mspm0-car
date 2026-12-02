@@ -63,6 +63,30 @@ Item {
         trackJunctionInput.focus = false
     }
 
+    function sequenceTrackStep() {
+        return {
+            type: "TRACK",
+            speedCms: Number(trackSpeedInput.text),
+            kp: Number(trackKpInput.text),
+            kd: Number(trackKdInput.text),
+            activeHigh: trackActiveHigh.checked,
+            invertSteer: trackInvertSteer.checked,
+            lostMs: Number(trackLostInput.text),
+            stopJunctions: 1
+        }
+    }
+
+    function startSequence(turnDegrees, waitMs) {
+        const steps = [page.sequenceTrackStep()]
+        if (waitMs > 0)
+            steps.push({ type: "WAIT", durationMs: waitMs })
+        else
+            steps.push({ type: "MOVE", distanceMm: 100, speedCms: 20 })
+        steps.push({ type: "TURN", deltaDeg: turnDegrees, maxRpm: 60 })
+        steps.push(page.sequenceTrackStep())
+        serialModel.motorControl.runSequence(steps)
+    }
+
     Shortcut {
         objectName: "motionEmergencyStopShortcut"
         sequence: "Space"
@@ -607,6 +631,96 @@ Item {
                               + " · 误差 " + page.summary.motionErrorText
                         color: page.summary.motionState === 3 ? Theme.Theme.error : Theme.Theme.accent
                         font.family: AppFonts.mono
+                        font.pointSize: 9
+                        elide: Text.ElideRight
+                    }
+                }
+            }
+
+            Rectangle {
+                objectName: "motionSequenceCard"
+                Layout.fillWidth: true
+                implicitHeight: sequenceColumn.implicitHeight + 28
+                radius: Theme.Theme.radiusCard
+                color: Theme.Theme.surface
+                border.color: Theme.Theme.border
+
+                ColumnLayout {
+                    id: sequenceColumn
+                    anchors.fill: parent
+                    anchors.margins: 14
+                    spacing: 9
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text {
+                            text: "组合任务序列"
+                            color: Theme.Theme.text
+                            font.family: AppFonts.ui
+                            font.pointSize: 12
+                            font.weight: Font.DemiBold
+                        }
+                        StatusBadge {
+                            label: page.summary.seqStateText
+                            tone: page.summary.seqActive ? Theme.Theme.warning
+                                  : page.summary.seqState === 3 || page.summary.seqState === 4
+                                    ? Theme.Theme.error
+                                    : page.summary.seqState === 2 ? Theme.Theme.success
+                                    : Theme.Theme.secondary
+                            active: page.summary.seqActive || page.summary.seqState === 2
+                                     || page.summary.seqState === 3 || page.summary.seqState === 4
+                        }
+                        Item { Layout.fillWidth: true }
+                        Text {
+                            objectName: "motionSequenceProgressText"
+                            text: page.summary.seqProgressText
+                            color: page.summary.seqState === 3 || page.summary.seqState === 4
+                                   ? Theme.Theme.error : Theme.Theme.secondary
+                            font.family: AppFonts.mono
+                            font.pointSize: 9
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        ThemedButton {
+                            objectName: "sequenceLeftPresetButton"
+                            text: "循迹 → 前进 10 cm → 左转 → 循迹停车"
+                            enabled: page.controls.canRunMotion && page.grayscale.status === "live"
+                                     && page.summary.odomValid
+                            onClicked: page.startSequence(90, 0)
+                            ToolTip.visible: hovered && !enabled
+                            ToolTip.text: !page.controls.canRunMotion
+                                           ? "需要电机待机且编码器反馈就绪"
+                                           : page.grayscale.status !== "live" ? "等待有效灰度帧"
+                                           : "需要有效 IMU 航向数据"
+                        }
+                        ThemedButton {
+                            objectName: "sequenceRightPresetButton"
+                            text: "循迹 → 前进 10 cm → 右转 → 循迹停车"
+                            enabled: page.controls.canRunMotion && page.grayscale.status === "live"
+                                     && page.summary.odomValid
+                            onClicked: page.startSequence(-90, 0)
+                        }
+                        ThemedButton {
+                            objectName: "sequenceReturnPresetButton"
+                            text: "循迹 → 停顿 300 ms → 掉头 → 循迹回程"
+                            enabled: page.controls.canRunMotion && page.grayscale.status === "live"
+                                     && page.summary.odomValid
+                            onClicked: page.startSequence(180, 300)
+                        }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: page.summary.seqState === 3 || page.summary.seqState === 4
+                              ? "异常原因：" + page.summary.seqReasonText
+                              : "每段循迹均使用当前速度、PD 与极性设置；运行中可按空格急停。"
+                        color: page.summary.seqState === 3 || page.summary.seqState === 4
+                               ? Theme.Theme.error : Theme.Theme.secondary
+                        font.family: AppFonts.ui
                         font.pointSize: 9
                         elide: Text.ElideRight
                     }

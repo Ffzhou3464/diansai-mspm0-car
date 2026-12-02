@@ -38,6 +38,8 @@ bool LineTrack_Update(LineTrackState *state, uint8_t gray_bits, bool active_high
     if (!state || !result || !isfinite(dt_s) || dt_s <= 0.0f) return false;
 
     const uint8_t active_mask = active_high ? gray_bits : (uint8_t)~gray_bits;
+    const bool first_frame = !state->initialized;
+    state->initialized = true;
     uint8_t active_count = 0U;
     float weighted_sum = 0.0f;
     for (unsigned i = 0U; i < 8U; ++i) {
@@ -52,6 +54,16 @@ bool LineTrack_Update(LineTrackState *state, uint8_t gray_bits, bool active_high
     const float position = position_valid ? weighted_sum / (float)active_count
                                           : state->last_valid_position;
     const float dt_ms = dt_s * 1000.0f;
+    if (active_count == 8U) state->all_active_elapsed_ms += dt_ms;
+    else state->all_active_elapsed_ms = 0.0f;
+
+    if (first_frame && active_count >= 6U) {
+        /* The vehicle may begin with its nose already on the start stripe. */
+        state->in_junction = true;
+        state->junction_enter_ms = 0.0f;
+        state->junction_exit_ms = 0.0f;
+    }
+
     if (active_count == 0U) {
         state->lost_elapsed_ms += dt_ms;
         state->derivative_valid = false;
@@ -88,13 +100,13 @@ bool LineTrack_Update(LineTrackState *state, uint8_t gray_bits, bool active_high
         }
     } else {
         state->junction_enter_ms = 0.0f;
-        state->junction_exit_ms = 0.0f;
+        /* Five active sensors bridge brief gaps while leaving a junction. */
     }
 
     float diff_rpm = 0.0f;
     if (active_count == 0U) {
         diff_rpm = state->config.kp_rpm_per_unit * 2.5f * (float)state->last_valid_sign;
-    } else if (active_count >= 6U || state->in_junction) {
+    } else if (active_count >= 6U) {
         state->derivative_valid = false;
     } else {
         float d_pos = 0.0f;
@@ -118,7 +130,9 @@ bool LineTrack_Update(LineTrackState *state, uint8_t gray_bits, bool active_high
         .junction_count = state->result.junction_count,
         .position_valid = position_valid,
         .in_junction = state->in_junction,
-        .lost_timeout = state->lost_elapsed_ms >= (float)state->config.lost_timeout_ms,
+        .lost_timeout = state->lost_elapsed_ms >= (float)state->config.lost_timeout_ms ||
+            state->all_active_elapsed_ms >=
+                fminf((float)state->config.lost_timeout_ms, 500.0f),
     };
     *result = state->result;
     return true;

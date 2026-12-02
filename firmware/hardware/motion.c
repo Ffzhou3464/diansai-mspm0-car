@@ -16,10 +16,16 @@ static MotionOdometry odometry;
 static MotionTaskInfo task;
 static MotionTrackInfo track_info;
 static LineTrackState line_track;
+static MotionSeqStep sequence_steps[MOTION_SEQUENCE_MAX_STEPS];
+static MotionSeqInfo sequence_info;
+static uint8_t sequence_count;
 static float previous_yaw_deg;
 static bool previous_yaw_valid;
 static uint32_t started_us, timeout_us, settle_started_us;
 static bool settling;
+static float latest_motion_yaw_deg;
+static uint32_t latest_motion_losses, latest_motion_sample_us, wait_duration_us;
+static bool latest_motion_imu_valid;
 static float move_max_speed_cms, move_max_rpm, move_start_distance_mm;
 static float turn_target_yaw_deg, turn_max_rpm, turn_start_yaw_deg;
 static uint32_t turn_start_losses;
@@ -68,9 +74,15 @@ void Motion_Init(void)
     memset(&task, 0, sizeof task);
     memset(&track_info, 0, sizeof track_info);
     memset(&line_track, 0, sizeof line_track);
+    memset(sequence_steps, 0, sizeof sequence_steps);
+    memset(&sequence_info, 0, sizeof sequence_info);
+    sequence_count = 0U;
     previous_yaw_deg = 0.0f;
     previous_yaw_valid = false;
     started_us = timeout_us = settle_started_us = 0U;
+    latest_motion_yaw_deg = 0.0f;
+    latest_motion_losses = latest_motion_sample_us = wait_duration_us = 0U;
+    latest_motion_imu_valid = false;
     move_start_distance_mm = 0.0f;
     track_stop_junctions = 0U;
     latest_gray_bits = 0U;
@@ -113,6 +125,64 @@ bool Motion_ReadTrack(MotionTrackInfo *result)
 {
     if (!result) return false;
     *result = track_info;
+    return true;
+}
+
+bool Motion_ReadSeq(MotionSeqInfo *result)
+{
+    if (!result) return false;
+    *result = sequence_info;
+    return true;
+}
+
+static bool valid_sequence_step(const MotionSeqStep *step)
+{
+    if (!step) return false;
+    switch (step->type) {
+    case SEQ_STEP_MOVE:
+        return step->distance_mm != 0 && step->distance_mm >= -5000 &&
+               step->distance_mm <= 5000 && step->speed_cms >= 5U && step->speed_cms <= 120U;
+    case SEQ_STEP_TURN:
+        return step->delta_cdeg >= -36000 && step->delta_cdeg <= 36000 &&
+               (step->delta_cdeg <= -100 || step->delta_cdeg >= 100) &&
+               step->max_rpm >= 10U && step->max_rpm <= 150U;
+    case SEQ_STEP_TRACK:
+        return step->track_speed_cms >= 10U && step->track_speed_cms <= 100U &&
+               step->track_kp_c <= 5000U && step->track_kd_c <= 2000U &&
+               step->track_flags <= 3U && step->track_lost_ms >= 100U &&
+               step->track_lost_ms <= 3000U && step->stop_junctions <= 20U;
+    case SEQ_STEP_WAIT:
+        return step->duration_ms >= 50U && step->duration_ms <= 3000U;
+    default:
+        return false;
+    }
+}
+
+bool Motion_SeqClear(void)
+{
+    MotorSpeedState state;
+    if (sequence_info.state == MOTION_SEQ_RUNNING || Motion_IsRunning() ||
+        !Motor_SpeedReadState(0U, &state) || state.running) return false;
+    memset(sequence_steps, 0, sizeof sequence_steps);
+    sequence_count = 0U;
+    sequence_info = (MotionSeqInfo){0};
+    return true;
+}
+
+bool Motion_SeqAddStep(const MotionSeqStep *step)
+{
+    MotorSpeedState state;
+    if (sequence_info.state == MOTION_SEQ_RUNNING || Motion_IsRunning() ||
+        !Motor_SpeedReadState(0U, &state) || state.running ||
+        sequence_count >= MOTION_SEQUENCE_MAX_STEPS || !valid_sequence_step(step)) {
+        return false;
+    }
+    sequence_steps[sequence_count++] = *step;
+    sequence_info.state = MOTION_SEQ_IDLE;
+    sequence_info.reason = MOTION_REASON_NONE;
+    sequence_info.current_step = 0U;
+    sequence_info.total_steps = sequence_count;
+    sequence_info.step_mode = MOTION_MODE_IDLE;
     return true;
 }
 
@@ -245,6 +315,122 @@ void Motion_SetGrayInput(uint8_t gray_bits, uint32_t sample_us, bool available)
     latest_gray_bits = gray_bits;
     latest_gray_us = sample_us;
     latest_gray_available = available;
+}
+
+static bool start_sequence_step(uint8_t index, uint32_t now_us)
+{
+    const MotionSeqStep *step = &sequence_steps[index];
+    sequence_info.current_step = (uint8_t)(index + 1U);
+    sequence_info.step_mode = (MotionMode)step->type;
+    switch (step->type) {
+    case SEQ_STEP_MOVE:
+        return Motion_StartMove(step->distance_mm, step->speed_cms, now_us);
+    case SEQ_STEP_TURN:
+        return Motion_StartTurn(step->delta_cdeg, step->max_rpm, now_us,
+                                 latest_motion_yaw_deg, latest_motion_losses,
+                                 latest_motion_imu_valid);
+    case SEQ_STEP_TRACK:
+        return Motion_StartTrack(step->track_speed_cms, step->track_kp_c,
+                                 step->track_kd_c, step->track_flags,
+                                 step->track_lost_ms, step->stop_junctions, now_us);
+    case SEQ_STEP_WAIT:
+        wait_duration_us = step->duration_ms * 1000U;
+        if (!Motor_SpeedSetTargets(0.0f, 0.0f) || !Motor_SpeedStart(now_us)) {
+            Motor_SpeedStop();
+            set_targets_zero();
+            Motor_SpeedSetHeadingHoldEnabled(true);
+            return false;
+        }
+        started_us = now_us;
+        timeout_us = wait_duration_us;
+        settling = false;
+        task = (MotionTaskInfo){.mode = MOTION_MODE_WAIT, .state = MOTION_STATE_RUNNING,
+                                .target = (int32_t)step->duration_ms};
+        return true;
+    default:
+        return false;
+    }
+}
+
+static MotionFailure sequence_step_start_failure(const MotionSeqStep *step, uint32_t now_us)
+{
+    if (step->type == SEQ_STEP_TRACK &&
+        (!latest_gray_available || now_us - latest_gray_us > 50000U)) {
+        return MOTION_REASON_GRAY_UNAVAILABLE;
+    }
+    if (step->type == SEQ_STEP_TURN &&
+        (!latest_motion_imu_valid || now_us - latest_motion_sample_us > 100000U)) {
+        return MOTION_REASON_IMU_UNAVAILABLE;
+    }
+    MotorSpeedState state;
+    if (!Motor_SpeedReadState(now_us, &state) || !state.feedback_ready ||
+        state.encoder_status != ENCODER_SPEED_READY) return MOTION_REASON_ENCODER_FAULT;
+    return MOTION_REASON_MOTOR_FAULT;
+}
+
+bool Motion_SeqStart(uint32_t now_us)
+{
+    MotorSpeedState state;
+    if (sequence_count == 0U || sequence_info.state == MOTION_SEQ_RUNNING ||
+        Motion_IsRunning() || !Motor_SpeedReadState(now_us, &state) || state.running ||
+        !state.feedback_ready || state.encoder_status != ENCODER_SPEED_READY) {
+        return false;
+    }
+    const MotionSeqStep *first = &sequence_steps[0];
+    if ((first->type == SEQ_STEP_TRACK &&
+         (!latest_gray_available || now_us - latest_gray_us > 50000U)) ||
+        (first->type == SEQ_STEP_TURN &&
+         (!latest_motion_imu_valid || now_us - latest_motion_sample_us > 100000U))) {
+        return false;
+    }
+
+    sequence_info = (MotionSeqInfo){
+        .state = MOTION_SEQ_RUNNING,
+        .reason = MOTION_REASON_NONE,
+        .total_steps = sequence_count,
+    };
+    if (!start_sequence_step(0U, now_us)) {
+        sequence_info = (MotionSeqInfo){.total_steps = sequence_count};
+        return false;
+    }
+    return true;
+}
+
+static void sequence_service(uint32_t now_us)
+{
+    if (sequence_info.state != MOTION_SEQ_RUNNING) return;
+    if (task.state == MOTION_STATE_FAILED || task.state == MOTION_STATE_ABORTED) {
+        sequence_info.state = task.state == MOTION_STATE_ABORTED
+            ? MOTION_SEQ_ABORTED : MOTION_SEQ_FAILED;
+        sequence_info.reason = task.reason;
+        return;
+    }
+    if (task.state == MOTION_STATE_RUNNING && task.mode == MOTION_MODE_WAIT &&
+        now_us - started_us >= wait_duration_us) {
+        finish(MOTION_STATE_DONE, MOTION_REASON_NONE);
+    }
+    if (task.state != MOTION_STATE_DONE) return;
+    if (sequence_info.current_step >= sequence_count) {
+        Motor_SpeedStop();
+        set_targets_zero();
+        Motor_SpeedSetHeadingHoldEnabled(true);
+        sequence_info.state = MOTION_SEQ_DONE;
+        sequence_info.reason = MOTION_REASON_NONE;
+        return;
+    }
+
+    const uint8_t next_index = sequence_info.current_step;
+    if (!start_sequence_step(next_index, now_us)) {
+        const MotionFailure reason = sequence_step_start_failure(&sequence_steps[next_index], now_us);
+        Motor_SpeedStop();
+        set_targets_zero();
+        Motor_SpeedSetHeadingHoldEnabled(true);
+        task.mode = (MotionMode)sequence_steps[next_index].type;
+        task.state = MOTION_STATE_FAILED;
+        task.reason = reason;
+        sequence_info.state = MOTION_SEQ_FAILED;
+        sequence_info.reason = reason;
+    }
 }
 
 static void integrate_odometry(const MotorSpeedSample *sample, float yaw_deg, bool imu_valid)
@@ -408,8 +594,12 @@ static void update_track(const MotorSpeedSample *sample, uint8_t gray_bits, bool
         return;
     }
 
-    float target_a = track_base_rpm + track_steer_sign * result.diff_rpm;
-    float target_b = track_base_rpm - track_steer_sign * result.diff_rpm;
+    const float center_rpm = result.active_count == 0U
+        ? track_base_rpm * 0.5f : track_base_rpm;
+    const float effective_base = fminf(center_rpm,
+        fmaxf(0.0f, track_rpm_limit - fabsf(result.diff_rpm)));
+    float target_a = effective_base + track_steer_sign * result.diff_rpm;
+    float target_b = effective_base - track_steer_sign * result.diff_rpm;
     target_a = fminf(track_rpm_limit, fmaxf(-track_rpm_limit, target_a));
     target_b = fminf(track_rpm_limit, fmaxf(-track_rpm_limit, target_b));
     (void)Motor_SpeedSetTargets(target_a, target_b);
@@ -421,52 +611,74 @@ void Motion_OnSample(const MotorSpeedSample *sample, float current_yaw_deg, floa
 {
     if (!sample) return;
     const uint32_t now_us = sample->speed.time_us;
+    latest_motion_yaw_deg = current_yaw_deg;
+    latest_motion_losses = attitude_losses;
+    latest_motion_sample_us = now_us;
+    latest_motion_imu_valid = imu_valid && isfinite(current_yaw_deg) && isfinite(gz_dps);
     integrate_odometry(sample, current_yaw_deg, imu_valid);
-    if (task.state != MOTION_STATE_RUNNING) return;
-    if (task.mode == MOTION_MODE_DISTANCE) {
-        update_distance(sample, now_us);
-    } else if (task.mode == MOTION_MODE_TURN) {
-        update_turn(sample, current_yaw_deg, gz_dps, attitude_losses, imu_valid, now_us);
-    } else if (task.mode == MOTION_MODE_TRACK) {
-        update_track(sample, gray_bits, gray_valid);
+    if (task.state == MOTION_STATE_RUNNING) {
+        if (task.mode == MOTION_MODE_DISTANCE) {
+            update_distance(sample, now_us);
+        } else if (task.mode == MOTION_MODE_TURN) {
+            update_turn(sample, current_yaw_deg, gz_dps, attitude_losses, imu_valid, now_us);
+        } else if (task.mode == MOTION_MODE_TRACK) {
+            update_track(sample, gray_bits, gray_valid);
+        } else if (task.mode == MOTION_MODE_WAIT && !sample->running) {
+            finish(MOTION_STATE_FAILED, motor_failure(sample));
+        }
     }
+    sequence_service(now_us);
 }
 
 void Motion_Check(uint32_t now_us, float current_yaw_deg, uint32_t attitude_losses,
                   bool imu_valid)
 {
     if (!Motion_IsRunning()) return;
-    if (task.mode != MOTION_MODE_TRACK && now_us - started_us >= timeout_us) {
+    if (task.mode != MOTION_MODE_TRACK && task.mode != MOTION_MODE_WAIT &&
+        now_us - started_us >= timeout_us) {
         finish(MOTION_STATE_FAILED, MOTION_REASON_TIMEOUT);
-        return;
     }
-    if (task.mode == MOTION_MODE_TRACK &&
+    if (task.state == MOTION_STATE_RUNNING && task.mode == MOTION_MODE_TRACK &&
         (!latest_gray_available || now_us - latest_gray_us > 50000U)) {
         finish(MOTION_STATE_FAILED, MOTION_REASON_GRAY_UNAVAILABLE);
-        return;
     }
-    if (task.mode == MOTION_MODE_TURN &&
+    if (task.state == MOTION_STATE_RUNNING && task.mode == MOTION_MODE_WAIT &&
+        now_us - started_us >= wait_duration_us) {
+        finish(MOTION_STATE_DONE, MOTION_REASON_NONE);
+    }
+    if (task.state == MOTION_STATE_RUNNING && task.mode == MOTION_MODE_TURN &&
         (!imu_valid || !isfinite(current_yaw_deg) || attitude_losses != turn_start_losses)) {
         finish(MOTION_STATE_FAILED, MOTION_REASON_IMU_UNAVAILABLE);
-        return;
     }
-    MotorSpeedState motor_state;
-    if (!Motor_SpeedReadState(now_us, &motor_state)) {
-        finish(MOTION_STATE_FAILED, MOTION_REASON_MOTOR_FAULT);
-        return;
+    if (task.state == MOTION_STATE_RUNNING) {
+        MotorSpeedState motor_state;
+        if (!Motor_SpeedReadState(now_us, &motor_state)) {
+            finish(MOTION_STATE_FAILED, MOTION_REASON_MOTOR_FAULT);
+        } else if (!motor_state.running) {
+            MotorSpeedSample latest = {0};
+            const bool have_latest = Motor_SpeedReadLatest(now_us, &latest);
+            const MotionFailure reason = task.mode == MOTION_MODE_DISTANCE && have_latest &&
+                                         latest.heading_mode == MOTOR_HEADING_LOST
+                ? MOTION_REASON_IMU_UNAVAILABLE
+                : motor_failure(&(MotorSpeedSample){.fault = motor_state.fault});
+            finish(MOTION_STATE_FAILED, reason);
+        }
     }
-    if (!motor_state.running) {
-        MotorSpeedSample latest = {0};
-        const bool have_latest = Motor_SpeedReadLatest(now_us, &latest);
-        const MotionFailure reason = task.mode == MOTION_MODE_DISTANCE && have_latest &&
-                                     latest.heading_mode == MOTOR_HEADING_LOST
-            ? MOTION_REASON_IMU_UNAVAILABLE : motor_failure(&(MotorSpeedSample){.fault = motor_state.fault});
-        finish(MOTION_STATE_FAILED, reason);
-    }
+    sequence_service(now_us);
 }
 
 void Motion_Abort(MotionFailure reason)
 {
-    if (task.state != MOTION_STATE_RUNNING) return;
-    finish(MOTION_STATE_ABORTED, reason);
+    if (task.state == MOTION_STATE_RUNNING) finish(MOTION_STATE_ABORTED, reason);
+    else if (sequence_info.state == MOTION_SEQ_RUNNING) {
+        Motor_SpeedStop();
+        set_targets_zero();
+        Motor_SpeedSetHeadingHoldEnabled(true);
+        task.state = MOTION_STATE_ABORTED;
+        task.reason = reason;
+    } else return;
+    if (sequence_info.state == MOTION_SEQ_RUNNING) {
+        sequence_info.state = MOTION_SEQ_ABORTED;
+        sequence_info.reason = reason;
+    }
 }

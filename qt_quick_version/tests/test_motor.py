@@ -80,6 +80,29 @@ def test_motion_telemetry_parses_and_boot_clears_motion_state():
     assert motor.summary['motionStateText'] == '待机'
 
 
+def test_mseq_telemetry_exposes_progress_failure_and_boot_reset():
+    motor = MotorModel()
+    motor.feed(b'MSEQ,1,1,0,2,4,2\n')
+    summary = motor.summary
+    assert summary['seqActive']
+    assert summary['seqStateText'] == '执行中'
+    assert summary['seqProgressText'] == '步骤 2/4 · 定角转向'
+    assert summary['seqReasonText'] == '无'
+
+    motor.feed(b'MSEQ,1,3,1,2,4,2\n')
+    summary = motor.summary
+    assert not summary['seqActive']
+    assert summary['seqStateText'] == '失败'
+    assert summary['seqProgressText'] == '第 2/4 步 · 定角转向'
+    assert summary['seqReasonText'] == 'IMU 姿态不可用或已失锁'
+
+    motor.feed(b'MSEQ,1,9,0,0,0,0\n')
+    assert motor.summary['invalid'] == 1
+    motor.feed(b'BOOT IMU_CAL_V1 init=0\n')
+    assert motor.summary['seqStateText'] == '待机'
+    assert motor.summary['seqProgressText'] == '等待组合任务'
+
+
 def test_track_telemetry_parses_line_state_and_boot_clears_track():
     motor = MotorModel()
     motor.feed(b'MTRK,1,24,2,-125,145,80,3\n'

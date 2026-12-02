@@ -8,7 +8,40 @@ typedef enum {
     MOTION_MODE_DISTANCE = 1,
     MOTION_MODE_TURN = 2,
     MOTION_MODE_TRACK = 3,
+    MOTION_MODE_WAIT = 4,
 } MotionMode;
+
+#define MOTION_SEQUENCE_MAX_STEPS 8U
+
+typedef enum {
+    SEQ_STEP_MOVE = MOTION_MODE_DISTANCE,
+    SEQ_STEP_TURN = MOTION_MODE_TURN,
+    SEQ_STEP_TRACK = MOTION_MODE_TRACK,
+    SEQ_STEP_WAIT = MOTION_MODE_WAIT,
+} MotionSeqStepType;
+
+typedef struct {
+    MotionSeqStepType type;
+    int32_t distance_mm;
+    uint32_t speed_cms;
+    int32_t delta_cdeg;
+    uint32_t max_rpm;
+    uint32_t track_speed_cms;
+    uint32_t track_kp_c;
+    uint32_t track_kd_c;
+    uint32_t track_flags;
+    uint32_t track_lost_ms;
+    uint32_t stop_junctions;
+    uint32_t duration_ms;
+} MotionSeqStep;
+
+typedef enum {
+    MOTION_SEQ_IDLE = 0,
+    MOTION_SEQ_RUNNING = 1,
+    MOTION_SEQ_DONE = 2,
+    MOTION_SEQ_FAILED = 3,
+    MOTION_SEQ_ABORTED = 4,
+} MotionSeqState;
 
 typedef enum {
     MOTION_STATE_IDLE = 0,
@@ -49,6 +82,14 @@ typedef struct {
 } MotionTaskInfo;
 
 typedef struct {
+    MotionSeqState state;
+    MotionFailure reason;
+    uint8_t current_step;
+    uint8_t total_steps;
+    MotionMode step_mode;
+} MotionSeqInfo;
+
+typedef struct {
     uint8_t active_mask;
     uint8_t active_count;
     float position;
@@ -64,12 +105,16 @@ bool Motion_ResetOdometry(float current_yaw_deg, bool yaw_valid);
 bool Motion_ReadOdometry(MotionOdometry *odometry);
 bool Motion_ReadTask(MotionTaskInfo *task);
 bool Motion_ReadTrack(MotionTrackInfo *track);
+bool Motion_ReadSeq(MotionSeqInfo *seq_info);
 
 bool Motion_StartMove(int32_t distance_mm, uint32_t max_speed_cms, uint32_t now_us);
 bool Motion_StartTurn(int32_t delta_cdeg, uint32_t max_rpm, uint32_t now_us,
                       float current_yaw_deg, uint32_t attitude_losses, bool imu_valid);
 bool Motion_StartTrack(uint32_t speed_cms, uint32_t kp_c, uint32_t kd_c, uint32_t flags,
                        uint32_t lost_ms, uint32_t stop_junctions, uint32_t now_us);
+bool Motion_SeqClear(void);
+bool Motion_SeqAddStep(const MotionSeqStep *step);
+bool Motion_SeqStart(uint32_t now_us);
 void Motion_SetGrayInput(uint8_t gray_bits, uint32_t sample_us, bool available);
 void Motion_OnSample(const MotorSpeedSample *sample, float current_yaw_deg, float gz_dps,
                      uint32_t attitude_losses, bool imu_valid,

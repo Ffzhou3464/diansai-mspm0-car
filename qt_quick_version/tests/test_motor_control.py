@@ -163,6 +163,57 @@ def test_line_track_requires_ready_encoder_and_rejects_bad_ranges(tmp_path):
     assert worker._motor_command[0].endswith(b',TRACK,30,1800,120,0,600,1\n')
 
 
+def test_run_sequence_sends_clear_adds_in_order_and_enables_keepalive(tmp_path):
+    worker, motor = ready_link(tmp_path)
+    motor.board['enc'] = 1
+    sent = []
+    worker._send_bytes = sent.append
+    steps = [
+        dict(type='TRACK', speedCms=30, kp=18.0, kd=1.2, activeHigh=True,
+             invertSteer=False, lostMs=600, stopJunctions=1),
+        dict(type='MOVE', distanceMm=100, speedCms=20),
+        dict(type='TURN', deltaDeg=-90, maxRpm=60),
+    ]
+
+    motor.runSequence(steps)
+    worker._send_motor_request()
+    assert sent[-1].endswith(b',SEQCLEAR\n')
+    reply(motor, 'SEQCLEAR', 'OK,1,0,1,0,0,0,0,0,500')
+    worker._send_motor_request()
+    assert sent[-1].endswith(b',SEQADD,TRACK,30,1800,120,1,600,1\n')
+    reply(motor, 'SEQADD', 'OK,1,0,1,0,0,0,0,0,500')
+    worker._send_motor_request()
+    assert sent[-1].endswith(b',SEQADD,MOVE,100,20\n')
+    reply(motor, 'SEQADD', 'OK,1,0,1,0,0,0,0,0,500')
+    worker._send_motor_request()
+    assert sent[-1].endswith(b',SEQADD,TURN,-9000,60\n')
+    reply(motor, 'SEQADD', 'OK,1,0,1,0,0,0,0,0,500')
+    worker._send_motor_request()
+    assert sent[-1].endswith(b',SEQSTART\n')
+    reply(motor, 'SEQSTART', 'OK,1,1,1,0,0,0,0,0,500')
+    assert motor.view['heartbeat'] and worker._motor_ping
+
+    motor.start_ack_at = time.monotonic() - .2
+    motor.observe({'run': 0, 'enc': 1, 'fault': 0}, motion_active=True)
+    assert motor.view['heartbeat'] and worker._motor_ping
+    motor.observe({'run': 0, 'enc': 1, 'fault': 0}, motion_active=False)
+    assert not motor.view['heartbeat'] and not worker._motor_ping
+
+
+def test_run_sequence_rejects_bad_steps_without_sending_clear(tmp_path):
+    worker, motor = ready_link(tmp_path)
+    motor.board['enc'] = 1
+    command_before = worker._motor_command
+    motor.runSequence([dict(type='WAIT', durationMs=49)])
+    assert motor.pending is None
+    assert worker._motor_command == command_before
+    assert '输入超出范围' in motor.view['message']
+
+    motor.runSequence([dict(type='MOVE', distanceMm=100, speedCms=20)] * 9)
+    assert motor.pending is None
+    assert worker._motor_command == command_before
+
+
 def test_sync_encoder_and_store_reads_sequentially(tmp_path):
     worker, motor = ready_link(tmp_path)
     assert motor.syncEncoderAndStore()

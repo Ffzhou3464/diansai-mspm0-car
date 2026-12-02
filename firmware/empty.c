@@ -55,6 +55,9 @@ static void motion_telemetry_service(uint32_t now, char *line, uint16_t capacity
     static MotionTaskState reported_track_state;
     static uint32_t reported_track_junctions, last_track_us;
     static bool have_track_report;
+    static MotionSeqInfo reported_sequence;
+    static uint32_t last_sequence_us;
+    static bool have_sequence_report;
     MotionTaskInfo task;
     MotionOdometry odometry;
     if (Motion_ReadTask(&task) && Motion_ReadOdometry(&odometry)) {
@@ -109,6 +112,29 @@ static void motion_telemetry_service(uint32_t now, char *line, uint16_t capacity
                         last_track_us = now;
                         have_track_report = true;
                     }
+                }
+            }
+        }
+
+        MotionSeqInfo sequence;
+        if (Motion_ReadSeq(&sequence)) {
+            const bool changed = !have_sequence_report ||
+                sequence.state != reported_sequence.state ||
+                sequence.reason != reported_sequence.reason ||
+                sequence.current_step != reported_sequence.current_step ||
+                sequence.total_steps != reported_sequence.total_steps ||
+                sequence.step_mode != reported_sequence.step_mode;
+            const bool periodic = sequence.state == MOTION_SEQ_RUNNING &&
+                now - last_sequence_us >= 100000U;
+            if (changed || periodic) {
+                const int n = snprintf(line, capacity, "MSEQ,1,%u,%u,%u,%u,%u\n",
+                    (unsigned)sequence.state, (unsigned)sequence.reason,
+                    (unsigned)sequence.current_step, (unsigned)sequence.total_steps,
+                    (unsigned)sequence.step_mode);
+                if (send_formatted(changed, line, capacity, n) == 0) {
+                    reported_sequence = sequence;
+                    last_sequence_us = now;
+                    have_sequence_report = true;
                 }
             }
         }

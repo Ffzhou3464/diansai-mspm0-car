@@ -31,9 +31,11 @@ typedef struct {
     float lost_elapsed_ms;
     float junction_enter_ms;
     float junction_exit_ms;
+    float all_active_elapsed_ms;
     int8_t last_valid_sign;
     bool derivative_valid;
     bool in_junction;
+    bool initialized;
 } LineTrackState;
 
 bool LineTrack_Init(LineTrackState *state, const LineTrackConfig *config);

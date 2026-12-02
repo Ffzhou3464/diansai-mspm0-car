@@ -307,6 +307,63 @@ class MotorControlModel(QObject):
         flags = (1 if active_high else 0) | (2 if invert_steer else 0)
         self.issue('TRACK', (speed_cms, kp_c, kd_c, flags, lost_ms, stop_junctions))
 
+    @Slot('QVariantList')
+    def runSequence(self, steps):
+        if not self.view['canRunMotion'] or not self.board or self.board.get('enc') != 1:
+            return
+        try:
+            if not isinstance(steps, (list, tuple)) or not 1 <= len(steps) <= 8:
+                raise ValueError('sequence length')
+
+            def integer(value, minimum, maximum):
+                if isinstance(value, bool):
+                    raise ValueError('integer')
+                number = int(value)
+                if number != value or not minimum <= number <= maximum:
+                    raise ValueError('integer range')
+                return number
+
+            commands = []
+            for item in steps:
+                if not isinstance(item, dict):
+                    raise ValueError('sequence step')
+                kind = item.get('type')
+                if kind == 'MOVE':
+                    distance = integer(item.get('distanceMm'), -5000, 5000)
+                    speed = integer(item.get('speedCms'), 5, 120)
+                    if distance == 0:
+                        raise ValueError('zero move')
+                    args = ('MOVE', distance, speed)
+                elif kind == 'TURN':
+                    delta = scaled(str(item.get('deltaDeg')), 100, -36000, 36000)
+                    speed = integer(item.get('maxRpm'), 10, 150)
+                    if abs(delta) < 100:
+                        raise ValueError('zero turn')
+                    args = ('TURN', delta, speed)
+                elif kind == 'WAIT':
+                    args = ('WAIT', integer(item.get('durationMs'), 50, 3000))
+                elif kind == 'TRACK':
+                    speed = integer(item.get('speedCms'), 10, 100)
+                    kp = scaled(str(item.get('kp')), 100, 0, 5000)
+                    kd = scaled(str(item.get('kd')), 100, 0, 2000)
+                    active_high = item.get('activeHigh')
+                    invert_steer = item.get('invertSteer')
+                    if not isinstance(active_high, bool) or not isinstance(invert_steer, bool):
+                        raise ValueError('track polarity')
+                    flags = (1 if active_high else 0) | (2 if invert_steer else 0)
+                    lost_ms = integer(item.get('lostMs'), 100, 3000)
+                    junctions = integer(item.get('stopJunctions'), 0, 20)
+                    args = ('TRACK', speed, kp, kd, flags, lost_ms, junctions)
+                else:
+                    raise ValueError('sequence type')
+                commands.append(('SEQADD', args))
+        except (DecimalException, TypeError, ValueError, OverflowError):
+            self.bad_input()
+            return
+
+        self.flow = deque([*commands, ('SEQSTART', ())])
+        self.issue('SEQCLEAR')
+
     @Slot()
     def resetOdometry(self):
         if self.view['canRunMotion']:
@@ -670,7 +727,7 @@ class MotorControlModel(QObject):
                 self.deadzone = None
                 self.message = '板端尚未提供共享 PID / 死区接口'
             if action in ('START', 'STOP', 'PROBEDZ', 'STEPID', 'PROBETURN',
-                          'MOVE', 'TURN', 'TRACK'):
+                          'MOVE', 'TURN', 'TRACK', 'SEQCLEAR', 'SEQADD', 'SEQSTART'):
                 self.board = None
             self.changed.emit()
             return
@@ -713,7 +770,7 @@ class MotorControlModel(QObject):
             self.changed.emit()
             return
         if action in ('START', 'PROBEDZ', 'STEPID', 'PROBETURN',
-                      'MOVE', 'TURN', 'TRACK') and self.board['run']:
+                      'MOVE', 'TURN', 'TRACK', 'SEQSTART') and self.board['run']:
             self.heartbeat = True
             self.start_ack_at = time.monotonic()
             self.next_ping = self.start_ack_at + .1
@@ -745,6 +802,9 @@ class MotorControlModel(QObject):
         elif action == 'TRACK':
             self.message = ('灰度循迹已启动 · 保活已开启' if self.board['run'] else
                             '循迹回包未确认驱动已使能，请查询设备状态')
+        elif action == 'SEQSTART':
+            self.message = ('组合任务已启动 · 保活已开启' if self.board['run'] else
+                            '组合任务回包未确认驱动已使能，请查询设备状态')
         elif action == 'PROBETURN':
             self.message = '航向极性探测进行中 · 保活已开启'
         elif action == 'STOP':

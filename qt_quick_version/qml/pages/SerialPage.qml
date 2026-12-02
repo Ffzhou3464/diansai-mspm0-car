@@ -30,6 +30,7 @@ Item {
                                    && !line.startsWith("MPID,")
                                    && !line.startsWith("MODOM,")
                                    && !line.startsWith("MTRK,")
+                                   && !line.startsWith("MSEQ,")
                                    && !line.startsWith("GRAY "))
                      .map(line => line + "\n").join("")
     }

@@ -17,12 +17,13 @@ typedef enum {
 typedef enum {
     UNKNOWN, STATUS, GETPID, SETPID, TARGET, START, STOP, PING, GETENC, SETENC, GETDZ, SETDZ, SAVE, GETSTORE,
     GETSPEED, PROBEDZ, STEPID, PROBETURN, ODOMRESET, MOVE, TURN, TRACK,
+    SEQCLEAR, SEQADD, SEQSTART,
 } MotorTestAction;
 
 static const char *const actions[] = {
     "UNKNOWN", "STATUS", "GETPID", "SETPID", "TARGET", "START", "STOP", "PING", "GETENC", "SETENC",
     "GETDZ", "SETDZ", "SAVE", "GETSTORE", "GETSPEED", "PROBEDZ", "STEPID", "PROBETURN",
-    "ODOMRESET", "MOVE", "TURN", "TRACK",
+    "ODOMRESET", "MOVE", "TURN", "TRACK", "SEQCLEAR", "SEQADD", "SEQSTART",
 };
 
 static bool number(const char *text, uint32_t *value)
@@ -69,6 +70,16 @@ static MotorTestAction parse_action(const char *text)
         if (strcmp(actions[i], text) == 0) return (MotorTestAction)i;
     }
     return UNKNOWN;
+}
+
+static bool parse_sequence_step_type(const char *text, MotionSeqStepType *type)
+{
+    if (strcmp(text, "MOVE") == 0) *type = SEQ_STEP_MOVE;
+    else if (strcmp(text, "TURN") == 0) *type = SEQ_STEP_TURN;
+    else if (strcmp(text, "TRACK") == 0) *type = SEQ_STEP_TRACK;
+    else if (strcmp(text, "WAIT") == 0) *type = SEQ_STEP_WAIT;
+    else return false;
+    return true;
 }
 
 static void emit(MotorTestProtocol *p, const char *reply)
@@ -278,6 +289,41 @@ static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction
         state_reply(p->last_reply, sizeof p->last_reply, id, action, now_us);
         return 0;
     }
+    if (action == SEQCLEAR || action == SEQADD || action == SEQSTART) {
+        MotorSpeedState sequence_state;
+        if (!Motor_SpeedReadState(now_us, &sequence_state)) return MCTL_NOT_READY;
+        if (sequence_state.running || Motion_IsRunning()) return MCTL_RUNNING;
+        if (action == SEQCLEAR) {
+            if (!Motion_SeqClear()) return MCTL_RUNNING;
+        } else if (action == SEQADD) {
+            MotionSeqStep step = {0};
+            if (!parse_sequence_step_type(fields[4], &step.type)) return MCTL_BAD_FORMAT;
+            if (step.type == SEQ_STEP_MOVE) {
+                if (!signed_integer(fields[5], &step.distance_mm) ||
+                    !number(fields[6], &step.speed_cms)) return MCTL_BAD_FORMAT;
+            } else if (step.type == SEQ_STEP_TURN) {
+                if (!signed_integer(fields[5], &step.delta_cdeg) ||
+                    !number(fields[6], &step.max_rpm)) return MCTL_BAD_FORMAT;
+            } else if (step.type == SEQ_STEP_TRACK) {
+                if (!number(fields[5], &step.track_speed_cms) ||
+                    !number(fields[6], &step.track_kp_c) ||
+                    !number(fields[7], &step.track_kd_c) ||
+                    !number(fields[8], &step.track_flags) ||
+                    !number(fields[9], &step.track_lost_ms) ||
+                    !number(fields[10], &step.stop_junctions)) return MCTL_BAD_FORMAT;
+            } else if (!number(fields[5], &step.duration_ms)) {
+                return MCTL_BAD_FORMAT;
+            }
+            if (!Motion_SeqAddStep(&step)) return MCTL_RANGE;
+        } else {
+            if (imu_busy) return MCTL_IMU_BUSY;
+            if (!sequence_state.feedback_ready ||
+                sequence_state.encoder_status != ENCODER_SPEED_READY) return MCTL_FEEDBACK;
+            if (!Motion_SeqStart(now_us)) return MCTL_NOT_READY;
+        }
+        state_reply(p->last_reply, sizeof p->last_reply, id, action, now_us);
+        return 0;
+    }
     if (action == SAVE && Motion_IsRunning()) return MCTL_RUNNING;
     if (action == SAVE || action == GETSTORE) {
         return storage_command(p, id, action, now_us, imu_busy);
@@ -361,6 +407,9 @@ static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction
             !number(fields[6], &kd_c) || !number(fields[7], &flags) ||
             !number(fields[8], &lost_ms) || !number(fields[9], &stop_junctions))
             return MCTL_BAD_FORMAT;
+        if (speed_cms < 10U || speed_cms > 100U || kp_c > 5000U || kd_c > 2000U ||
+            flags > 3U || lost_ms < 100U || lost_ms > 3000U || stop_junctions > 20U)
+            return MCTL_RANGE;
         if (!Motion_StartTrack(speed_cms, kp_c, kd_c, flags, lost_ms,
                                stop_junctions, now_us)) return MCTL_NOT_READY;
     } else if (action == GETPID || action == SETPID) {
@@ -401,7 +450,7 @@ static void command(MotorTestProtocol *p, uint32_t now_us, bool imu_busy, bool r
 {
     char line[sizeof p->input];
     memcpy(line, p->input, p->length + 1U);
-    const char *fields[10] = {line};
+    const char *fields[11] = {line};
     unsigned count = 1;
     bool extra = false;
     for (char *q = line; *q; ++q) {
@@ -438,6 +487,13 @@ static void command(MotorTestProtocol *p, uint32_t now_us, bool imu_busy, bool r
     if (action == SETPID) expected = 10U;
     if (action == SETENC || action == SETDZ) expected = 8U;
     if (action == TRACK) expected = 10U;
+    if (action == SEQADD) {
+        if (count > 4U && strcmp(fields[4], "TRACK") == 0) expected = 11U;
+        else if (count > 4U && (strcmp(fields[4], "MOVE") == 0 ||
+                                strcmp(fields[4], "TURN") == 0)) expected = 7U;
+        else if (count > 4U && strcmp(fields[4], "WAIT") == 0) expected = 6U;
+        else expected = 0U;
+    }
     bool valid_shape = !extra && count == expected;
     /* STOP remains effective even if its ID is stale or the reply queue is full. */
     if (action == STOP && valid_shape) {

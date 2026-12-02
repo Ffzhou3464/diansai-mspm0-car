@@ -65,7 +65,8 @@ static void test_lost_line_memory_timeout_and_reacquire(void)
 static void test_junction_debounce_straight_and_single_count(void)
 {
     LineTrackState state = make_track(5.0f, 1.0f, 40.0f, 500U);
-    LineTrackResult result = update(&state, 0x3FU, true);
+    LineTrackResult result = update(&state, 0x18U, true);
+    result = update(&state, 0x3FU, true);
     assert(result.active_count == 6U && result.junction_count == 0U);
     assert(fabsf(result.diff_rpm) < 0.001f);
     result = update(&state, 0x3FU, true);
@@ -83,11 +84,45 @@ static void test_junction_debounce_straight_and_single_count(void)
     assert(!result.in_junction && result.junction_count == 1U);
 }
 
+static void test_starting_on_stripe_and_five_sensor_exit_bridge(void)
+{
+    LineTrackState state = make_track(4.0f, 0.0f, 40.0f, 600U);
+    LineTrackResult result = update(&state, 0x3FU, true);
+    assert(result.in_junction && result.junction_count == 0U);
+    result = update(&state, 0x3FU, true);
+    assert(result.in_junction && result.junction_count == 0U);
+
+    for (unsigned i = 0U; i < 4U; ++i) result = update(&state, 0x0FU, true);
+    assert(result.in_junction);
+    result = update(&state, 0x1FU, true);
+    assert(result.in_junction && result.active_count == 5U);
+    assert(fabsf(result.diff_rpm) > 0.1f);
+    result = update(&state, 0x0FU, true);
+    assert(!result.in_junction);
+
+    for (unsigned i = 0U; i < 3U; ++i) result = update(&state, 0x3FU, true);
+    assert(result.in_junction && result.junction_count == 1U);
+}
+
+static void test_eight_active_channels_times_out(void)
+{
+    LineTrackState state = make_track(4.0f, 0.0f, 40.0f, 1200U);
+    LineTrackResult result;
+    for (unsigned i = 0U; i < 49U; ++i) {
+        result = update(&state, 0xFFU, true);
+        assert(!result.lost_timeout);
+    }
+    result = update(&state, 0xFFU, true);
+    assert(result.active_count == 8U && result.lost_timeout);
+}
+
 int main(void)
 {
     test_active_high_low_weighted_position();
     test_lost_line_memory_timeout_and_reacquire();
     test_junction_debounce_straight_and_single_count();
+    test_starting_on_stripe_and_five_sensor_exit_bridge();
+    test_eight_active_channels_times_out();
     puts("line track host tests passed");
     return 0;
 }

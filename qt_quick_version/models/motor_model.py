@@ -41,11 +41,12 @@ STEP_ID_PHASES = ('', '低速基线阶段', '高 PWM 阶跃响应阶段')
 TURN_PROBE_STATES = ('空闲', '转向探测中', '方向已标定', '转向探测失败', '已中止')
 TURN_PROBE_FAILURES = ('', 'IMU 姿态失效或数据过期', '安全时间内转角不足 8°',
                        '上位机保活超时', '编码器故障', '被停止命令打断')
-MOTION_MODES = ('空闲', '定距直行', '定角转向', '灰度循迹')
+MOTION_MODES = ('空闲', '定距直行', '定角转向', '灰度循迹', '静止等待')
 MOTION_STATES = ('待机', '执行中', '已完成', '失败', '已中止')
 MOTION_FAILURES = ('无', 'IMU 姿态不可用或已失锁', '运动任务超时', '上位机保活超时',
-                   '编码器反馈故障', '被停止命令打断', '速度环故障', '循迹丢线超时',
+                   '编码器反馈故障', '被停止命令打断', '速度环故障', '循迹丢线或全路命中超时',
                    '灰度传感器不可用或数据过期')
+SEQUENCE_STATES = ('待机', '执行中', '已完成', '失败', '已中止')
 
 
 def uint(value):
@@ -105,6 +106,7 @@ class MotorModel(QObject):
         self.turn_probe_done_revision = 0
         self.odometry = None
         self.motion = None
+        self.sequence = None
         self.track = None
         self.step_id = None
         self.step_id_models = None
@@ -312,12 +314,29 @@ class MotorModel(QObject):
                         raise ValueError('MMOT v1')
                     mode, state, reason = map(uint, fields[2:5])
                     target, progress, error = map(int, fields[5:8])
-                    if (mode > 3 or state > 4 or reason > 8 or
+                    if (mode > 4 or state > 4 or reason > 8 or
                             any(not -(2**31) <= value < 2**31
                                 for value in (target, progress, error))):
                         raise ValueError('MMOT range')
                     self.motion = dict(mode=mode, state=state, reason=reason,
                                        target=target, progress=progress, error=error)
+                    updated = True
+                elif raw.startswith(b'MSEQ,'):
+                    fields = raw.split(b',')
+                    if len(fields) != 7 or fields[1] != b'1':
+                        raise ValueError('MSEQ v1')
+                    state, reason, current, total, mode = map(uint, fields[2:])
+                    if (state > 4 or reason > 8 or current > 8 or total > 8 or mode > 4
+                            or current > total
+                            or (state == 0 and (current != 0 or mode != 0))
+                            or (state == 1 and not 1 <= current <= total)
+                            or (state == 1 and mode == 0)
+                            or (state == 2 and (total == 0 or current != total or mode == 0))
+                            or (state in (3, 4) and
+                                (total == 0 or not 1 <= current <= total or mode == 0))):
+                        raise ValueError('MSEQ range')
+                    self.sequence = dict(state=state, reason=reason, currentStep=current,
+                                         totalSteps=total, stepMode=mode)
                     updated = True
                 elif raw.startswith(b'MTRK,'):
                     fields = raw.split(b',')
@@ -346,6 +365,7 @@ class MotorModel(QObject):
                     self.turn_probe = None
                     self.odometry = None
                     self.motion = None
+                    self.sequence = None
                     self.track = None
                     self.probe_done_revision = 0
                     self.turn_probe_done_revision = 0
@@ -520,6 +540,25 @@ class MotorModel(QObject):
         motion_mode = motion.get('mode', 0)
         motion_state = motion.get('state', 0)
         motion_reason = motion.get('reason', 0)
+        sequence = self.sequence or {}
+        sequence_state = sequence.get('state', 0)
+        sequence_reason = sequence.get('reason', 0)
+        sequence_current = sequence.get('currentStep', 0)
+        sequence_total = sequence.get('totalSteps', 0)
+        sequence_mode = sequence.get('stepMode', 0)
+        sequence_active = sequence_state == 1
+        sequence_mode_text = (MOTION_MODES[sequence_mode]
+                              if 0 <= sequence_mode < len(MOTION_MODES) else '未知步骤')
+        if sequence_state == 1:
+            sequence_progress_text = f'步骤 {sequence_current}/{sequence_total} · {sequence_mode_text}'
+        elif sequence_state == 2:
+            sequence_progress_text = f'已完成 {sequence_total} 步'
+        elif sequence_state in (3, 4):
+            sequence_progress_text = f'第 {sequence_current}/{sequence_total} 步 · {sequence_mode_text}'
+        else:
+            sequence_progress_text = '等待组合任务'
+        sequence_reason_text = (MOTION_FAILURES[sequence_reason]
+                                if 0 <= sequence_reason < len(MOTION_FAILURES) else '未知原因')
         track = self.track or {}
         track_active_count = track.get('activeCount')
         track_position = track.get('positionC')
@@ -537,6 +576,8 @@ class MotorModel(QObject):
         def motion_value_text(value):
             if value is None:
                 return '—'
+            if motion_mode == 4:
+                return f'{value} ms'
             if motion_mode == 1:
                 return f'{value / 10:+.1f} cm'
             if motion_mode == 3:
@@ -570,6 +611,12 @@ class MotorModel(QObject):
                     motionTargetText=motion_value_text(motion.get('target')),
                     motionProgressText=motion_value_text(motion.get('progress')),
                     motionErrorText=motion_value_text(motion.get('error')),
+                    seqActive=sequence_active,
+                    seqState=sequence_state,
+                    seqStateText=(SEQUENCE_STATES[sequence_state]
+                                  if 0 <= sequence_state < len(SEQUENCE_STATES) else '未知状态'),
+                    seqProgressText=sequence_progress_text,
+                    seqReasonText=sequence_reason_text,
                     trackBitsMask=track.get('bitsMask'),
                     trackPosText=track_pos_text,
                     trackDiffText='—' if track_diff is None else f'{track_diff / 100:+.2f} RPM',

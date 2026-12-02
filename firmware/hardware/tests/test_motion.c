@@ -282,12 +282,50 @@ static void test_track_lost_line_memory_and_timeout(void)
     assert(target_a == 0.0f && target_b == 0.0f);
 }
 
+static void test_track_prioritizes_differential_and_slows_when_lost(void)
+{
+    setup();
+    Motion_SetGrayInput(0x80U, 0U, true);
+    assert(Motion_StartTrack(100U, 5000U, 0U, 1U, 600U, 0U, 0U));
+    test_gray_bits = 0x80U;
+    sample(10000U, 0, 0, 0.0f, 0.0f, 0U, false);
+    assert(fabsf(target_a - 160.0f) < 0.01f);
+    assert(fabsf(target_b + 112.0f) < 0.1f);
+
+    setup();
+    Motion_SetGrayInput(0x10U, 0U, true);
+    assert(Motion_StartTrack(100U, 400U, 0U, 1U, 600U, 0U, 0U));
+    test_gray_bits = 0x10U;
+    sample(10000U, 0, 0, 0.0f, 0.0f, 0U, false);
+    test_gray_bits = 0U;
+    sample(20000U, 0, 0, 0.0f, 0.0f, 0U, false);
+    assert(fabsf(target_a - 90.0f) < 0.1f);
+    assert(fabsf(target_b - 70.0f) < 0.1f);
+}
+
+static void test_track_full_active_times_out_and_stops(void)
+{
+    setup();
+    Motion_SetGrayInput(0x18U, 0U, true);
+    assert(Motion_StartTrack(30U, 1000U, 100U, 1U, 1200U, 0U, 0U));
+    test_gray_bits = 0xFFU;
+    for (uint32_t now = 10000U; now <= 500000U && Motion_IsRunning(); now += 10000U)
+        sample(now, 0, 0, 0.0f, 0.0f, 0U, false);
+    MotionTaskInfo task;
+    assert(Motion_ReadTask(&task));
+    assert(task.state == MOTION_STATE_FAILED && task.reason == MOTION_REASON_LINE_LOST);
+    assert(!motor_state.running && target_a == 0.0f && target_b == 0.0f);
+}
+
 static void test_track_junction_debounce_and_auto_stop(void)
 {
     setup();
     Motion_SetGrayInput(0x18U, 0U, true);
     assert(Motion_StartTrack(30U, 1000U, 0U, 1U, 600U, 2U, 0U));
     uint32_t now = 10000U;
+    test_gray_bits = 0x18U;
+    sample(now, 0, 0, 0.0f, 0.0f, 0U, false);
+    now += 10000U;
     test_gray_bits = 0x3FU;
     for (unsigned i = 0; i < 6U; ++i, now += 10000U)
         sample(now, 0, 0, 0.0f, 0.0f, 0U, false);
@@ -334,6 +372,102 @@ static void test_distance_braking_speed_units(void)
     assert(fabsf(actual_cms - expected_cms) < 0.2f);
 }
 
+static MotionSeqInfo sequence_info(void)
+{
+    MotionSeqInfo info;
+    assert(Motion_ReadSeq(&info));
+    return info;
+}
+
+static void test_sequence_queue_bounds_and_empty_start(void)
+{
+    setup();
+    assert(!Motion_SeqStart(0U));
+    MotionSeqStep wait = {.type = SEQ_STEP_WAIT, .duration_ms = 49U};
+    assert(!Motion_SeqAddStep(&wait));
+    wait.duration_ms = 50U;
+    for (unsigned i = 0U; i < MOTION_SEQUENCE_MAX_STEPS; ++i)
+        assert(Motion_SeqAddStep(&wait));
+    assert(sequence_info().total_steps == MOTION_SEQUENCE_MAX_STEPS);
+    assert(!Motion_SeqAddStep(&wait));
+    assert(Motion_SeqClear());
+    assert(sequence_info().state == MOTION_SEQ_IDLE && sequence_info().total_steps == 0U);
+    assert(!Motion_SeqStart(0U));
+}
+
+static void test_sequence_runs_move_wait_turn_and_track(void)
+{
+    setup();
+    assert(Motion_ResetOdometry(0.0f, true));
+    Motion_SetGrayInput(0x18U, 10000U, true);
+    sample(10000U, 0, 0, 0.0f, 0.0f, 0U, true);
+
+    const MotionSeqStep steps[] = {
+        {.type = SEQ_STEP_MOVE, .distance_mm = 100, .speed_cms = 20U},
+        {.type = SEQ_STEP_WAIT, .duration_ms = 100U},
+        {.type = SEQ_STEP_TURN, .delta_cdeg = 9000, .max_rpm = 60U},
+        {.type = SEQ_STEP_TRACK, .track_speed_cms = 30U, .track_kp_c = 1000U,
+         .track_kd_c = 100U, .track_flags = 1U, .track_lost_ms = 600U,
+         .stop_junctions = 1U},
+    };
+    for (unsigned i = 0U; i < sizeof steps / sizeof steps[0]; ++i)
+        assert(Motion_SeqAddStep(&steps[i]));
+    assert(Motion_SeqStart(10000U));
+    assert(sequence_info().state == MOTION_SEQ_RUNNING &&
+           sequence_info().current_step == 1U && sequence_info().step_mode == MOTION_MODE_DISTANCE);
+
+    uint32_t now = 20000U;
+    for (unsigned i = 0U; i < 300U && sequence_info().current_step == 1U; ++i, now += 10000U) {
+        sample(now, target_a == 0.0f ? 0 : 25, target_b == 0.0f ? 0 : 25,
+               0.0f, 0.0f, 0U, true);
+    }
+    for (unsigned i = 0U; i < 30U && sequence_info().current_step == 1U; ++i, now += 10000U)
+        sample(now, 0, 0, 0.0f, 0.0f, 0U, true);
+    assert(sequence_info().current_step == 2U && sequence_info().step_mode == MOTION_MODE_WAIT);
+    MotionTaskInfo wait_task;
+    assert(Motion_ReadTask(&wait_task) && wait_task.mode == MOTION_MODE_WAIT &&
+           wait_task.state == MOTION_STATE_RUNNING);
+    assert(motor_state.running && target_a == 0.0f && target_b == 0.0f);
+    Motion_Check(now + 100000U, 0.0f, 0U, true);
+    now += 100000U;
+    assert(sequence_info().current_step == 3U && sequence_info().step_mode == MOTION_MODE_TURN);
+
+    for (int step = 1; step <= 9 && sequence_info().current_step == 3U;
+         ++step, now += 10000U)
+        sample(now, 0, 0, 10.0f * (float)step, 1.0f, 0U, true);
+    for (unsigned i = 0U; i < 20U && sequence_info().current_step == 3U;
+         ++i, now += 10000U) {
+        Motion_SetGrayInput(0x18U, now, true);
+        sample(now, 0, 0, 89.25f, 0.0f, 0U, true);
+    }
+    assert(sequence_info().current_step == 4U && sequence_info().step_mode == MOTION_MODE_TRACK);
+
+    test_gray_bits = 0x18U;
+    sample(now += 10000U, 0, 0, 90.0f, 0.0f, 0U, true);
+    test_gray_bits = 0x3FU;
+    for (unsigned i = 0U; i < 6U && Motion_IsRunning(); ++i, now += 10000U)
+        sample(now, 0, 0, 90.0f, 0.0f, 0U, true);
+    const MotionSeqInfo done = sequence_info();
+    assert(done.state == MOTION_SEQ_DONE && done.current_step == 4U &&
+           done.total_steps == 4U && done.reason == MOTION_REASON_NONE);
+    assert(!Motion_IsRunning() && !motor_state.running && heading_hold_enabled);
+}
+
+static void test_sequence_aborts_on_mid_step_imu_failure(void)
+{
+    setup();
+    sample(10000U, 0, 0, 0.0f, 0.0f, 0U, true);
+    const MotionSeqStep turn = {.type = SEQ_STEP_TURN, .delta_cdeg = 9000, .max_rpm = 60U};
+    const MotionSeqStep wait = {.type = SEQ_STEP_WAIT, .duration_ms = 100U};
+    assert(Motion_SeqAddStep(&turn) && Motion_SeqAddStep(&wait));
+    assert(Motion_SeqStart(10000U));
+    sample(20000U, 0, 0, 1.0f, 0.0f, 1U, true);
+    const MotionSeqInfo failed = sequence_info();
+    assert(failed.state == MOTION_SEQ_FAILED && failed.current_step == 1U &&
+           failed.reason == MOTION_REASON_IMU_UNAVAILABLE);
+    assert(!motor_state.running && target_a == 0.0f && target_b == 0.0f);
+}
+
 int main(void)
 {
     test_odometry_integrates_and_resets();
@@ -345,7 +479,12 @@ int main(void)
     test_track_lost_line_memory_and_timeout();
     test_track_junction_debounce_and_auto_stop();
     test_track_requires_fresh_gray();
+    test_track_prioritizes_differential_and_slows_when_lost();
+    test_track_full_active_times_out_and_stops();
     test_distance_braking_speed_units();
+    test_sequence_queue_bounds_and_empty_start();
+    test_sequence_runs_move_wait_turn_and_track();
+    test_sequence_aborts_on_mid_step_imu_failure();
     puts("motion host tests passed");
     return 0;
 }

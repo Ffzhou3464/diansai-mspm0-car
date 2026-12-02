@@ -355,17 +355,46 @@ int main(void)
                                    .encoder_status = ENCODER_SPEED_READY};
     Motion_SetGrayInput(0x18U, 50000U, true);
     MotorTest_Init(&protocol, capture_line, NULL, false, false, &store);
-    receive_line(&protocol, "MCTL,1,1,TRACK,30,1800,120,1,600,2\n", 51000U, false);
+    receive_line(&protocol, "MCTL,1,1,TRACK,101,1800,120,1,600,2\n", 51000U, false);
+    assert(strstr(last_reply, "MCTL,1,1,TRACK,ERR,6") == last_reply);
+    receive_line(&protocol, "MCTL,1,2,TRACK,30,1800,120,1,600,2\n", 52000U, false);
     assert(Motion_IsRunning() && test_state.running && !heading_hold_enabled);
-    assert(strstr(last_reply, "MCTL,1,1,TRACK,OK,1,1,1,0,") == last_reply);
-    receive_line(&protocol, "MCTL,1,2,TARGET,100,100\n", 52000U, false);
-    assert(strstr(last_reply, "MCTL,1,2,TARGET,ERR,7") == last_reply);
-    receive_line(&protocol, "MCTL,1,3,STOP\n", 53000U, false);
+    assert(strstr(last_reply, "MCTL,1,2,TRACK,OK,1,1,1,0,") == last_reply);
+    receive_line(&protocol, "MCTL,1,3,TARGET,100,100\n", 53000U, false);
+    assert(strstr(last_reply, "MCTL,1,3,TARGET,ERR,7") == last_reply);
+    receive_line(&protocol, "MCTL,1,4,STOP\n", 54000U, false);
     assert(!Motion_IsRunning() && !test_state.running && heading_hold_enabled);
     assert(test_state.target_a_rpm == 0.0f && test_state.target_b_rpm == 0.0f);
-    assert(strstr(last_reply, "MCTL,1,3,STOP,OK,") == last_reply);
+    assert(strstr(last_reply, "MCTL,1,4,STOP,OK,") == last_reply);
+    receive_line(&protocol, "MCTL,1,5,TRACK,30,1800,120,1,600,2\n", 110000U, false);
+    assert(strstr(last_reply, "MCTL,1,5,TRACK,ERR,5") == last_reply);
 
-    puts("motor protocol tests passed: empty lines, motion and TRACK commands, probe actions, polarity persistence, running guards and STOP");
+    Motion_Init();
+    test_state = (MotorSpeedState){.feedback_ready = true,
+                                   .encoder_status = ENCODER_SPEED_READY};
+    MotorTest_Init(&protocol, capture_line, NULL, false, false, &store);
+    receive_line(&protocol, "MCTL,1,1,SEQSTART\n", 60000U, false);
+    assert(strstr(last_reply, "MCTL,1,1,SEQSTART,ERR,5") == last_reply);
+    receive_line(&protocol, "MCTL,1,2,SEQCLEAR\n", 61000U, false);
+    assert(strstr(last_reply, "MCTL,1,2,SEQCLEAR,OK,1,0,1,") == last_reply);
+    receive_line(&protocol, "MCTL,1,3,SEQADD,WAIT,49\n", 62000U, false);
+    assert(strstr(last_reply, "MCTL,1,3,SEQADD,ERR,6") == last_reply);
+    receive_line(&protocol, "MCTL,1,4,SEQADD,WAIT,100\n", 63000U, false);
+    assert(strstr(last_reply, "MCTL,1,4,SEQADD,OK,1,0,1,") == last_reply);
+    receive_line(&protocol, "MCTL,1,5,SEQSTART\n", 64000U, false);
+    MotionSeqInfo sequence;
+    assert(Motion_ReadSeq(&sequence) && sequence.state == MOTION_SEQ_RUNNING &&
+           sequence.current_step == 1U && sequence.total_steps == 1U &&
+           sequence.step_mode == MOTION_MODE_WAIT);
+    assert(test_state.running && strstr(last_reply, "MCTL,1,5,SEQSTART,OK,1,1,1,") == last_reply);
+    receive_line(&protocol, "MCTL,1,6,SEQADD,WAIT,100\n", 65000U, false);
+    assert(strstr(last_reply, "MCTL,1,6,SEQADD,ERR,7") == last_reply);
+    receive_line(&protocol, "MCTL,1,7,STOP\n", 66000U, false);
+    assert(Motion_ReadSeq(&sequence) && sequence.state == MOTION_SEQ_ABORTED &&
+           sequence.reason == MOTION_REASON_STOPPED);
+    assert(!test_state.running && strstr(last_reply, "MCTL,1,7,STOP,OK,") == last_reply);
+
+    puts("motor protocol tests passed: empty lines, TRACK range/readiness, motion and sequence commands, probe actions, polarity persistence, running guards and STOP");
     return 0;
 }
 #endif

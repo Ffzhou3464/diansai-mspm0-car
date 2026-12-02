@@ -227,6 +227,16 @@ def test_motion_page_and_navigation_bindings_exist():
     assert "page.summary.trackDiffText" in motion
     assert "page.summary.motionReasonText" in motion
     assert "summary.motionErrorText" in motion
+    for name in ("motionSequenceCard", "sequenceLeftPresetButton",
+                 "sequenceRightPresetButton", "sequenceReturnPresetButton",
+                 "motionSequenceProgressText"):
+        assert f'objectName: "{name}"' in motion
+    assert "serialModel.motorControl.runSequence(steps)" in motion
+    assert 'page.summary.seqProgressText' in motion
+    assert 'page.summary.seqReasonText' in motion
+    assert 'line.startsWith("MSEQ,")' in (QML / "pages" / "SerialPage.qml").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_grayscale_low_active_indicator_uses_valid_low_level_color():
