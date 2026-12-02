@@ -12,7 +12,7 @@ ApplicationWindow {
     height: 980
     minimumWidth: 1180
     minimumHeight: 760
-    title: "电赛检测 UI"
+    title: "咕咕嘎嘎 · MSPM0 智能车控制台"
     color: Theme.Theme.background
     palette.window: Theme.Theme.background
     palette.windowText: Theme.Theme.text

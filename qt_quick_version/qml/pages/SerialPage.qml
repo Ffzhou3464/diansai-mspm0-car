@@ -261,7 +261,7 @@ Item {
 
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 124
+            Layout.preferredHeight: 154
             radius: Theme.Theme.radiusCard
             color: Theme.Theme.surface
             border.width: 1
@@ -305,6 +305,26 @@ Item {
                         elide: Text.ElideMiddle
                         Layout.maximumWidth: 500
                     }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Repeater {
+                        model: [
+                            { label: "查询状态 (STATUS)", command: "STATUS" },
+                            { label: "存储状态 (GETSTORE)", command: "GETSTORE" },
+                            { label: "编码器计数 (GETENC)", command: "GETENC" },
+                            { label: "IMU 状态 (ICAL,STATUS)", command: "ICAL,STATUS" }
+                        ]
+                        delegate: ThemedButton {
+                            required property var modelData
+                            text: modelData.label
+                            enabled: serialModel.connected
+                            onClicked: serialModel.send(modelData.command, "UTF-8", "LF")
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
                 }
 
                 RowLayout {

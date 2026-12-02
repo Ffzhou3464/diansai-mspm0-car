@@ -670,7 +670,9 @@ class MotorModel(QObject):
                     closedLoopTextB=closed_loop_text('b'))
         if not row:
             return dict(data, state='等待电机数据', encoder='—', fault='—', a='—', b='—',
-                        targetA='—', targetB='—', dutyA='—', dutyB='—', dt='—', rate='0.0')
+                        targetA='—', targetB='—', dutyA='—', dutyB='—',
+                        targetRpmA='—', targetRpmB='—', filteredRpmA='—', filteredRpmB='—',
+                        dt='—', rate='0.0')
         times = self.host_times
         rate = (len(times)-1)/(times[-1]-times[0]) if times and times[-1] > times[0] else 0.
         fault, enc = row['fault'], row['enc']
@@ -684,6 +686,10 @@ class MotorModel(QObject):
                     targetB=f"{rpm_to_cm_s(row['target_b']):.2f}" if not self.stale else '—',
                     dutyA=row['duty_a'] if not self.stale else '—',
                     dutyB=row['duty_b'] if not self.stale else '—',
+                    targetRpmA=f"{row['target_a']:.1f}" if not self.stale else '—',
+                    targetRpmB=f"{row['target_b']:.1f}" if not self.stale else '—',
+                    filteredRpmA=f"{row['filtered_a']:.1f}" if enc == 1 and not self.stale else '—',
+                    filteredRpmB=f"{row['filtered_b']:.1f}" if enc == 1 and not self.stale else '—',
                     dt=str(row['dt_us']), rate=f'{rate if not self.stale else 0.:.1f}')
 
     @Property('QVariantMap', notify=plotDataChanged)

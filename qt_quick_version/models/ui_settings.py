@@ -1,0 +1,52 @@
+"""Small, best-effort JSON profile for user-facing QML control values."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+
+DEFAULTS: dict[str, Any] = {
+    "selectedPort": "",
+    "moveDistance": "50",
+    "moveSpeed": "20",
+    "turnAngle": "90",
+    "turnRpm": "35",
+    "trackSpeed": "30",
+    "trackKp": "8.0",
+    "trackKd": "0.8",
+    "trackLostMs": "600",
+    "trackJunctions": "0",
+    "trackInvertSteer": False,
+    "trackAdaptive": True,
+    "actualDistance": "100",
+    "activeHigh": True,
+}
+
+
+class UiSettings:
+    """Loads/saves only known preferences; profile I/O never blocks startup."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.values = dict(DEFAULTS)
+        try:
+            stored = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(stored, dict):
+                for key, default in DEFAULTS.items():
+                    value = stored.get(key)
+                    if type(value) is type(default):
+                        self.values[key] = value
+        except Exception:
+            pass
+    def set(self, key: str, value: Any) -> None:
+        default = DEFAULTS.get(key)
+        if default is None or not isinstance(value, type(default)):
+            return
+        self.values[key] = value
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(json.dumps(self.values, ensure_ascii=False, indent=2) + "\n",
+                                 encoding="utf-8")
+        except Exception:
+            pass

@@ -517,6 +517,8 @@ class MotorControlModel(QObject):
             self.bad_input('校准后的编码器 CPR 须为 100～10000')
             return
         self.apply_config('SETENC', (new_a, new_b, *self.encoder[2:4]), True)
+        self.message = (f'已按实测距离校准编码器：A={new_a}, B={new_b} 脉冲/圈，正在写入 Flash')
+        self.changed.emit()
 
     @Slot(str)
     def restore(self, legacy_channel=''):

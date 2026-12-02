@@ -10,7 +10,7 @@ from pathlib import Path
 os.environ.setdefault("QSG_RENDER_LOOP", "basic")
 
 from PySide6.QtCore import QTimer, QUrl
-from PySide6.QtGui import QFont, QGuiApplication
+from PySide6.QtGui import QFont, QGuiApplication, QIcon
 from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterType
 from PySide6.QtQuickControls2 import QQuickStyle
 
@@ -27,7 +27,7 @@ LOG_DIRECTORIES = (ROOT / "logs", WORKSPACE / "串口监测助手" / "logs")
 
 
 def run() -> int:
-    parser = argparse.ArgumentParser(description="电赛检测 UI · Qt Quick")
+    parser = argparse.ArgumentParser(description="咕咕嘎嘎 · MSPM0 智能车控制台")
     parser.add_argument("--preview", action="store_true", help="显示明确标记的离线演示数据")
     parser.add_argument("--page", choices=PAGES, default="serial", help="启动时打开的工作页")
     parser.add_argument("--screenshot", type=Path, help="保存离线预览截图并自动退出")
@@ -37,7 +37,8 @@ def run() -> int:
     QQuickStyle.setStyle("Basic")
     qmlRegisterType(TelemetryPlot, "CompetitionMonitor.Controls", 1, 0, "TelemetryPlot")
     app = QGuiApplication(sys.argv[:1])
-    app.setApplicationName("电赛检测 UI")
+    app.setApplicationName("咕咕嘎嘎")
+    app.setWindowIcon(QIcon(str(ROOT / "assets" / "app_icon.svg")))
     app.setOrganizationName("CompetitionMonitor")
     engine = QQmlApplicationEngine()
     fonts = AppFonts()

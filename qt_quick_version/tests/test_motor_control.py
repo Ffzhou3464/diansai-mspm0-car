@@ -270,6 +270,7 @@ def test_calibrate_encoder_by_distance_applies_and_saves(tmp_path):
     sent = []
     worker._send_bytes = sent.append
     motor.calibrateEncoderByDistance(-1200.0, 100.0)
+    assert motor.view['message'] == '已按实测距离校准编码器：A=1997, B=1997 脉冲/圈，正在写入 Flash'
     assert motor.pending is not None and motor.pending[1] == 'SETENC'
     worker._send_motor_request()
     assert sent[-1].endswith(b',SETENC,1997,1997,0,0\n')

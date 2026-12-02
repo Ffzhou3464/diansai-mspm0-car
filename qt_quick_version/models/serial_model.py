@@ -16,6 +16,7 @@ from models.motor_model import MotorModel
 from models.motor_control_model import MotorControlModel
 from models.calibration_model import CalibrationModel
 from models.grayscale_model import GrayscaleModel
+from models.ui_settings import UiSettings
 
 
 def encode_payload(text: str, mode: str, ending: str) -> bytes:
@@ -55,6 +56,8 @@ class SerialModel(QObject):
         self._last_turn_probe_done_revision = self._motor.turn_probe_done_revision
         self._last_motor_session_revision = self._motor.session_revision
         self._grayscale = GrayscaleModel()
+        self._ui_settings = UiSettings(log_directory.parent / ".user_profile.json")
+        self._grayscale.setActiveHigh(bool(self._ui_settings.values["activeHigh"]))
         self._worker = SerialWorker(log_directory, additional_log_directories=additional_log_directories)
         self._motor_control = MotorControlModel(self._worker)
         self._worker.motorControlReceived.connect(self._motor_control.receive)
@@ -95,6 +98,10 @@ class SerialModel(QObject):
     @Property("QStringList", notify=changed)
     def ports(self) -> list[str]:
         return self._ports
+
+    @Property("QVariantMap", constant=True)
+    def uiSettings(self) -> dict[str, object]:
+        return dict(self._ui_settings.values)
 
     @Property(QObject, constant=True)
     def calibration(self) -> QObject:
@@ -184,14 +191,22 @@ class SerialModel(QObject):
             self.changed.emit()
             return
         self._ports = found
-        if self._selected_port not in found:
+        remembered = self._ui_settings.values["selectedPort"]
+        if remembered in found:
+            self._selected_port = remembered
+        elif self._selected_port not in found:
             self._selected_port = found[0] if found else ""
         self.changed.emit()
     @Slot(str)
     def setSelectedPort(self, port: str) -> None:
         if port in self._ports or not self._ports:
             self._selected_port = port
+            self._ui_settings.set("selectedPort", port)
             self.changed.emit()
+
+    @Slot(str, "QVariant")
+    def saveUiSetting(self, key: str, value: object) -> None:
+        self._ui_settings.set(key, value)
 
     @Slot(int)
     def setBaudRate(self, baud: int) -> None:
@@ -212,6 +227,7 @@ class SerialModel(QObject):
             return
 
         self._selected_port = port
+        self._ui_settings.set("selectedPort", port)
         self._baud_rate = baud
         self._connecting = True
         self._status_text = f"正在连接 {port}"

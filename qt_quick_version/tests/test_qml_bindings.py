@@ -221,7 +221,7 @@ def test_motion_page_and_navigation_bindings_exist():
     assert "page.controls.message" in motion
     assert 'validator: IntValidator { bottom: 3; top: 100 }' in motion
     assert 'text: "自适应 PID"' in motion
-    assert 'text: "8.0"' in motion and 'text: "0.8"' in motion
+    assert 'trackKp || "8.0"' in motion and 'trackKd || "0.8"' in motion
     assert "calibrateEncoderByDistance" in motion
     assert "actualDistanceInput.activeFocus" in motion
     assert 'adaptive: trackAdaptive.checked' in motion
@@ -231,7 +231,7 @@ def test_motion_page_and_navigation_bindings_exist():
     assert 'page.summary.trackJunctions == null' in motion
     assert 'page.summary.trackActiveCount == null' in motion
     assert 'maxRpm: 35' in motion
-    assert 'text: "35"' in motion
+    assert 'turnRpm || "35"' in motion
     assert "page.grayscale.status === \"live\"" in motion
     assert "serialModel.grayscale.activeHigh" in motion
     assert "trackLostInput.activeFocus" in motion
@@ -259,3 +259,54 @@ def test_grayscale_low_active_indicator_uses_valid_low_level_color():
     grayscale = (QML / "pages" / "GrayscalePage.qml").read_text(encoding="utf-8")
     assert 'levelIndicator.level >= 0 ? "#CBD5E1"' in grayscale
     assert "channel.level >= 0 ? Theme.Theme.text" in grayscale
+
+
+def test_gugugaga_branding_sidebar_shortcut_and_serial_quick_commands():
+    main = (QML / "Main.qml").read_text(encoding="utf-8")
+    sidebar = (QML / "components" / "SideBar.qml").read_text(encoding="utf-8")
+    serial = (QML / "pages" / "SerialPage.qml").read_text(encoding="utf-8")
+    app = (QML.parent / "main.py").read_text(encoding="utf-8")
+
+    assert 'title: "咕咕嘎嘎 · MSPM0 智能车控制台"' in main
+    assert 'text: "咕咕嘎嘎"' in sidebar
+    assert 'text: "GUGUGAGA ROVER"' in sidebar
+    assert 'text: "v2.4 · 咕咕嘎嘎"' in sidebar
+    assert 'source: "../../assets/app_icon.svg"' in sidebar
+    assert 'sequence: "Ctrl+D"' in sidebar
+    assert 'app.setApplicationName("咕咕嘎嘎")' in app
+    assert 'QIcon(str(ROOT / "assets" / "app_icon.svg"))' in app
+    for command in ("STATUS", "GETSTORE", "GETENC", "ICAL,STATUS"):
+        assert f'command: "{command}"' in serial
+
+
+def test_motion_page_persists_controls_and_exposes_preflight_and_trajectory():
+    motion = (QML / "pages" / "MotionPage.qml").read_text(encoding="utf-8")
+    for key in ("moveDistance", "moveSpeed", "turnAngle", "turnRpm", "trackSpeed",
+                "trackKp", "trackKd", "trackLostMs", "trackJunctions", "trackInvertSteer",
+                "trackAdaptive", "actualDistance", "activeHigh"):
+        assert f'saveUiSetting("{key}"' in motion
+        if key != "activeHigh":
+            assert f"serialModel.uiSettings.{key}" in motion
+    for name in ("imuReadinessBadge", "turnReadinessBadge", "flashReadinessBadge",
+                 "grayscaleReadinessBadge", "clearTrajectoryButton",
+                 "turnCalibrationNavigationButton"):
+        assert f'objectName: "{name}"' in motion
+    assert "page.navigateToPage(1)" in motion
+    assert "page.navigateToPage(2)" in motion
+    assert "page.navigateToPage(3)" in motion
+    assert "property var trajectoryPoints: []" in motion
+    assert "if (points.length > 600)" in motion
+    assert "Canvas {" in motion
+    assert 'text: "实时轮速与 PWM"' in motion
+    assert "page.summary.targetRpmA" in motion and "page.summary.filteredRpmA" in motion
+    assert "page.summary.targetRpmB" in motion and "page.summary.filteredRpmB" in motion
+    assert "page.summary.dutyA" in motion and "page.summary.dutyB" in motion
+    assert "page.clearTrajectory(true)" in motion
+    assert "summary.odomDistMm == null" in motion
+    assert "summary.odomXMm == null" in motion
+    assert "summary.odomYMm == null" in motion
+    assert "summary.odomYawDeg == null" in motion
+    assert "page.summary.odomDistMm != null" in motion
+    assert 'page.summary.turnProbeState === 2 ? "转向已校准"' in motion
+    assert 'page.controls.flashSyncStatus === "已存 Flash" ? "Flash 已同步"' in motion
+    assert 'page.grayscale.status === "live" ? "灰度在线"' in motion

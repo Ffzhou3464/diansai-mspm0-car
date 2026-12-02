@@ -7,6 +7,16 @@ Rectangle {
     signal pageSelected(int index)
     property int currentIndex: 0
 
+    Shortcut {
+        objectName: "serialToggleShortcut"
+        sequence: "Ctrl+D"
+        context: Qt.WindowShortcut
+        enabled: !serialModel.demoMode
+        onActivated: serialModel.connected || serialModel.connecting
+                     ? serialModel.closePort()
+                     : serialModel.openPort(serialModel.selectedPort, serialModel.baudRate)
+    }
+
     Layout.preferredWidth: 220
     Layout.minimumWidth: 200
     Layout.fillHeight: true
@@ -29,30 +39,29 @@ Rectangle {
                 Layout.preferredWidth: 38
                 Layout.preferredHeight: 38
                 radius: 10
-                color: "#E5EFFF"
-                border.width: 1
-                border.color: "#C8DAF6"
-                Text {
-                    anchors.centerIn: parent
-                    text: "EC"
-                    color: "#2455A0"
-                    font.family: AppFonts.mono
-                    font.pointSize: 11
-                    font.weight: Font.Bold
+                color: "transparent"
+                border.width: 0
+                Image {
+                    anchors.fill: parent
+                    source: "../../assets/app_icon.svg"
+                    sourceSize: Qt.size(38, 38)
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                    Accessible.ignored: true
                 }
             }
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 1
                 Text {
-                    text: "电赛检测"
+                    text: "咕咕嘎嘎"
                     color: Theme.Theme.text
                     font.family: AppFonts.ui
                     font.pointSize: 12
                     font.weight: Font.DemiBold
                 }
                 Text {
-                    text: "ENGINEERING CONSOLE"
+                    text: "GUGUGAGA ROVER"
                     color: Theme.Theme.muted
                     font.family: AppFonts.mono
                     font.pointSize: 7
@@ -222,7 +231,7 @@ Rectangle {
 
         Text {
             Layout.fillWidth: true
-            text: "后台接收 · 界面批量更新"
+            text: "v2.4 · 咕咕嘎嘎"
             color: Theme.Theme.muted
             font.family: AppFonts.ui
             font.pointSize: 7

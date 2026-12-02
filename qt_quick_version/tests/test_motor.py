@@ -30,6 +30,21 @@ def test_mixed_chunks_wrap_and_csv(tmp_path):
     assert rows[-1]["filtered_b"] == "-16.7"
 
 
+def test_summary_exposes_latest_rpm_values_and_pwm_for_motion_overview():
+    motor = MotorModel()
+    motor.feed(b"MPID,1,1,10000,10000,0,1,0,20.00,24.00,22.80,180,"
+               b"-10.00,-18.00,-16.70,-175\n")
+
+    summary = motor.summary
+
+    assert summary["targetRpmA"] == "20.0"
+    assert summary["filteredRpmA"] == "22.8"
+    assert summary["dutyA"] == 180
+    assert summary["targetRpmB"] == "-10.0"
+    assert summary["filteredRpmB"] == "-16.7"
+    assert summary["dutyB"] == -175
+
+
 def test_feedback_gaps_sequence_loss_and_boot():
     motor = MotorModel()
     motor.feed(frame(10, 10000) + frame(11, 20000, 3, 3) + frame(13, 40000))

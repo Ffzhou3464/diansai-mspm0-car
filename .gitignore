@@ -10,6 +10,8 @@ logs/
 **/logs/
 *.jsonl
 *.rx.bin
+.user_profile.json
+**/.user_profile.json
 direct_latency_*.json
 *.qtd
 qt_quick_version/tmp_verify/

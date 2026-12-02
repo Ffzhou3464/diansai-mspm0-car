@@ -13,13 +13,17 @@ Item {
     readonly property var summary: serialModel.motor.summary
     readonly property var controls: serialModel.motorControl.view
     readonly property var grayscale: serialModel.grayscale.snapshot
-    readonly property string distanceValue: summary.odomDistMm === null
+    property var trajectoryPoints: []
+    property real lastTrajectoryX: NaN
+    property real lastTrajectoryY: NaN
+    property bool trajectoryAwaitReset: false
+    readonly property string distanceValue: summary.odomDistMm == null
                                              ? "—" : (summary.odomDistMm / 10).toFixed(1)
-    readonly property string xValue: summary.odomXMm === null
+    readonly property string xValue: summary.odomXMm == null
                                      ? "—" : (summary.odomXMm / 10).toFixed(1)
-    readonly property string yValue: summary.odomYMm === null
+    readonly property string yValue: summary.odomYMm == null
                                      ? "—" : (summary.odomYMm / 10).toFixed(1)
-    readonly property string yawValue: !summary.odomValid || summary.odomYawDeg === null
+    readonly property string yawValue: !summary.odomValid || summary.odomYawDeg == null
                                        ? "—" : Number(summary.odomYawDeg).toFixed(2)
     readonly property bool controlMessageIsError: controls.message.indexOf("超出范围") >= 0
                                                    || controls.message.indexOf("失败") >= 0
@@ -28,6 +32,51 @@ Item {
                                                    || controls.message.indexOf("拒绝") >= 0
                                                    || controls.message.indexOf("超时") >= 0
                                                    || controls.message.indexOf("不支持") >= 0
+
+    function clearTrajectory(waitForReset) {
+        page.trajectoryPoints = []
+        page.lastTrajectoryX = NaN
+        page.lastTrajectoryY = NaN
+        page.trajectoryAwaitReset = Boolean(waitForReset)
+        if (page.visible)
+            trajectoryCanvas.requestPaint()
+    }
+
+    function recordTrajectory() {
+        if (page.summary.odomXMm == null || page.summary.odomYMm == null)
+            return
+        const x = Number(page.summary.odomXMm)
+        const y = Number(page.summary.odomYMm)
+        if (!isFinite(x) || !isFinite(y))
+            return
+        if (page.trajectoryAwaitReset) {
+            if (Math.abs(x) > 3 || Math.abs(y) > 3)
+                return
+            page.trajectoryAwaitReset = false
+        }
+        if (isFinite(page.lastTrajectoryX)
+                && Math.hypot(x - page.lastTrajectoryX, y - page.lastTrajectoryY) < 2)
+            return
+        const points = page.trajectoryPoints.slice()
+        points.push({ x: x, y: y, yaw: Number(page.summary.odomYawDeg) || 0 })
+        if (points.length > 600)
+            points.splice(0, points.length - 600)
+        page.trajectoryPoints = points
+        page.lastTrajectoryX = x
+        page.lastTrajectoryY = y
+        if (page.visible)
+            trajectoryCanvas.requestPaint()
+    }
+
+    Connections {
+        target: serialModel.motor
+        function onChanged() { page.recordTrajectory() }
+    }
+
+    onVisibleChanged: if (visible) {
+        page.recordTrajectory()
+        trajectoryCanvas.requestPaint()
+    }
 
     function startMove(distanceCm, speedCms) {
         const distanceMm = Number(distanceCm) * 10
@@ -144,6 +193,30 @@ Item {
                     active: page.summary.motionActive || serialModel.demoMode
                 }
                 Item { Layout.fillWidth: true }
+                ThemedButton {
+                    objectName: "imuReadinessBadge"
+                    text: serialModel.calibration.status.state === "参数已保存" ? "IMU 已校准" : "IMU 未校准"
+                    softHighlighted: serialModel.calibration.status.state === "参数已保存"
+                    onClicked: if (serialModel.calibration.status.state !== "参数已保存") page.navigateToPage(1)
+                }
+                ThemedButton {
+                    objectName: "turnReadinessBadge"
+                    text: page.summary.turnProbeState === 2 ? "转向已校准" : "转向未校准"
+                    softHighlighted: page.summary.turnProbeState === 2
+                    onClicked: if (page.summary.turnProbeState !== 2) page.navigateToPage(2)
+                }
+                ThemedButton {
+                    objectName: "flashReadinessBadge"
+                    text: page.controls.flashSyncStatus === "已存 Flash" ? "Flash 已同步" : "Flash 未同步"
+                    softHighlighted: page.controls.flashSyncStatus === "已存 Flash"
+                    onClicked: if (page.controls.flashSyncStatus !== "已存 Flash") page.navigateToPage(2)
+                }
+                ThemedButton {
+                    objectName: "grayscaleReadinessBadge"
+                    text: page.grayscale.status === "live" ? "灰度在线" : "灰度离线"
+                    softHighlighted: page.grayscale.status === "live"
+                    onClicked: if (page.grayscale.status !== "live") page.navigateToPage(3)
+                }
                 Text {
                     text: "里程计 " + (page.summary.odomValid ? "航向有效" : "位置暂不更新")
                     color: page.summary.odomValid ? Theme.Theme.success : Theme.Theme.warning
@@ -181,9 +254,9 @@ Item {
                     value: page.distanceValue
                     unit: "cm"
                     accent: Theme.Theme.accent
-                    footnote: "轮 A " + (page.summary.odomDistAMm === null ? "—"
+                    footnote: "轮 A " + (page.summary.odomDistAMm == null ? "—"
                                            : (page.summary.odomDistAMm / 10).toFixed(1))
-                             + " · 轮 B " + (page.summary.odomDistBMm === null ? "—"
+                             + " · 轮 B " + (page.summary.odomDistBMm == null ? "—"
                                             : (page.summary.odomDistBMm / 10).toFixed(1)) + " cm"
                 }
                 MetricCard {
@@ -213,6 +286,108 @@ Item {
 
             RowLayout {
                 Layout.fillWidth: true
+                Layout.preferredHeight: 148
+                spacing: 10
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    radius: Theme.Theme.radiusCard
+                    color: Theme.Theme.surface
+                    border.color: Theme.Theme.border
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 5
+                        Text {
+                            text: "实时轮速与 PWM"
+                            color: Theme.Theme.secondary
+                            font.family: AppFonts.ui
+                            font.pointSize: 9
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "A 目标/实测 " + page.summary.targetRpmA + " / " + page.summary.filteredRpmA
+                                  + " RPM (" + page.summary.dutyA + "‰)  ·  B 目标/实测 "
+                                  + page.summary.targetRpmB + " / " + page.summary.filteredRpmB
+                                  + " RPM (" + page.summary.dutyB + "‰)"
+                            color: Theme.Theme.text
+                            font.family: AppFonts.mono
+                            font.pointSize: 10
+                            elide: Text.ElideRight
+                        }
+                        Item { Layout.fillHeight: true }
+                    }
+                }
+                Rectangle {
+                    Layout.preferredWidth: 300
+                    Layout.fillHeight: true
+                    radius: Theme.Theme.radiusCard
+                    color: Theme.Theme.surface
+                    border.color: Theme.Theme.border
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.margins: 9
+                        spacing: 4
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                text: "实时轨迹 · " + page.trajectoryPoints.length + " / 600 点"
+                                color: Theme.Theme.secondary
+                                font.family: AppFonts.ui
+                                font.pointSize: 8
+                            }
+                            Item { Layout.fillWidth: true }
+                            ThemedButton {
+                                objectName: "clearTrajectoryButton"
+                                text: "清除"
+                                onClicked: page.clearTrajectory()
+                            }
+                        }
+                        Canvas {
+                            id: trajectoryCanvas
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            antialiasing: true
+                            onPaint: {
+                                const ctx = getContext("2d")
+                                ctx.clearRect(0, 0, width, height)
+                                const pts = page.trajectoryPoints
+                                if (pts.length === 0) return
+                                let minX = pts[0].x, maxX = minX, minY = pts[0].y, maxY = minY
+                                for (let i = 1; i < pts.length; ++i) {
+                                    minX = Math.min(minX, pts[i].x); maxX = Math.max(maxX, pts[i].x)
+                                    minY = Math.min(minY, pts[i].y); maxY = Math.max(maxY, pts[i].y)
+                                }
+                                const span = Math.max(maxX - minX, maxY - minY, 100)
+                                const scale = Math.min((width - 24) / span, (height - 24) / span)
+                                const centerX = (minX + maxX) / 2, centerY = (minY + maxY) / 2
+                                function px(point) { return width / 2 + (point.x - centerX) * scale }
+                                function py(point) { return height / 2 - (point.y - centerY) * scale }
+                                ctx.strokeStyle = "#DCE4EE"; ctx.lineWidth = 1
+                                ctx.beginPath(); ctx.moveTo(width / 2, 0); ctx.lineTo(width / 2, height); ctx.stroke()
+                                ctx.beginPath(); ctx.moveTo(0, height / 2); ctx.lineTo(width, height / 2); ctx.stroke()
+                                ctx.strokeStyle = "#2563EB"; ctx.lineWidth = 2
+                                ctx.beginPath(); ctx.moveTo(px(pts[0]), py(pts[0]))
+                                for (let i = 1; i < pts.length; ++i) ctx.lineTo(px(pts[i]), py(pts[i]))
+                                ctx.stroke()
+                                ctx.fillStyle = "#16A34A"; ctx.beginPath(); ctx.arc(px(pts[0]), py(pts[0]), 3, 0, Math.PI * 2); ctx.fill()
+                                const last = pts[pts.length - 1], x = px(last), y = py(last)
+                                const angle = (last.yaw - 90) * Math.PI / 180
+                                ctx.fillStyle = "#D73651"; ctx.beginPath()
+                                ctx.moveTo(x + Math.cos(angle) * 8, y + Math.sin(angle) * 8)
+                                ctx.lineTo(x + Math.cos(angle + 2.5) * 6, y + Math.sin(angle + 2.5) * 6)
+                                ctx.lineTo(x + Math.cos(angle - 2.5) * 6, y + Math.sin(angle - 2.5) * 6)
+                                ctx.closePath(); ctx.fill()
+                            }
+                            onWidthChanged: requestPaint()
+                            onHeightChanged: requestPaint()
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
                 spacing: 8
                 ThemedButton {
                     objectName: "motionEmergencyStopButton"
@@ -225,7 +400,10 @@ Item {
                     objectName: "odometryResetButton"
                     text: "里程计清零"
                     enabled: page.controls.canRunMotion
-                    onClicked: serialModel.motorControl.resetOdometry()
+                    onClicked: {
+                        page.clearTrajectory(true)
+                        serialModel.motorControl.resetOdometry()
+                    }
                 }
                 ThemedButton {
                     objectName: "attitudeResetButton"
@@ -244,16 +422,17 @@ Item {
                     id: actualDistanceInput
                     objectName: "actualDistanceInput"
                     Layout.preferredWidth: 78
-                    text: "100"
+                    text: String(serialModel.uiSettings.actualDistance || "100")
                     placeholderText: "5～1000"
                     validator: DoubleValidator { bottom: 5; top: 1000; decimals: 1 }
+                    onTextEdited: serialModel.saveUiSetting("actualDistance", text)
                     onAccepted: page.calibrateEncoderByDistance()
                 }
                 Text { text: "cm"; color: Theme.Theme.secondary; font.family: AppFonts.ui; font.pointSize: 9 }
                 ThemedButton {
                     objectName: "calibrateEncoderByDistanceButton"
                     text: "校准脉冲并保存"
-                    enabled: page.controls.canEdit && page.summary.odomDistMm !== null
+                    enabled: page.controls.canEdit && page.summary.odomDistMm != null
                              && Math.abs(Number(page.summary.odomDistMm)) >= 50
                     onClicked: page.calibrateEncoderByDistance()
                     ToolTip.visible: hovered && !enabled
@@ -341,9 +520,10 @@ Item {
                                 id: moveDistanceInput
                                 objectName: "moveDistanceInput"
                                 Layout.fillWidth: true
-                                text: "50"
+                                text: String(serialModel.uiSettings.moveDistance || "50")
                                 placeholderText: "-500～500 cm"
                                 validator: DoubleValidator { bottom: -500; top: 500; decimals: 1 }
+                                onTextEdited: serialModel.saveUiSetting("moveDistance", text)
                                 onAccepted: page.submitMove()
                             }
                             Text {
@@ -362,9 +542,10 @@ Item {
                                 id: moveSpeedInput
                                 objectName: "moveSpeedInput"
                                 Layout.preferredWidth: 82
-                                text: "20"
+                                text: String(serialModel.uiSettings.moveSpeed || "20")
                                 placeholderText: "5～120"
                                 validator: IntValidator { bottom: 5; top: 120 }
+                                onTextEdited: serialModel.saveUiSetting("moveSpeed", text)
                                 onAccepted: page.submitMove()
                             }
                             Text {
@@ -446,9 +627,10 @@ Item {
                                 id: turnAngleInput
                                 objectName: "turnAngleInput"
                                 Layout.fillWidth: true
-                                text: "90"
+                                text: String(serialModel.uiSettings.turnAngle || "90")
                                 placeholderText: "±1～360°"
                                 validator: DoubleValidator { bottom: -360; top: 360; decimals: 2 }
+                                onTextEdited: serialModel.saveUiSetting("turnAngle", text)
                                 onAccepted: page.submitTurn()
                             }
                             Text {
@@ -467,9 +649,10 @@ Item {
                                 id: turnRpmInput
                                 objectName: "turnRpmInput"
                                 Layout.preferredWidth: 72
-                                text: "35"
+                                text: String(serialModel.uiSettings.turnRpm || "35")
                                 placeholderText: "RPM"
                                 validator: IntValidator { bottom: 10; top: 150 }
+                                onTextEdited: serialModel.saveUiSetting("turnRpm", text)
                                 onAccepted: page.submitTurn()
                             }
                             Text {
@@ -513,6 +696,13 @@ Item {
                             color: Theme.Theme.accent
                             font.family: AppFonts.mono
                             font.pointSize: 9
+                        }
+                        ThemedButton {
+                            objectName: "turnCalibrationNavigationButton"
+                            visible: page.summary.turnProbeState !== 2
+                            text: "去电机页校准"
+                            enabled: !serialModel.demoMode
+                            onClicked: page.navigateToPage(2)
                         }
                     }
                 }
@@ -567,9 +757,10 @@ Item {
                             id: trackSpeedInput
                             objectName: "trackSpeedInput"
                             Layout.preferredWidth: 70
-                            text: "30"
+                            text: String(serialModel.uiSettings.trackSpeed || "30")
                             placeholderText: "3～100"
                             validator: IntValidator { bottom: 3; top: 100 }
+                            onTextEdited: serialModel.saveUiSetting("trackSpeed", text)
                             onAccepted: page.submitTrack()
                         }
                         Text { text: "cm/s  Kp"; color: Theme.Theme.secondary; font.family: AppFonts.ui; font.pointSize: 9 }
@@ -577,9 +768,10 @@ Item {
                             id: trackKpInput
                             objectName: "trackKpInput"
                             Layout.preferredWidth: 72
-                            text: "8.0"
+                            text: String(serialModel.uiSettings.trackKp || "8.0")
                             placeholderText: "0～50"
                             validator: DoubleValidator { bottom: 0; top: 50; decimals: 2 }
+                            onTextEdited: serialModel.saveUiSetting("trackKp", text)
                             onAccepted: page.submitTrack()
                         }
                         Text { text: "Kd"; color: Theme.Theme.secondary; font.family: AppFonts.ui; font.pointSize: 9 }
@@ -587,9 +779,10 @@ Item {
                             id: trackKdInput
                             objectName: "trackKdInput"
                             Layout.preferredWidth: 72
-                            text: "0.8"
+                            text: String(serialModel.uiSettings.trackKd || "0.8")
                             placeholderText: "0～20"
                             validator: DoubleValidator { bottom: 0; top: 20; decimals: 2 }
+                            onTextEdited: serialModel.saveUiSetting("trackKd", text)
                             onAccepted: page.submitTrack()
                         }
                         Text { text: "丢线超时"; color: Theme.Theme.secondary; font.family: AppFonts.ui; font.pointSize: 9 }
@@ -597,9 +790,10 @@ Item {
                             id: trackLostInput
                             objectName: "trackLostInput"
                             Layout.preferredWidth: 76
-                            text: "600"
+                            text: String(serialModel.uiSettings.trackLostMs || "600")
                             placeholderText: "100～3000"
                             validator: IntValidator { bottom: 100; top: 3000 }
+                            onTextEdited: serialModel.saveUiSetting("trackLostMs", text)
                             onAccepted: page.submitTrack()
                         }
                         Text { text: "ms  停路口"; color: Theme.Theme.secondary; font.family: AppFonts.ui; font.pointSize: 9 }
@@ -607,9 +801,10 @@ Item {
                             id: trackJunctionInput
                             objectName: "trackJunctionInput"
                             Layout.preferredWidth: 58
-                            text: "0"
+                            text: String(serialModel.uiSettings.trackJunctions || "0")
                             placeholderText: "0～20"
                             validator: IntValidator { bottom: 0; top: 20 }
+                            onTextEdited: serialModel.saveUiSetting("trackJunctions", text)
                             onAccepted: page.submitTrack()
                         }
                         Text { text: "个"; color: Theme.Theme.secondary; font.family: AppFonts.ui; font.pointSize: 9 }
@@ -634,7 +829,10 @@ Item {
                             objectName: "trackActiveHighCheckBox"
                             text: "高电平=黑线"
                             checked: serialModel.grayscale.activeHigh
-                            onToggled: serialModel.grayscale.setActiveHigh(checked)
+                            onToggled: {
+                                serialModel.grayscale.setActiveHigh(checked)
+                                serialModel.saveUiSetting("activeHigh", checked)
+                            }
                             font.family: AppFonts.ui
                             font.pointSize: 9
                         }
@@ -642,7 +840,8 @@ Item {
                             id: trackInvertSteer
                             objectName: "trackInvertSteerCheckBox"
                             text: "反向转向"
-                            checked: false
+                            checked: Boolean(serialModel.uiSettings.trackInvertSteer)
+                            onToggled: serialModel.saveUiSetting("trackInvertSteer", checked)
                             font.family: AppFonts.ui
                             font.pointSize: 9
                         }
@@ -650,7 +849,8 @@ Item {
                             id: trackAdaptive
                             objectName: "trackAdaptiveCheckBox"
                             text: "自适应 PID"
-                            checked: true
+                            checked: Boolean(serialModel.uiSettings.trackAdaptive)
+                            onToggled: serialModel.saveUiSetting("trackAdaptive", checked)
                             font.family: AppFonts.ui
                             font.pointSize: 9
                             ToolTip.visible: hovered
