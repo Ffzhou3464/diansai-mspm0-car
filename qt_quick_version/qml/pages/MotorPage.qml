@@ -138,10 +138,8 @@ Item {
             StatusBadge {
                 visible: serialModel.connected && serialModel.motor.summary.headingMode >= 0
                 label: serialModel.motor.summary.headingMode === 3
-                       ? "航向失锁，电机已停机 · " + serialModel.motor.summary.headingAdjustmentText
+                       ? "航向失锁，电机已停机"
                        : serialModel.motor.summary.headingState
-                         + (serialModel.motor.summary.headingAdjustmentVisible
-                            ? " · " + serialModel.motor.summary.headingAdjustmentText : "")
                 tone: serialModel.motor.summary.headingMode === 3 ? Theme.Theme.error
                       : serialModel.motor.summary.headingMode === 2 ? Theme.Theme.warning
                       : serialModel.motor.summary.headingMode === 1 ? Theme.Theme.warning
@@ -236,6 +234,7 @@ Item {
                     ThemedButton {
                         text: "启动"
                         enabled: page.controls.canStart
+                        highlighted: page.controls.canStart
                         onClicked: startDialog.open()
                     }
                     ThemedButton {
@@ -268,12 +267,15 @@ Item {
                     ThemedButton { text: "−5"; enabled: page.controls.canTarget; onClicked: page.adjustTargets(-5) }
                     ThemedButton { text: "清零"; enabled: page.controls.canTarget; onClicked: page.clearTargets() }
                     Item { Layout.fillWidth: true }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
+                    Rectangle {
+                        Layout.preferredWidth: 1
+                        Layout.preferredHeight: 22
+                        Layout.leftMargin: 4
+                        Layout.rightMargin: 4
+                        color: Theme.Theme.border
+                    }
                     Text {
-                        text: "双轮直行预设 cm/s："
+                        text: "双轮 cm/s"
                         color: Theme.Theme.secondary
                         font.family: AppFonts.ui
                         font.pointSize: 8
@@ -281,7 +283,6 @@ Item {
                     ThemedButton { text: "20"; enabled: page.controls.canTarget; onClicked: page.setStraightSpeed(20) }
                     ThemedButton { text: "40"; enabled: page.controls.canTarget; onClicked: page.setStraightSpeed(40) }
                     ThemedButton { text: "60"; enabled: page.controls.canTarget; onClicked: page.setStraightSpeed(60) }
-                    Item { Layout.fillWidth: true }
                 }
 
                 RowLayout {

@@ -38,3 +38,45 @@ def test_telemetry_plot_draws_a_zero_reference_when_axis_spans_zero():
     )
     assert "if y_min < 0 < y_max" in plot
     assert "Qt.PenStyle.DotLine" in plot
+
+
+def test_motor_controls_keep_heading_badge_compact_and_combine_straight_presets():
+    motor = (QML / "pages" / "MotorPage.qml").read_text(encoding="utf-8")
+    badge = motor.split('visible: serialModel.connected && serialModel.motor.summary.headingMode >= 0', 1)[1]
+    badge = badge.split("active: visible", 1)[0]
+    assert '"航向失锁，电机已停机"' in badge
+    assert "headingAdjustmentText" not in badge
+    assert "highlighted: page.controls.canStart" in motor
+
+    quick_row_start = motor.index('text: "快捷设定方向并下发："')
+    next_row = motor.index("\n                RowLayout {", quick_row_start)
+    quick_row = motor[quick_row_start:next_row]
+    assert all(f'text: "{speed}"' in quick_row for speed in (20, 40, 60))
+    assert "Layout.preferredWidth: 1" in quick_row
+
+
+def test_metric_cards_are_compact_without_reducing_value_readability():
+    card = (QML / "components" / "MetricCard.qml").read_text(encoding="utf-8")
+    assert "Layout.preferredHeight: 72" in card
+    assert "font.pointSize: 18" in card
+    assert "anchors.leftMargin: 12" in card
+
+
+def test_grayscale_line_track_uses_separate_label_and_slider_rows():
+    grayscale = (QML / "pages" / "GrayscalePage.qml").read_text(encoding="utf-8")
+    assert 'text: "黑线中心 " + page.telemetry.linePosition' in grayscale
+    assert 'text: "−3.5  /  0  /  +3.5"' in grayscale
+    assert "id: lineTrack" in grayscale
+    assert "Layout.preferredHeight: 16" in grayscale
+    assert "anchors.verticalCenter: lineTrack.verticalCenter" in grayscale
+
+
+def test_navigation_items_show_motor_and_imu_activity_indicators():
+    nav_item = (QML / "components" / "NavItem.qml").read_text(encoding="utf-8")
+    sidebar = (QML / "components" / "SideBar.qml").read_text(encoding="utf-8")
+    assert 'property color indicatorColor: "transparent"' in nav_item
+    assert "Layout.preferredWidth: 8" in nav_item
+    assert "Layout.preferredHeight: 8" in nav_item
+    assert 'serialModel.calibration.status.state === "采样中"' in sidebar
+    assert "serialModel.motorControl.view.statusKnown" in sidebar
+    assert "serialModel.motorControl.view.board.run" in sidebar

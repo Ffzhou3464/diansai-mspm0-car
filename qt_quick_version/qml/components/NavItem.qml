@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Layouts
 
 ThemedButton {
     id: control
@@ -6,6 +7,7 @@ ThemedButton {
     required property string label
     required property string glyph
     property bool current: false
+    property color indicatorColor: "transparent"
 
     implicitHeight: 54
     implicitWidth: 188
@@ -26,17 +28,16 @@ ThemedButton {
         border.color: "#BBD3F5"
     }
 
-    contentItem: Row {
+    contentItem: RowLayout {
+        anchors.fill: parent
         spacing: 12
-        leftPadding: 2
-        anchors.verticalCenter: parent.verticalCenter
+        anchors.leftMargin: 2
 
         Rectangle {
-            width: 28
-            height: 28
+            Layout.preferredWidth: 28
+            Layout.preferredHeight: 28
             radius: 7
             color: control.current ? "#CFE1FA" : "#E9EFF6"
-            anchors.verticalCenter: parent.verticalCenter
             Text {
                 anchors.centerIn: parent
                 text: control.glyph
@@ -47,12 +48,21 @@ ThemedButton {
             }
         }
         Text {
+            id: labelText
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
             text: control.label
             color: control.current ? "#18365F" : "#475569"
             font.family: AppFonts.ui
             font.pointSize: 10
             font.weight: control.current ? Font.DemiBold : Font.Normal
-            anchors.verticalCenter: parent.verticalCenter
+        }
+        Rectangle {
+            Layout.preferredWidth: 8
+            Layout.preferredHeight: 8
+            visible: control.indicatorColor.a > 0
+            radius: width / 2
+            color: control.indicatorColor
         }
     }
 

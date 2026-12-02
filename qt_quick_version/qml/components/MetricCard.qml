@@ -12,7 +12,7 @@ Rectangle {
     property string footnote: ""
 
     Layout.fillWidth: true
-    Layout.preferredHeight: 82
+    Layout.preferredHeight: 72
     radius: Theme.Theme.radiusCard
     color: Theme.Theme.surface
     border.width: 1
@@ -20,9 +20,9 @@ Rectangle {
 
     RowLayout {
         anchors.fill: parent
-        anchors.leftMargin: 15
-        anchors.rightMargin: 14
-        spacing: 13
+        anchors.leftMargin: 12
+        anchors.rightMargin: 12
+        spacing: 10
 
         Rectangle {
             Layout.preferredWidth: 3
@@ -45,7 +45,7 @@ Rectangle {
                 text: card.value
                 color: Theme.Theme.text
                 font.family: AppFonts.mono
-                font.pointSize: 20
+                font.pointSize: 18
                 font.weight: Font.Medium
                 elide: Text.ElideRight
                 Layout.fillWidth: true

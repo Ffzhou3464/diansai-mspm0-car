@@ -180,6 +180,8 @@ Rectangle {
             label: "IMU 监控"
             glyph: "IMU"
             current: sidebar.currentIndex === 1
+            indicatorColor: serialModel.calibration.status.state === "采样中"
+                            ? Theme.Theme.accent : "transparent"
             onClicked: sidebar.pageSelected(1)
         }
 
@@ -187,6 +189,9 @@ Rectangle {
             label: "电机 PID"
             glyph: "PID"
             current: sidebar.currentIndex === 2
+            indicatorColor: serialModel.motorControl.view.statusKnown
+                            && serialModel.motorControl.view.board.run
+                            ? Theme.Theme.warning : "transparent"
             onClicked: sidebar.pageSelected(2)
         }
 

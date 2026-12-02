@@ -99,47 +99,61 @@ Item {
                     font.pointSize: 8
                 }
 
-                Item {
+                ColumnLayout {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 36
-                    Text {
-                        anchors.left: parent.left
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: "黑线中心  " + page.telemetry.linePosition
-                        color: Theme.Theme.secondary
-                        font.family: AppFonts.mono
-                        font.pointSize: 8
+                    spacing: 4
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text {
+                            text: "黑线中心 " + page.telemetry.linePosition
+                            color: Theme.Theme.secondary
+                            font.family: AppFonts.mono
+                            font.pointSize: 8
+                        }
+                        Item { Layout.fillWidth: true }
+                        Text {
+                            text: "−3.5  /  0  /  +3.5"
+                            color: Theme.Theme.muted
+                            font.family: AppFonts.mono
+                            font.pointSize: 8
+                        }
                     }
-                    Rectangle {
-                        id: lineTrack
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.bottom: parent.bottom
-                        height: 5
-                        radius: 2
-                        color: Theme.Theme.raised
-                        border.color: Theme.Theme.border
-                    }
-                    Rectangle {
-                        anchors.horizontalCenter: lineTrack.horizontalCenter
-                        anchors.verticalCenter: lineTrack.verticalCenter
-                        width: 1
-                        height: 14
-                        color: Theme.Theme.secondary
-                    }
-                    Rectangle {
-                        visible: page.telemetry.linePositionValue !== null
-                                 && page.telemetry.status === "live"
-                        x: Math.max(lineTrack.x,
-                                    Math.min(lineTrack.x + lineTrack.width - width,
-                                             lineTrack.x + ((page.telemetry.linePositionValue + 3.5) / 7.0)
-                                             * lineTrack.width - width / 2))
-                        anchors.verticalCenter: lineTrack.verticalCenter
-                        width: 10
-                        height: 16
-                        radius: 4
-                        color: Theme.Theme.accent
-                        border.color: Theme.Theme.surface
+
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 16
+                        Rectangle {
+                            id: lineTrack
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            height: 5
+                            radius: 2
+                            color: Theme.Theme.raised
+                            border.color: Theme.Theme.border
+                        }
+                        Rectangle {
+                            anchors.horizontalCenter: lineTrack.horizontalCenter
+                            anchors.verticalCenter: lineTrack.verticalCenter
+                            width: 1
+                            height: 14
+                            color: Theme.Theme.secondary
+                        }
+                        Rectangle {
+                            visible: page.telemetry.linePositionValue !== null
+                                     && page.telemetry.status === "live"
+                            x: Math.max(lineTrack.x,
+                                        Math.min(lineTrack.x + lineTrack.width - width,
+                                                 lineTrack.x + ((page.telemetry.linePositionValue + 3.5) / 7.0)
+                                                 * lineTrack.width - width / 2))
+                            anchors.verticalCenter: lineTrack.verticalCenter
+                            width: 10
+                            height: 16
+                            radius: 4
+                            color: Theme.Theme.accent
+                            border.color: Theme.Theme.surface
+                        }
                     }
                 }
 
