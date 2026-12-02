@@ -52,6 +52,28 @@ def test_control_flow_and_priority_stop(tmp_path):
     assert motor.local_config()['targets'] == [2000, -2000]
 
 
+def test_send_motor_query_uses_incrementing_mctl_ids_and_rejects_unknown(tmp_path):
+    worker, motor = ready_link(tmp_path)
+    sent = []
+    worker._send_bytes = sent.append
+    first_id = int(motor.settings.value(motor.key('next'), '1'))
+
+    motor.sendMotorQuery('GETPID')
+    assert motor.pending is not None
+    assert motor.pending[:2] == (first_id, 'GETPID')
+    worker._send_motor_request()
+    expected = f'MCTL,1,{first_id},GETPID\n'.encode('ascii')
+    assert sent[-1] == expected
+    reply(motor, 'GETPID', 'OK,A,2000,6000,0,200,20000,B,2000,6000,0,200,20000')
+
+    next_id = int(motor.settings.value(motor.key('next'), '1'))
+    assert next_id == (first_id + 1 if first_id < 0xffffffff else 1)
+    motor.sendMotorQuery('DELETE_ALL')
+    assert motor.pending is None
+    assert int(motor.settings.value(motor.key('next'), '1')) == next_id
+    assert sent[-1] == expected
+
+
 def test_probe_deadzone_requires_valid_encoder_and_controls_heartbeat(tmp_path):
     worker, motor = ready_link(tmp_path)
     motor.probeDeadzone()
@@ -278,6 +300,7 @@ def test_calibrate_encoder_by_distance_applies_and_saves(tmp_path):
     assert motor.pending is not None and motor.pending[1] == 'SAVE'
     request, _, started = motor.pending
     motor.receive(f'MCTL,1,{request},SAVE,OK,4,2', started + .2)
+    assert motor.pending is not None and motor.pending[1] == 'ODOMRESET'
     assert motor.encoder[:4] == [1997, 1997, 0, 0]
     assert motor.view['flashSyncStatus'] == '已存 Flash'
 

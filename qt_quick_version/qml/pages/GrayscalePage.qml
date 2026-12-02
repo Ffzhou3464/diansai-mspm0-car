@@ -60,7 +60,10 @@ Item {
             CheckBox {
                 text: checked ? "高电平=黑线" : "低电平=黑线"
                 checked: serialModel.grayscale.activeHigh
-                onToggled: serialModel.grayscale.setActiveHigh(checked)
+                onToggled: {
+                    serialModel.grayscale.setActiveHigh(checked)
+                    serialModel.saveUiSetting("activeHigh", checked)
+                }
             }
             StatusBadge {
                 label: page.telemetry.trackState
@@ -141,7 +144,7 @@ Item {
                             color: Theme.Theme.secondary
                         }
                         Rectangle {
-                            visible: page.telemetry.linePositionValue !== null
+                            visible: page.telemetry.linePositionValue != null
                                      && page.telemetry.status === "live"
                             x: Math.max(lineTrack.x,
                                         Math.min(lineTrack.x + lineTrack.width - width,

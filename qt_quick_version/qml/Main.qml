@@ -145,10 +145,10 @@ ApplicationWindow {
                               ? "灰度 " + serialModel.grayscale.snapshot.rate + " Hz · 缺号 "
                                 + serialModel.grayscale.snapshot.missing
                               : serialModel.motor.summary.motionStateText + " · 里程 "
-                                + (serialModel.motor.summary.odomDistMm === null ? "—"
+                                + (serialModel.motor.summary.odomDistMm == null ? "—"
                                    : (serialModel.motor.summary.odomDistMm / 10).toFixed(1))
                                 + " cm · IMU Yaw "
-                                + (serialModel.motor.summary.odomYawDeg === null ? "—"
+                                + (serialModel.motor.summary.odomYawDeg == null ? "—"
                                    : Number(serialModel.motor.summary.odomYawDeg).toFixed(2)) + "°"
                         color: Theme.Theme.muted
                         font.family: AppFonts.mono

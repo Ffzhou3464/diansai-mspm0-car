@@ -321,7 +321,9 @@ Item {
                             required property var modelData
                             text: modelData.label
                             enabled: serialModel.connected
-                            onClicked: serialModel.send(modelData.command, "UTF-8", "LF")
+                            onClicked: modelData.command === "ICAL,STATUS"
+                                       ? serialModel.calibration.query()
+                                       : serialModel.motorControl.sendMotorQuery(modelData.command)
                         }
                     }
                     Item { Layout.fillWidth: true }

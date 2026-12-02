@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 
 
 QML = Path(__file__).resolve().parents[1] / "qml"
@@ -181,6 +182,17 @@ def test_serial_filter_status_and_chart_cursor_time_bubble_are_visible_in_qml():
     assert 'color: Theme.Theme.surface' in chart
 
 
+def test_qml_numeric_null_guards_do_not_use_strict_null_comparisons():
+    strict_null = re.compile(r"(?:===|!==)\s*null")
+    for path in QML.rglob("*.qml"):
+        source = path.read_text(encoding="utf-8")
+        for match in strict_null.finditer(source):
+            line = source.splitlines()[source.count("\n", 0, match.start())]
+            assert re.search(r"(?:\.item|object|dialog|window).*?(?:===|!==)\s*null", line), (
+                f"Strict null comparison should only guard an object reference: {path}: {line}"
+            )
+
+
 def test_motor_imu_and_grayscale_information_uses_current_readable_states():
     motor = (QML / "pages" / "MotorPage.qml").read_text(encoding="utf-8")
     imu = (QML / "pages" / "ImuPage.qml").read_text(encoding="utf-8")
@@ -277,6 +289,14 @@ def test_gugugaga_branding_sidebar_shortcut_and_serial_quick_commands():
     assert 'QIcon(str(ROOT / "assets" / "app_icon.svg"))' in app
     for command in ("STATUS", "GETSTORE", "GETENC", "ICAL,STATUS"):
         assert f'command: "{command}"' in serial
+    assert 'serialModel.motorControl.sendMotorQuery(modelData.command)' in serial
+    assert 'serialModel.calibration.query()' in serial
+    assert 'serialModel.send(modelData.command, "UTF-8", "LF")' not in serial
+    assert 'serialModel.motor.summary.odomDistMm == null' in main
+    assert 'serialModel.motor.summary.odomYawDeg == null' in main
+    grayscale = (QML / "pages" / "GrayscalePage.qml").read_text(encoding="utf-8")
+    assert 'page.telemetry.linePositionValue != null' in grayscale
+    assert 'serialModel.saveUiSetting("activeHigh", checked)' in grayscale
 
 
 def test_motion_page_persists_controls_and_exposes_preflight_and_trajectory():

@@ -228,6 +228,19 @@ class MotorControlModel(QObject):
         self.flow = deque([('GETPID', ()), ('GETENC', ()), ('GETDZ', ()), ('GETSTORE', ())])
         self.issue('STATUS')
 
+    @Slot(str)
+    def sendMotorQuery(self, action):
+        if action not in {'STATUS', 'GETSTORE', 'GETENC', 'GETPID', 'GETDZ'}:
+            self.bad_input('不支持此电机查询指令')
+            return
+        if not self.connected:
+            return
+        if self.pending or self.flow:
+            self.flow.append((action, ()))
+            self.changed.emit()
+            return
+        self.issue(action)
+
     @Slot()
     def readSpeed(self):
         if not self.view['canReadSpeed']:
@@ -518,6 +531,7 @@ class MotorControlModel(QObject):
             self.bad_input('校准后的编码器 CPR 须为 100～10000')
             return
         self.apply_config('SETENC', (new_a, new_b, *self.encoder[2:4]), True)
+        self.flow.append(('ODOMRESET', ()))
         self.message = (f'已按实测距离校准编码器：A={new_a}, B={new_b} 脉冲/圈，正在写入 Flash')
         self.changed.emit()
 
