@@ -52,6 +52,40 @@ def test_heading_frames_expose_lost_stop_reason():
     assert motor.summary['headingTrimCrpm'] == 45
 
 
+def test_dual_wheel_and_heading_plot_modes_align_to_motor_time():
+    motor = MotorModel()
+    motor.feed(b'MHD,1,1,10000,9000,1,125,50\n')
+    assert not motor.heading_history
+    motor.feed(frame(1, 10_000))
+    assert motor.heading_history[0]['seconds'] == motor.rows[0]['seconds']
+    motor.feed(frame(2, 20_000) + b'MHD,1,2,20000,19000,3,-75,-25\n')
+
+    motor.refreshPlot(500, 2, 'a', '双轮对比', False)
+    assert set(motor.plotData['seriesOrder']) == {'filtered_a', 'filtered_b', 'target_avg'}
+    assert 'A 7.76 cm/s' in motor.inspectPlot(0, 'a', '双轮对比')
+    assert '目标' in motor.inspectPlot(0, 'a', '双轮对比')
+
+    motor.refreshPlot(500, 2, 'a', '航向偏差', False)
+    assert motor.plotData['seriesOrder'] == ['heading_error', 'heading_trim']
+    assert [lane['channel'] for lane in motor.plotData['lanes']] == [
+        'heading_error', 'heading_trim'
+    ]
+    assert motor.plotData['curves']['heading_error'][0][0][1] == pytest.approx(1.25)
+    assert '偏差 +1.25°' in motor.inspectPlot(0, 'a', '航向偏差')
+    assert '纠偏' in motor.inspectPlot(0.005, 'a', '航向偏差')
+
+    motor.feed(b'BOOT IMU_CAL_V1 init=1\n')
+    assert not motor.heading_history
+
+
+def test_speed_plot_supports_fixed_symmetric_vertical_scale():
+    motor = MotorModel()
+    motor.feed(frame(1, 10_000))
+    motor.refreshPlot(300, 2, 'a', '速度', False, '±50')
+    assert motor.plotData['yMin'] == -50
+    assert motor.plotData['yMax'] == 50
+
+
 def test_heading_adjustment_summary_formats_and_gates_live_display():
     motor = MotorModel()
     assert not motor.summary['headingAdjustmentVisible']
@@ -116,6 +150,9 @@ def test_motor_page_binds_heading_adjustment_summary():
     source = page.read_text(encoding='utf-8')
     assert 'visible: serialModel.connected && page.summary.headingAdjustmentVisible' in source
     assert 'text: page.summary.headingAdjustmentText' in source
+    assert '"双轮对比"' in source and '"航向偏差"' in source
+    assert 'model: ["自动", "±20", "±50", "±100", "±200"]' in source
+    assert '最近闭环阶跃评估' in source
 
 
 def test_motor_config_dialog_binds_probe_confirmation_progress_stop_and_fill():

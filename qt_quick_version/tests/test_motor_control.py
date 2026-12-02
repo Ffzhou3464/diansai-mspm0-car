@@ -23,6 +23,7 @@ def ready_link(tmp_path):
     reply(model, 'GETENC', 'OK,1664,1664,0,0,0,0,0,0')
     reply(model, 'GETDZ', 'OK,50,50,50,50')
     reply(model, 'GETSTORE', 'OK,2,0,0,0,0,0')
+    assert model.view['flashSyncStatus'] == 'RAM 未保存'
     return worker, model
 
 
@@ -241,6 +242,7 @@ def test_reboot_checks_all_persisted_fields(tmp_path):
     reply(motor, 'GETDZ', 'OK,50,50,50,50')
     reply(motor, 'GETSTORE', 'OK,1,1,1,0,0,0')
     assert '读回参数与待保存值一致' in motor.view['saveStatus']
+    assert motor.view['flashSyncStatus'] == '已存 Flash'
     assert motor.view['board']['a'] == 0 and not motor.view['heartbeat']
 
 
@@ -253,6 +255,7 @@ def test_legacy_storage_probe_keeps_ram_tuning(tmp_path):
     reply(motor, 'GETDZ', 'OK,50,50,50,50')
     reply(motor, 'GETSTORE', 'ERR,4')
     assert motor.view['canTune'] and not motor.view['canSave']
+    assert motor.view['flashSyncStatus'] == '不支持保存'
 
 
 def test_linear_speed_target_and_limit_use_existing_wire_units(tmp_path):

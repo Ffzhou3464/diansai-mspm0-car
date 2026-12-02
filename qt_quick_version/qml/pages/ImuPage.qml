@@ -52,6 +52,11 @@ Item {
                 text: "陀螺仪校准"
                 onClicked: calibrationDialog.open()
             }
+            ThemedButton {
+                text: "姿态归零"
+                enabled: serialModel.calibration.status.canQuery
+                onClicked: serialModel.calibration.resetAttitude()
+            }
         }
 
         Text {
@@ -300,7 +305,7 @@ Item {
                     }
                 }
 
-                RowLayout {
+                Flow {
                     Layout.fillWidth: true
                     spacing: 18
                     Text {
@@ -339,7 +344,25 @@ Item {
                         font.family: AppFonts.mono
                         font.pointSize: 8
                     }
-                    Item { Layout.fillWidth: true }
+                    Text {
+                        text: "Yaw 漂移 " + page.quality.yawDrift + " °/min · "
+                              + page.quality.yawWindowSeconds
+                        color: Theme.Theme.secondary
+                        font.family: AppFonts.mono
+                        font.pointSize: 8
+                    }
+                    Text {
+                        text: "Gz 均值 " + page.quality.gzMean + " °/s"
+                        color: Theme.Theme.secondary
+                        font.family: AppFonts.mono
+                        font.pointSize: 8
+                    }
+                    Text {
+                        text: "Gz 标准差 " + page.quality.gzStd + " °/s"
+                        color: Theme.Theme.secondary
+                        font.family: AppFonts.mono
+                        font.pointSize: 8
+                    }
                 }
             }
         }

@@ -85,3 +85,44 @@ def test_gap_discards_partial_line_and_recovers_at_known_boundary():
     model.update([(gray(14, 700, b"11111111"), 1.15)], 0, False, 1.15)
     assert model.snapshot["channels"] == [1] * 8
     assert model.snapshot["missing"] == "2"
+
+
+def test_active_line_polarity_weighted_position_and_track_states():
+    model = GrayscaleModel()
+    model.set_connected(True)
+
+    model.update([(gray(1, 10, b"00011000"), 1.0)], 0, False, 1.0)
+    assert model.snapshot["activeCount"] == 2
+    assert model.snapshot["linePositionValue"] == 0.0
+    assert model.snapshot["trackState"] == "居中"
+
+    model.update([(gray(2, 20, b"10000000"), 1.01)], 0, False, 1.01)
+    assert model.snapshot["linePositionValue"] == -3.5
+    assert model.snapshot["trackState"] == "偏左"
+    model.update([(gray(3, 30, b"00000001"), 1.02)], 0, False, 1.02)
+    assert model.snapshot["linePositionValue"] == 3.5
+    assert model.snapshot["trackState"] == "偏右"
+    model.update([(gray(4, 40, b"00000000"), 1.03)], 0, False, 1.03)
+    assert model.snapshot["activeCount"] == 0
+    assert model.snapshot["linePositionValue"] is None
+    assert model.snapshot["trackState"] == "丢线"
+    model.update([(gray(5, 50, b"11111111"), 1.04)], 0, False, 1.04)
+    assert model.snapshot["trackState"] == "全黑 / 路口"
+
+    model.setActiveHigh(False)
+    assert not model.snapshot["activeHigh"]
+    assert model.snapshot["trackState"] == "丢线"
+    model.update([(gray(6, 60, b"00000000"), 1.05)], 0, False, 1.05)
+    assert model.snapshot["activeCount"] == 8
+    assert model.snapshot["trackState"] == "全黑 / 路口"
+
+
+def test_grayscale_page_binds_polarity_line_position_and_hit_count():
+    from pathlib import Path
+
+    page = Path(__file__).resolve().parents[1] / "qml" / "pages" / "GrayscalePage.qml"
+    source = page.read_text(encoding="utf-8")
+    assert "setActiveHigh(checked)" in source
+    assert "telemetry.trackState" in source
+    assert "telemetry.linePositionValue" in source
+    assert '"命中路数"' in source

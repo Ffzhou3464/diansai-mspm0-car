@@ -102,6 +102,16 @@ class TelemetryPlot(QQuickPaintedItem):
             lane['channel']: (index, lane['yMin'], lane['yMax'])
             for index, lane in enumerate(lanes)
         }
+        zero_pen = QPen(QColor('#8290A5'), 1.0, Qt.PenStyle.DotLine)
+        zero_axes = ([(lane['channel'], lane['yMin'], lane['yMax']) for lane in lanes]
+                     if lanes else [('', data['yMin'], data['yMax'])])
+        for name, y_min, y_max in zero_axes:
+            if y_min < 0 < y_max:
+                lane_index = lane_by_channel.get(name, (0, y_min, y_max))[0]
+                top = lane_index * lane_height
+                y = top + y_max * lane_height / (y_max - y_min)
+                painter.setPen(zero_pen)
+                painter.drawLine(QPointF(0, y), QPointF(width, y))
         has_lines = False
         for name, pen in zip(data.get('seriesOrder', ()), self._pens):
             lane_index, y0, y1 = lane_by_channel.get(name, (0, data['yMin'], data['yMax']))

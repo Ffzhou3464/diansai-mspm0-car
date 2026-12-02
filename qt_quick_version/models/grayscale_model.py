@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import deque
 
-from PySide6.QtCore import QObject, Property, Signal
+from PySide6.QtCore import QObject, Property, Signal, Slot
 
 from backend.grayscale_protocol import GrayscaleFrame, GrayscaleStream, UINT32_MAX
 
@@ -21,20 +21,50 @@ class GrayscaleModel(QObject):
         self._rate_times: deque[float] = deque(maxlen=21)
         self._missing = 0
         self._status = "offline"
+        self._active_high = True
+
+    def _line_state(self, channels: list[int], live: bool) -> dict[str, object]:
+        if not live:
+            return dict(activeCount="—", linePosition="—", linePositionValue=None,
+                        trackState="等待有效帧", hitChannels=[])
+        hits = [index for index, value in enumerate(channels)
+                if (value == 1) == self._active_high]
+        count = len(hits)
+        position = (sum((index - 3.5) * 1.0 for index in hits) / count
+                    if count else None)
+        state = ('丢线' if count == 0 else '全黑 / 路口' if count >= 6 else
+                 '居中' if abs(position) <= 0.5 else '偏左' if position < -0.5 else '偏右')
+        return dict(activeCount=count,
+                    linePosition=f"{position:+.2f}" if position is not None else "—",
+                    linePositionValue=position, trackState=state, hitChannels=hits)
 
     @Property("QVariantMap", notify=changed)
-    def snapshot(self) -> dict[str, str | list[int]]:
+    def snapshot(self) -> dict[str, object]:
         frame = self._frame if self._status == "live" else None
         times = self._rate_times
         elapsed = times[-1] - times[0] if len(times) > 1 else 0.0
+        channels = list(frame.channels) if frame else [-1] * 8
         return {
             "status": self._status,
-            "channels": list(frame.channels) if frame else [-1] * 8,
+            "channels": channels,
             "sequence": str(frame.sequence) if frame else "—",
             "uptime": str(frame.uptime_ms) if frame else "—",
             "rate": f"{(len(times) - 1) / elapsed:.1f}" if frame and elapsed > 0 else "—",
             "missing": str(self._missing) if self._connected else "—",
+            "activeHigh": self._active_high,
+            **self._line_state(channels, frame is not None),
         }
+
+    @Property(bool, notify=changed)
+    def activeHigh(self) -> bool:
+        return self._active_high
+
+    @Slot(bool)
+    def setActiveHigh(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if enabled != self._active_high:
+            self._active_high = enabled
+            self.changed.emit()
 
     def _reset_session(self) -> None:
         self._frame = None

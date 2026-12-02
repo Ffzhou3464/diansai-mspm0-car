@@ -551,7 +551,35 @@ int main(void) {
     assert(imu660rb_init(&reboot, &port) == IMU_OK);
     assert(!reboot.calibrated && reboot.storage_status == IMU_ERR_NO_CALIBRATION);
 
-    puts("calibration tests passed: real driver, commands, error codes, deduplication, calibration, persistence/reload, motion, cancellation, save failure, timeout");
+    ImuCalProtocol reset_protocol;
+    imu.calibration_state = IMU_CAL_IDLE;
+    imu.ready = true;
+    imu_cal_protocol_init(&reset_protocol, &imu, send_line, 0);
+    imu.attitude_valid = true;
+    imu.reference_started = true;
+    imu.yaw_deg = 12.0f;
+    imu.yaw_continuous_deg = 12.0f;
+    command(&reset_protocol, "ICAL,RESET_ATT,1\n", t);
+    assert(strstr(output, "ICAL,ACK,1,RESET_ATT,ACCEPTED\n"));
+    assert(!imu.attitude_valid && !imu.reference_started && imu.yaw_deg == 0.0f);
+    output[0] = '\0';
+    reset_protocol.motor_running = true;
+    command(&reset_protocol, "ICAL,RESET_ATT,2\n", t);
+    assert(strstr(output, "ICAL,ACK,2,RESET_ATT,E2009\n"));
+    assert(strstr(output, "IERR,1,2,2009,0\n"));
+    output[0] = '\0';
+    reset_protocol.motor_running = false;
+    imu.calibration_state = IMU_CAL_SAMPLING;
+    command(&reset_protocol, "ICAL,RESET_ATT,3\n", t);
+    assert(strstr(output, "ICAL,ACK,3,RESET_ATT,E2001\n"));
+    assert(strstr(output, "IERR,1,3,2001,0\n"));
+    output[0] = '\0';
+    imu.calibration_state = IMU_CAL_IDLE;
+    imu.ready = false;
+    command(&reset_protocol, "ICAL,RESET_ATT,4\n", t);
+    assert(strstr(output, "ICAL,ACK,4,RESET_ATT,E1004\n"));
+
+    puts("calibration tests passed: real driver, commands, error codes, deduplication, calibration, persistence/reload, motion, cancellation, save failure, timeout, attitude reset");
     return 0;
 }
 

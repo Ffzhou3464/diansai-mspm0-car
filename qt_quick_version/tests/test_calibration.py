@@ -12,6 +12,8 @@ def model(tmp_path):
     w=Worker(); m=CalibrationModel(w)
     m.settings=QSettings(str(tmp_path/'ids.ini'), QSettings.Format.IniFormat)
     m.connection(True,'TEST')
+    rid, action, sent = m.pending
+    m.receive(f'ICAL,STATUS,{rid},IDLE,1,0,0,0,24960,0,0', sent + .001)
     return m,w
 
 def status(m, state='IDLE', active=0):
@@ -97,7 +99,37 @@ def test_boot_and_invalid(tmp_path):
     m.receive('ICAL,RESULT,2,SAVED,1,0,0,-1,24960,60000,2',time.monotonic())
     assert not m.status['saved']
     m.receive('BOOT IMU_CAL_V1 init=0 code=0',time.monotonic())
-    assert not m.status['canStart'] and m.status['canQuery']
+    assert not m.status['canStart'] and m.pending[1] == 'STATUS'
+    assert w.sent[-1].startswith(b'ICAL,STATUS,')
+
+
+def test_connection_and_boot_automatically_query_status(tmp_path):
+    w = Worker(); m = CalibrationModel(w)
+    m.settings = QSettings(str(tmp_path / 'auto.ini'), QSettings.Format.IniFormat)
+    m.connection(True, 'TEST')
+    assert m.pending[1] == 'STATUS'
+    assert w.sent[-1] == b'ICAL,STATUS,1\n'
+    m.receive('ICAL,STATUS,1,IDLE,1,0,0,0,24960,0,0', m.pending[2] + .001)
+    m.receive('BOOT IMU_CAL_V1 init=1 code=0', time.monotonic())
+    assert m.pending[1] == 'STATUS'
+    assert w.sent[-1] == b'ICAL,STATUS,2\n'
+
+
+def test_reset_attitude_request_and_ack(tmp_path):
+    m, w = model(tmp_path)
+    m.resetAttitude()
+    rid, action, sent = m.pending
+    assert action == 'RESET_ATT'
+    assert w.sent[-1] == f'ICAL,RESET_ATT,{rid}\n'.encode()
+    m.receive(f'ICAL,ACK,{rid},RESET_ATT,ACCEPTED', sent + .012)
+    assert m.pending is None
+    assert m.status['state'] == '姿态已归零'
+    assert m.status['diagnostic'] == '姿态参考已重置'
+
+    m.resetAttitude()
+    rid, action, sent = m.pending
+    m.receive(f'ICAL,ACK,{rid},RESET_ATT,E2009', sent + .01)
+    assert m.status['diagnosticCode'] == 2009
 
 
 def test_connection_change_clears_device_specific_calibration_state(tmp_path):

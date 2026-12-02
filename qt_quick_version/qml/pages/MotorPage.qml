@@ -19,6 +19,8 @@ Item {
     property int observedConnectionRevision: controls.connectionRevision
     readonly property string selectedChannel: channelBox.currentIndex === 0 ? "a" : "b"
     readonly property bool comparisonMode: modeBox.currentText === "PID 对照"
+    readonly property bool dualWheelMode: modeBox.currentText === "双轮对比"
+    readonly property bool speedMode: ["PID 对照", "双轮对比", "速度", "目标差值"].indexOf(modeBox.currentText) >= 0
     readonly property int boardFault: controls.statusKnown ? controls.board.fault : 0
 
     function inspectAt(ratio) {
@@ -38,6 +40,14 @@ Item {
     function clearTargets() {
         targetA.text = "0.00"
         targetB.text = "0.00"
+        page.targetADraft = true
+        page.targetBDraft = true
+        page.submitTargets(targetA.text, targetB.text)
+    }
+
+    function setStraightSpeed(value) {
+        targetA.text = Number(value).toFixed(2)
+        targetB.text = Number(value).toFixed(2)
         page.targetADraft = true
         page.targetBDraft = true
         page.submitTargets(targetA.text, targetB.text)
@@ -128,13 +138,22 @@ Item {
             StatusBadge {
                 visible: serialModel.connected && serialModel.motor.summary.headingMode >= 0
                 label: serialModel.motor.summary.headingMode === 3
-                       ? "航向失锁，电机已停机"
+                       ? "航向失锁，电机已停机 · " + serialModel.motor.summary.headingAdjustmentText
                        : serialModel.motor.summary.headingState
+                         + (serialModel.motor.summary.headingAdjustmentVisible
+                            ? " · " + serialModel.motor.summary.headingAdjustmentText : "")
                 tone: serialModel.motor.summary.headingMode === 3 ? Theme.Theme.error
                       : serialModel.motor.summary.headingMode === 2 ? Theme.Theme.warning
                       : serialModel.motor.summary.headingMode === 1 ? Theme.Theme.warning
                       : Theme.Theme.secondary
                 active: visible
+            }
+            StatusBadge {
+                label: page.controls.flashSyncStatus
+                tone: page.controls.flashSyncStatus === "已存 Flash" ? Theme.Theme.success
+                      : page.controls.flashSyncStatus === "不支持保存" ? Theme.Theme.muted
+                      : Theme.Theme.warning
+                active: serialModel.connected
             }
             Item { Layout.fillWidth: true }
             ThemedButton {
@@ -225,7 +244,7 @@ Item {
                         onClicked: serialModel.motorControl.decelerate()
                     }
                     ThemedButton {
-                        text: "停止驱动"
+                        text: "停止驱动 (Space)"
                         danger: true
                         enabled: page.controls.connected
                         onClicked: serialModel.motorControl.stop()
@@ -248,6 +267,20 @@ Item {
                     ThemedButton { text: "+5"; enabled: page.controls.canTarget; onClicked: page.adjustTargets(5) }
                     ThemedButton { text: "−5"; enabled: page.controls.canTarget; onClicked: page.adjustTargets(-5) }
                     ThemedButton { text: "清零"; enabled: page.controls.canTarget; onClicked: page.clearTargets() }
+                    Item { Layout.fillWidth: true }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        text: "双轮直行预设 cm/s："
+                        color: Theme.Theme.secondary
+                        font.family: AppFonts.ui
+                        font.pointSize: 8
+                    }
+                    ThemedButton { text: "20"; enabled: page.controls.canTarget; onClicked: page.setStraightSpeed(20) }
+                    ThemedButton { text: "40"; enabled: page.controls.canTarget; onClicked: page.setStraightSpeed(40) }
+                    ThemedButton { text: "60"; enabled: page.controls.canTarget; onClicked: page.setStraightSpeed(60) }
                     Item { Layout.fillWidth: true }
                 }
 
@@ -357,9 +390,16 @@ Item {
                     Layout.fillWidth: true
                     ThemedComboBox {
                         id: modeBox
-                        Layout.preferredWidth: 132
-                        Layout.minimumWidth: 132
-                        model: ["PID 对照", "速度", "目标差值", "PWM"]
+                        Layout.preferredWidth: 142
+                        Layout.minimumWidth: 142
+                        model: ["PID 对照", "双轮对比", "速度", "航向偏差", "目标差值", "PWM"]
+                    }
+                    ThemedComboBox {
+                        id: axisScaleBox
+                        visible: page.speedMode
+                        Layout.preferredWidth: visible ? 82 : 0
+                        Layout.minimumWidth: visible ? 82 : 0
+                        model: ["自动", "±20", "±50", "±100", "±200"]
                     }
                     ThemedComboBox {
                         id: channelBox
@@ -370,7 +410,7 @@ Item {
                     CheckBox {
                         id: rawFeedback
                         text: "原始反馈"
-                        enabled: page.comparisonMode || modeBox.currentText === "速度"
+                        enabled: modeBox.currentText === "PID 对照" || modeBox.currentText === "速度"
                     }
                     ThemedComboBox {
                         id: timeBox
@@ -412,6 +452,17 @@ Item {
                                           {label: "PWM A", tone: Theme.Theme.roll, channel: "a"},
                                           {label: "PWM B", tone: Theme.Theme.pitch, channel: "b"}
                                         ])
+                                   : page.dualWheelMode
+                                     ? [
+                                         {label: "A 路滤波", tone: Theme.Theme.roll, channel: "a"},
+                                         {label: "B 路滤波", tone: Theme.Theme.pitch, channel: "b"},
+                                         {label: "目标速度", tone: Theme.Theme.yaw}
+                                       ]
+                                   : modeBox.currentText === "航向偏差"
+                                     ? [
+                                         {label: "航向偏差", tone: Theme.Theme.roll},
+                                         {label: "差速纠偏", tone: Theme.Theme.pitch}
+                                       ]
                                    : modeBox.currentText === "速度"
                                      ? (rawFeedback.checked
                                         ? [
@@ -424,8 +475,8 @@ Item {
                                             {label: "滤波", tone: Theme.Theme.pitch}
                                           ])
                                      : [
-                                         {label: "A 路", tone: Theme.Theme.roll, channel: "a"},
-                                         {label: "B 路", tone: Theme.Theme.pitch, channel: "b"}
+                                         {label: modeBox.currentText === "PWM" ? "A 路 PWM" : "A 路目标差值", tone: Theme.Theme.roll, channel: "a"},
+                                         {label: modeBox.currentText === "PWM" ? "B 路 PWM" : "B 路目标差值", tone: Theme.Theme.pitch, channel: "b"}
                                        ]
                             delegate: Row {
                                 id: legendItem
@@ -473,7 +524,8 @@ Item {
                     externalCursorEnabled: true
                     externalCursorRatio: page.cursorRatio
                     onCursorMoved: ratio => page.inspectAt(ratio)
-                    axisLabel: modeBox.currentText === "PWM" ? "时间 / s  ·  PWM / ‰"
+                    axisLabel: modeBox.currentText === "航向偏差" ? "时间 / s  ·  航向偏差 / °、纠偏 / cm/s"
+                              : modeBox.currentText === "PWM" ? "时间 / s  ·  PWM / ‰"
                               : modeBox.currentText === "目标差值" ? "时间 / s  ·  最终目标减反馈 / cm/s"
                                                            : "时间 / s  ·  轮缘速度 / cm/s"
                     plotSource: serialModel.motor
@@ -509,6 +561,16 @@ Item {
                 }
                 Text {
                     Layout.fillWidth: true
+                    visible: page.summary.closedLoopReadyA || page.summary.closedLoopReadyB
+                    text: "最近闭环阶跃评估 · A " + page.summary.closedLoopTextA
+                          + " · B " + page.summary.closedLoopTextB
+                    color: Theme.Theme.accent
+                    font.family: AppFonts.mono
+                    font.pointSize: 8
+                    wrapMode: Text.WordWrap
+                }
+                Text {
+                    Layout.fillWidth: true
                     text: "板端暂未上报斜坡参考，目标差值包含斜坡影响。"
                     color: Theme.Theme.muted
                     font.family: AppFonts.ui
@@ -537,7 +599,7 @@ Item {
         triggeredOnStart: true
         onTriggered: serialModel.motor.refreshPlot(
             chart.width - chart.plotLeft - chart.plotRight, Number(timeBox.currentText),
-            page.selectedChannel, modeBox.currentText, rawFeedback.checked)
+            page.selectedChannel, modeBox.currentText, rawFeedback.checked, axisScaleBox.currentText)
     }
 
     Connections {

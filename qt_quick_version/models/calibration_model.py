@@ -37,6 +37,8 @@ class CalibrationModel(QObject):
                          target=24960, elapsed=0, loaded=False, storage=-10,
                          storageKnown=False, resultKnown=False, transport='', rxTransport='', txTransport='')
         self.publish()
+        if connected:
+            self.query()
 
     def issue(self, action, suffix=''):
         if not self.connected or self.pending is not None:
@@ -68,6 +70,11 @@ class CalibrationModel(QObject):
     @Slot()
     def cancel(self):
         if self.data['canCancel']: self.issue('CANCEL', f',{self.active}')
+
+    @Slot()
+    def resetAttitude(self):
+        if self.data['canQuery']:
+            self.issue('RESET_ATT')
 
     def tick(self):
         now = time.monotonic()
@@ -137,6 +144,8 @@ class CalibrationModel(QObject):
                     if pending[1] == 'START': self.active = 0; self.started = 0; self.known = False
                 elif pending[1] == 'START': self.data['state'] = '采样中'
                 elif pending[1] == 'CANCEL': self.data['state'] = '取消已接受 · 等待最终结果'
+                elif pending[1] == 'RESET_ATT':
+                    self.data.update(state='姿态已归零', diagnostic='姿态参考已重置', diagnosticCode=0)
             elif f[1] in ('STATUS','PROGRESS','RESULT') and len(f) == 11:
                 state = f[3]
                 if state not in STATES or f[4] not in ('0','1') or f[5] not in ('0','1'): return

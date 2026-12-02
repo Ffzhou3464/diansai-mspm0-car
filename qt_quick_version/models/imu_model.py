@@ -96,6 +96,25 @@ class ImuModel(QObject):
     @Property("QVariantMap", notify=qualityChanged)
     def quality(self) -> dict[str, Any]:
         stale = self.history.last is not None and time.monotonic() - self.history.last_host_time > 1.0
+        visible = self._visible_samples(self._last_duration)
+        valid_yaw: list[ImuSample] = []
+        for sample in visible:
+            frame = sample.frame
+            if not (frame.calibrated and frame.valid):
+                valid_yaw.clear()
+            elif sample.break_before:
+                valid_yaw[:] = [sample]
+            else:
+                valid_yaw.append(sample)
+        yaw_drift = None
+        if len(valid_yaw) >= 2:
+            elapsed = valid_yaw[-1].seconds - valid_yaw[0].seconds
+            if elapsed >= 1.0:
+                yaw_drift = (valid_yaw[-1].yaw_continuous - valid_yaw[0].yaw_continuous) * 60.0 / elapsed
+        gz_values = [sample.frame.gz for sample in visible]
+        gz_mean = sum(gz_values) / len(gz_values) if gz_values else None
+        gz_std = (math.sqrt(sum((value - gz_mean) ** 2 for value in gz_values) / len(gz_values))
+                  if gz_mean is not None else None)
         return {
             "rate": f"{self.history.rate:.1f}",
             "received": self.history.received,
@@ -106,6 +125,11 @@ class ImuModel(QObject):
             "restarts": self.history.restarts,
             "stale": stale,
             "plotRate": f"{self._plot_rate:.1f}" if self._plot_rate is not None else "—",
+            "yawDrift": f"{yaw_drift:+.3f}" if yaw_drift is not None else "—",
+            "yawWindowSeconds": (f"{valid_yaw[-1].seconds - valid_yaw[0].seconds:.1f}"
+                                 if yaw_drift is not None else "< 1 s / 无有效姿态"),
+            "gzMean": f"{gz_mean:+.3f}" if gz_mean is not None else "—",
+            "gzStd": f"{gz_std:.3f}" if gz_std is not None else "—",
         }
 
     @Property(str, notify=changed)

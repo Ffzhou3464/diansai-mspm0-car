@@ -111,10 +111,13 @@ class MotorControlModel(QObject):
                            f'Kd {kd / 1000:.3f}  PWM 上限 {duty_limit} ‰  '
                            f'死区 {zones} ‰')
         store_text = '等待查询板端保存状态'
+        flash_sync_status = 'RAM 未保存'
         if self.store_supported is False:
             store_text = '板端固件未提供掉电保存接口'
+            flash_sync_status = '不支持保存'
         elif self.store:
             source, matches, sequence, state, error, _ = self.store
+            flash_sync_status = '已存 Flash' if matches == 1 else 'RAM 未保存'
             match_text = {0: '当前配置与记录不同或无有效记录',
                           1: '当前配置与记录一致', None: '当前配置与记录待核对'}[matches]
             store_text = f'{STORE_SOURCES.get(source, "开机来源待查询")} · 记录 {sequence or "无"} · {match_text}'
@@ -133,6 +136,8 @@ class MotorControlModel(QObject):
             canTune=bool(editable),
             canSave=bool(editable and self.encoder and self.store_supported),
             storeText=store_text, saveStatus=self.save_status,
+            flashSyncStatus=flash_sync_status,
+            storeSupported=self.store_supported,
             canTarget=idle and ready and self.pid is not None,
             canDecelerate=idle and ready and running,
             canStart=idle and ready and not running and board.get('enc') == 1

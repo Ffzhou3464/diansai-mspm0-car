@@ -118,6 +118,26 @@ def test_unchanged_sample_time_counts_missing_telemetry_sequences():
     assert history.out_of_order == 0
 
 
+def test_quality_reports_visible_yaw_drift_and_gz_statistics():
+    model = ImuModel()
+    for seq in range(101):
+        model.ingest(line(seq, 1_000_000 + seq * 10_000, yaw=seq * 0.01))
+    quality = model.quality
+    assert quality['yawDrift'] == '+60.000'
+    assert quality['yawWindowSeconds'] == '1.0'
+    assert quality['gzMean'] == '+6.000'
+    assert quality['gzStd'] == '0.000'
+
+
+def test_imu_page_exposes_attitude_reset_and_static_drift_metrics():
+    page = Path(__file__).resolve().parents[1] / 'qml' / 'pages' / 'ImuPage.qml'
+    source = page.read_text(encoding='utf-8')
+    assert 'text: "姿态归零"' in source
+    assert 'serialModel.calibration.resetAttitude()' in source
+    assert 'page.quality.yawDrift' in source
+    assert 'page.quality.gzStd' in source
+
+
 def test_compaction_keeps_spike_and_copy():
     points = [(float(i), 99.0 if i == 50 else 0.0) for i in range(100)]
     assert (50.0, 99.0) in compact_points(points, 5, 0, 100)

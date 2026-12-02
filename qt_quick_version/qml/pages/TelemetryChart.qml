@@ -106,10 +106,12 @@ Item {
                 : axis.channel === "yaw" ? "航向"
                 : axis.channel === "gx" ? "角速度 X"
                 : axis.channel === "gy" ? "角速度 Y"
-                : axis.channel === "gz" ? "角速度 Z" : axis.channel
+                : axis.channel === "gz" ? "角速度 Z"
+                : axis.channel === "heading_error" ? "航向偏差 °"
+                : axis.channel === "heading_trim" ? "纠偏 cm/s" : axis.channel
             readonly property color channelTone: axis.channel === "roll" || axis.channel === "gx"
                 ? Theme.Theme.roll
-                : axis.channel === "pitch" || axis.channel === "gy" ? Theme.Theme.pitch
+                : axis.channel === "pitch" || axis.channel === "gy" || axis.channel === "heading_trim" ? Theme.Theme.pitch
                 : axis.channel === "yaw" || axis.channel === "gz" ? Theme.Theme.yaw
                 : Theme.Theme.secondary
             y: plotArea.y + index * height

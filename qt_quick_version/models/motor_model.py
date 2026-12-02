@@ -71,7 +71,7 @@ class MotorModel(QObject):
         super().__init__()
         self.rows = deque(maxlen=12000)
         self._plot = dict(xStart=0., xEnd=10., yMin=-1., yMax=1., curves={},
-                          notice='等待 MPID v1 遥测')
+                          lanes=[], notice='等待 MPID v1 遥测')
         self._pwm_plot = self._plot
         self._plot_ticks = 0
         self._plot_rate = '0.0'
@@ -88,6 +88,8 @@ class MotorModel(QObject):
         self.lost = self.invalid = self.received = 0
         self.stats = None
         self.heading = None
+        self.heading_history = deque(maxlen=12000)
+        self.pending_headings = {}
         self.deadzone_probe = None
         self.step_id = None
         self.step_id_models = None
@@ -103,6 +105,7 @@ class MotorModel(QObject):
         self.stale = False
         self.plot_key = None
         self._frozen_rows = None
+        self._frozen_heading_history = None
         self._display_rows = []
         self._plot_buckets = PlotBuckets(itemgetter('seconds'), itemgetter('break_before'))
         self._pwm_buckets = PlotBuckets(itemgetter('seconds'), itemgetter('break_before'))
@@ -194,8 +197,17 @@ class MotorModel(QObject):
                     if mode > 3 or not all(-(2**31) <= value < 2**31
                                            for value in (error_cdeg, trim_crpm)):
                         raise ValueError('MHD range')
-                    self.heading = dict(sequence=sequence, timeUs=time_us, sampleUs=sample_us,
-                                        mode=mode, errorCdeg=error_cdeg, trimCrpm=trim_crpm)
+                    heading = dict(sequence=sequence, timeUs=time_us, sampleUs=sample_us,
+                                   mode=mode, errorCdeg=error_cdeg, trimCrpm=trim_crpm)
+                    match = next((row for row in reversed(self.rows)
+                                  if row['seq'] == sequence), None)
+                    if match is not None:
+                        self._record_heading(heading, match)
+                    else:
+                        self.pending_headings[sequence] = heading
+                        if len(self.pending_headings) > 128:
+                            self.pending_headings.pop(next(iter(self.pending_headings)))
+                    self.heading = heading
                     updated = True
                 elif raw.startswith(b'MDZ,'):
                     fields = raw.split(b',')
@@ -246,8 +258,12 @@ class MotorModel(QObject):
                     self.new_session = True
                     self.stats = None
                     self.heading = None
+                    self.heading_history.clear()
+                    self._frozen_heading_history = None
+                    self.pending_headings.clear()
                     self.deadzone_probe = None
                     self.host_times.clear()
+                    self.plot_key = None
                     self._reset_session_analysis()
                     updated = True
                 elif raw.startswith(b'LOG MPID_V1 '):
@@ -314,6 +330,20 @@ class MotorModel(QObject):
                 except ValueError:
                     self.closed_loop_eval[channel] = None
         self._try_identify_step()
+        pending_heading = self.pending_headings.pop(row['seq'], None)
+        if pending_heading:
+            self._record_heading(pending_heading, row)
+
+    def _record_heading(self, heading, row):
+        previous = self.heading_history[-1] if self.heading_history else None
+        seconds = row['seconds']
+        heading.update(
+            seconds=seconds,
+            break_before=int(previous is None or heading['mode'] not in (1, 3)
+                            or previous['mode'] not in (1, 3)
+                            or seconds - previous['seconds'] > 0.15),
+        )
+        self.heading_history.append(heading)
 
     @Property('QVariantMap', notify=changed)
     def summary(self):
@@ -422,6 +452,8 @@ class MotorModel(QObject):
                     pidTuneRecommendation=recommendation,
                     pidTuneRecommendationText=recommendation_text,
                     pidTuneWarningText=recommendation.get('warning', ''),
+                    closedLoopReadyA=self.closed_loop_eval['a'] is not None,
+                    closedLoopReadyB=self.closed_loop_eval['b'] is not None,
                     closedLoopTextA=closed_loop_text('a'),
                     closedLoopTextB=closed_loop_text('b'))
         if not row:
@@ -452,11 +484,11 @@ class MotorModel(QObject):
 
     @Property('QVariantMap', notify=plotDataChanged)
     def plotAxes(self):
-        return {key: self._plot[key] for key in ('xStart', 'xEnd', 'yMin', 'yMax', 'notice')}
+        return {key: self._plot[key] for key in ('xStart', 'xEnd', 'yMin', 'yMax', 'notice', 'lanes')}
 
     @Property('QVariantMap', notify=plotDataChanged)
     def pwmPlotAxes(self):
-        return {key: self._pwm_plot[key] for key in ('xStart', 'xEnd', 'yMin', 'yMax', 'notice')}
+        return {key: self._pwm_plot[key] for key in ('xStart', 'xEnd', 'yMin', 'yMax', 'notice', 'lanes')}
 
     @Property(str, notify=plotRateChanged)
     def plotRate(self):
@@ -484,11 +516,31 @@ class MotorModel(QObject):
     @Slot()
     def toggleFreeze(self):
         self._frozen_rows = tuple(self.rows) if not self.frozen else None
+        self._frozen_heading_history = (tuple(self.heading_history)
+                                        if self._frozen_rows is not None else None)
         self.plot_key = None
         self.changed.emit()
 
     @Slot(float, str, str, result=str)
     def inspectPlot(self, ratio, channel, mode='PID 对照'):
+        if mode == '航向偏差':
+            if not 0 <= ratio <= 1:
+                return ''
+            start, end = self._plot['xStart'], self._plot['xEnd']
+            seconds = start + (end - start) * ratio
+            heading_rows = (self._frozen_heading_history if self.frozen
+                            else self.heading_history)
+            samples = sorted(heading_rows, key=itemgetter('seconds'))
+            if not samples:
+                return '等待 MHD 航向保持遥测'
+            index = bisect_left(samples, seconds, key=lambda sample: sample['seconds'])
+            candidates = samples[max(0, index - 1):index + 1]
+            heading = min(candidates, key=lambda sample: abs(sample['seconds'] - seconds))
+            if abs(heading['seconds'] - seconds) > .1 or heading['mode'] not in (1, 3):
+                return '此时刻无有效航向保持采样'
+            return (f"{heading['seconds']:.3f} s · {HEADING[heading['mode']]} · "
+                    f"偏差 {heading['errorCdeg'] / 100:+.2f}° · "
+                    f"纠偏 {rpm_to_cm_s(heading['trimCrpm'] / 100):+.2f} cm/s")
         rows = self._display_rows
         if not rows or not 0 <= ratio <= 1 or channel not in ('a', 'b'):
             return ''
@@ -509,13 +561,22 @@ class MotorModel(QObject):
             error_b = rpm_to_cm_s(row['target_b'] - row['filtered_b'])
             return (f"{row['seconds']:.3f} s · A 路目标差值 {error_a:.2f} cm/s"
                     f"   B 路目标差值 {error_b:.2f} cm/s")
+        if mode == '双轮对比':
+            if row['enc'] != 1:
+                return f"{row['seconds']:.3f} s · A / B 速度 —（编码器反馈无效）"
+            speed_a = rpm_to_cm_s(row['filtered_a'])
+            speed_b = rpm_to_cm_s(row['filtered_b'])
+            target = rpm_to_cm_s((row['target_a'] + row['target_b']) / 2)
+            return (f"{row['seconds']:.3f} s · A {speed_a:.2f} cm/s · B {speed_b:.2f} cm/s · "
+                    f"差值 {speed_a - speed_b:+.2f} cm/s · 目标 {target:.2f} cm/s")
         target = rpm_to_cm_s(row[f'target_{channel}'])
         feedback = f"{rpm_to_cm_s(row[f'filtered_{channel}']):.2f}" if row['enc'] == 1 else '—'
         return (f"{row['seconds']:.3f} s · {channel.upper()} 路   最终目标 {target:.2f} cm/s"
                 f"   滤波反馈 {feedback} cm/s   PWM {row[f'duty_{channel}']} ‰")
 
     @Slot(float, float, str, str, bool)
-    def refreshPlot(self, pixels, duration, channel, mode, raw):
+    @Slot(float, float, str, str, bool, str)
+    def refreshPlot(self, pixels, duration, channel, mode, raw, axis_scale='自动'):
         stale = bool(self.host_times and time.monotonic() - self.host_times[-1] >= 1.0)
         if stale != self.stale:
             self.stale = stale
@@ -523,7 +584,11 @@ class MotorModel(QObject):
         rows = self._frozen_rows if self.frozen else self.rows
         duration = max(0.2, duration)
         pixels = min(MAX_PLOT_BUCKETS, max(1, int(pixels)))
-        plot_key = (len(rows) if self.frozen else self.received, pixels, duration, channel, mode, raw)
+        heading_rows = (self._frozen_heading_history if self.frozen
+                        else self.heading_history)
+        plot_key = (len(rows) if self.frozen else self.received, pixels, duration,
+                    channel, mode, raw, axis_scale, len(heading_rows),
+                    self.heading.get('sequence') if self.heading else None)
         if self.plot_key == plot_key:
             return
         self.plot_key = plot_key
@@ -536,14 +601,48 @@ class MotorModel(QObject):
             visible.append(row)
         visible.reverse()
         self._display_rows = visible
+        heading_visible = sorted((sample for sample in heading_rows
+                                  if start <= sample['seconds'] <= end),
+                                 key=itemgetter('seconds'))
         span = duration / pixels
-        self._plot = self._build_plot(self._plot_buckets, visible, start, end, span, channel, mode, raw)
+        if mode == '航向偏差':
+            self._plot = self._build_heading_plot(heading_visible, start, end, span)
+        else:
+            self._plot = self._build_plot(self._plot_buckets, visible, start, end,
+                                          span, channel, mode, raw, axis_scale)
         if mode == 'PID 对照':
             self._pwm_plot = self._build_plot(self._pwm_buckets, visible, start, end, span, channel, 'PWM', False)
         self.plotDataChanged.emit()
 
-    def _build_plot(self, buckets, visible, start, end, span, channel, mode, raw):
-        if mode in ('速度', 'PID 对照'):
+    def _build_heading_plot(self, visible, start, end, span):
+        keys = ['heading_error', 'heading_trim']
+
+        def plot_value(row, key):
+            if row['mode'] not in (1, 3):
+                return None
+            if key == 'heading_error':
+                return row['errorCdeg'] / 100.0
+            return rpm_to_cm_s(row['trimCrpm'] / 100.0)
+
+        curves = self._plot_buckets.curves(visible, span, tuple(keys), plot_value,
+                                           view_options=('heading',))
+        lanes = []
+        for key, label in (('heading_error', '航向偏差'), ('heading_trim', '纠偏 cm/s')):
+            values = [value for segment in curves[key] for _, value in segment]
+            extent = max((abs(value) for value in values), default=1.0)
+            extent = max(0.1, extent * 1.15)
+            lanes.append(dict(channel=key, yMin=-extent, yMax=extent))
+        has_data = any(any(segment for segment in series) for series in curves.values())
+        return dict(xStart=start, xEnd=end, yMin=-1., yMax=1., seriesOrder=keys,
+                    curves=curves, lanes=lanes,
+                    notice='等待 MHD 航向保持遥测' if not has_data else '')
+
+    def _build_plot(self, buckets, visible, start, end, span, channel, mode, raw,
+                    axis_scale='自动'):
+        lanes = []
+        if mode == '双轮对比':
+            keys = ['filtered_a', 'filtered_b', 'target_avg']
+        elif mode in ('速度', 'PID 对照'):
             keys = [f'target_{channel}', f'filtered_{channel}']
             if raw:
                 keys.append(f'raw_{channel}')
@@ -554,7 +653,9 @@ class MotorModel(QObject):
         def plot_value(row: dict, key: str) -> float | None:
             if row['enc'] != 1 and key.startswith(('raw_', 'filtered_', 'error_')):
                 return None
-            if key.startswith('error_'):
+            if key == 'target_avg':
+                value = (row['target_a'] + row['target_b']) / 2
+            elif key.startswith('error_'):
                 axis = key[-1]
                 value = row[f'target_{axis}'] - row[f'filtered_{axis}']
             else:
@@ -568,7 +669,11 @@ class MotorModel(QObject):
         values.extend(value for segments in curves.values() for segment in segments for _, value in segment)
         low, high = min(values), max(values)
         padding = max(1., (high-low)*0.1)
-        return dict(xStart=start, xEnd=end, yMin=low-padding, yMax=high+padding,
+        scale = {'±20': 20., '±50': 50., '±100': 100., '±200': 200.}.get(axis_scale)
+        if scale is not None and mode in ('速度', 'PID 对照', '双轮对比', '目标差值'):
+            low, high = -scale, scale
+        return dict(xStart=start, xEnd=end, yMin=low-padding if scale is None else low,
+                    yMax=high+padding if scale is None else high, lanes=lanes,
                     seriesOrder=keys, curves=curves,
                     notice=('等待 MPID v1 遥测' if not self.received else
                             '当前时间窗无 MPID v1 遥测' if not visible else

@@ -157,6 +157,10 @@ Dialog {
                     ThemedButton {
                         text: "保存当前配置到板端"
                         enabled: dialog.controls.canSave
+                        ToolTip.visible: hovered && !enabled
+                        ToolTip.text: !dialog.controls.canTune ? "请先停止电机并等待板端状态确认。"
+                                     : !dialog.controls.storeSupported ? "当前固件不支持掉电保存。"
+                                     : "连接后读取完整配置再保存。"
                         onClicked: serialModel.motorControl.saveBoard()
                     }
                 }
@@ -166,14 +170,12 @@ Dialog {
                     text: dialog.controls.saveStatus
                     wrapMode: Text.WordWrap
                 }
-                Label {
-                    text: "A / B 共享 PID"
-                    font.bold: true
-                }
                 RowLayout {
                     ThemedButton {
                         text: "读取板端配置"
                         enabled: dialog.controls.canQuery
+                        ToolTip.visible: hovered && !enabled
+                        ToolTip.text: "请等待当前请求完成并保持串口连接。"
                         onClicked: {
                             dialog.observedConfigRevision = dialog.controls.configRevision
                             dialog.draftsDirty = false
@@ -203,6 +205,24 @@ Dialog {
                                + " · " + old[3] + " ‰ / " + serialModel.motorControl.speedText(old[4]) + " cm/s" : ""
                     }
                 }
+                TabBar {
+                    id: configTabs
+                    Layout.fillWidth: true
+                    TabButton { text: "PID 与自动整定" }
+                    TabButton { text: "死区与自动标定" }
+                    TabButton { text: "编码器与存储" }
+                }
+                StackLayout {
+                    id: configPages
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    currentIndex: configTabs.currentIndex
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Label {
+                            text: "A / B 共享 PID"
+                            font.bold: true
+                        }
                 GridLayout {
                     columns: 4
                     Label { text: "Kp" }
@@ -223,6 +243,8 @@ Dialog {
                         text: persistOnApply.enabled && persistOnApply.checked ? "应用 PID 并保存" : "应用双路 PID"
                         Layout.columnSpan: 2
                         enabled: dialog.controls.canTune
+                        ToolTip.visible: hovered && !enabled
+                        ToolTip.text: "需要连接、读取到共享 PID 且电机停止。"
                         onClicked: serialModel.motorControl.setPid(
                             kp.text, ki.text, kd.text, duty.text, speedLimit.text,
                             persistOnApply.enabled && persistOnApply.checked, true)
@@ -236,6 +258,8 @@ Dialog {
                         ThemedButton {
                             text: "自动整定 PID"
                             enabled: dialog.controls.canTune && dialog.controls.board.enc === 1
+                            ToolTip.visible: hovered && !enabled
+                            ToolTip.text: "需要电机停止且编码器反馈有效。"
                             onClicked: stepIdSafety.open()
                         }
                         Label {
@@ -335,6 +359,9 @@ Dialog {
                         wrapMode: Text.WordWrap
                     }
                 }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
                 Label {
                     text: "死区补偿 · 最小有效 PWM（‰，0 关闭）"
                     font.bold: true
@@ -353,6 +380,8 @@ Dialog {
                         text: persistOnApply.enabled && persistOnApply.checked ? "应用死区并保存" : "应用四项死区"
                         Layout.columnSpan: 2
                         enabled: dialog.controls.canTune
+                        ToolTip.visible: hovered && !enabled
+                        ToolTip.text: "需要连接、读取配置且电机停止。"
                         onClicked: serialModel.motorControl.setDeadzone(
                             aForward.text, aReverse.text, bForward.text, bReverse.text,
                             persistOnApply.enabled && persistOnApply.checked)
@@ -370,6 +399,8 @@ Dialog {
                         ThemedButton {
                             text: "自动测死区"
                             enabled: dialog.controls.canTune && dialog.controls.board.enc === 1
+                            ToolTip.visible: hovered && !enabled
+                            ToolTip.text: "需要电机停止且编码器状态为有效。"
                             onClicked: probeSafety.open()
                         }
                         Label {
@@ -442,6 +473,9 @@ Dialog {
                         }
                     }
                 }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
                 Label {
                     text: "编码器 · 输出轴四倍频计数/圈"
                     font.bold: true
@@ -459,6 +493,8 @@ Dialog {
                     ThemedButton {
                         text: persistOnApply.enabled && persistOnApply.checked ? "应用编码器并保存" : "应用编码器配置"
                         enabled: dialog.controls.canEdit && dialog.controls.encoder.length === 8
+                        ToolTip.visible: hovered && !enabled
+                        ToolTip.text: "先查询当前配置并停止电机，待编码器计数状态完整后再应用。"
                         onClicked: serialModel.motorControl.setEncoder(
                             cprA.text, cprB.text, invertA.checked, invertB.checked,
                             persistOnApply.enabled && persistOnApply.checked)
@@ -482,6 +518,8 @@ Dialog {
                     color: Theme.Theme.secondary
                     wrapMode: Text.WordWrap
                 }
+                    }
+                }
             }
         }
     }
@@ -489,13 +527,12 @@ Dialog {
     Connections {
         target: serialModel.motorControl
         function onChanged() {
-            if (!dialog.readPending || !dialog.controls.canQuery)
-                return
             if (dialog.controls.configRevision !== dialog.observedConfigRevision
                     && !dialog.draftsDirty)
                 dialog.syncDrafts()
             dialog.observedConfigRevision = dialog.controls.configRevision
-            dialog.readPending = false
+            if (dialog.readPending && dialog.controls.canQuery)
+                dialog.readPending = false
         }
     }
 

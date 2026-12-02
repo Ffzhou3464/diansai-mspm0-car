@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import "../theme" as Theme
 import "../components"
@@ -13,7 +14,9 @@ Item {
         telemetry.sequence,
         telemetry.uptime === "—" ? "—" : telemetry.uptime + " ms",
         telemetry.rate === "—" ? "—" : telemetry.rate + " Hz",
-        telemetry.missing
+        telemetry.missing,
+        telemetry.linePosition === "—" ? "—" : telemetry.linePosition,
+        telemetry.activeCount === "—" ? "—" : telemetry.activeCount + " / 8"
     ]
     readonly property string statusText: {
         if (serialModel.demoMode)
@@ -54,6 +57,18 @@ Item {
                 tone: page.statusColor
                 active: page.telemetry.status === "live"
             }
+            CheckBox {
+                text: checked ? "高电平=黑线" : "低电平=黑线"
+                checked: serialModel.grayscale.activeHigh
+                onToggled: serialModel.grayscale.setActiveHigh(checked)
+            }
+            StatusBadge {
+                label: page.telemetry.trackState
+                tone: page.telemetry.trackState === "丢线" ? Theme.Theme.error
+                      : page.telemetry.trackState === "偏左" || page.telemetry.trackState === "偏右"
+                        ? Theme.Theme.warning : Theme.Theme.accent
+                active: page.telemetry.status === "live"
+            }
         }
 
         Rectangle {
@@ -82,6 +97,50 @@ Item {
                     color: Theme.Theme.secondary
                     font.family: AppFonts.ui
                     font.pointSize: 8
+                }
+
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 36
+                    Text {
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "黑线中心  " + page.telemetry.linePosition
+                        color: Theme.Theme.secondary
+                        font.family: AppFonts.mono
+                        font.pointSize: 8
+                    }
+                    Rectangle {
+                        id: lineTrack
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        height: 5
+                        radius: 2
+                        color: Theme.Theme.raised
+                        border.color: Theme.Theme.border
+                    }
+                    Rectangle {
+                        anchors.horizontalCenter: lineTrack.horizontalCenter
+                        anchors.verticalCenter: lineTrack.verticalCenter
+                        width: 1
+                        height: 14
+                        color: Theme.Theme.secondary
+                    }
+                    Rectangle {
+                        visible: page.telemetry.linePositionValue !== null
+                                 && page.telemetry.status === "live"
+                        x: Math.max(lineTrack.x,
+                                    Math.min(lineTrack.x + lineTrack.width - width,
+                                             lineTrack.x + ((page.telemetry.linePositionValue + 3.5) / 7.0)
+                                             * lineTrack.width - width / 2))
+                        anchors.verticalCenter: lineTrack.verticalCenter
+                        width: 10
+                        height: 16
+                        radius: 4
+                        color: Theme.Theme.accent
+                        border.color: Theme.Theme.surface
+                    }
                 }
 
                 RowLayout {
@@ -134,8 +193,9 @@ Item {
                             Layout.minimumWidth: channelContent.implicitWidth + 14
                             Layout.preferredHeight: 118
                             radius: Theme.Theme.radiusSmall
-                            color: level === 1 ? Theme.Theme.accentSoft : Theme.Theme.raised
-                            border.color: level === 1 ? Theme.Theme.accent : Theme.Theme.border
+                            readonly property bool activeHit: page.telemetry.hitChannels.indexOf(index) >= 0
+                            color: activeHit ? Theme.Theme.accentSoft : Theme.Theme.raised
+                            border.color: activeHit ? Theme.Theme.accent : Theme.Theme.border
 
                             ColumnLayout {
                                 id: channelContent
@@ -176,7 +236,7 @@ Item {
             Layout.fillWidth: true
             spacing: 10
             Repeater {
-                model: ["帧序号", "板端计时", "接收频率", "序号缺口"]
+                model: ["帧序号", "板端计时", "接收频率", "序号缺口", "线位偏差", "命中路数"]
                 delegate: Rectangle {
                     id: metric
                     required property int index

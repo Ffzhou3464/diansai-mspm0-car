@@ -123,6 +123,27 @@ int imu_cal_protocol_command(ImuCalProtocol *p, const char *line, size_t length,
     p->last_id = id; p->have_id = true;
     if (!strcmp(fields[1], "STATUS") && count == 3) {
         status(p, p->last_reply, sizeof p->last_reply, "STATUS", id, now);
+    } else if (!strcmp(fields[1], "RESET_ATT") && count == 3) {
+        ImuErrorCode code = IMU_E_OK;
+        int detail = 0;
+        if (p->motor_running) code = IMU_E_MOTOR_RUNNING;
+        else if (p->active || p->imu->calibration_state == IMU_CAL_SAMPLING)
+            code = IMU_E_BUSY;
+        else if (!p->imu->ready) {
+            detail = p->init_result;
+            code = IMU_E_NOT_READY;
+        } else {
+            imu660rb_reset_attitude(p->imu);
+        }
+        if (code == IMU_E_OK)
+            (void)snprintf(p->last_reply, sizeof p->last_reply,
+                           "ICAL,ACK,%lu,RESET_ATT,ACCEPTED\n", (unsigned long)id);
+        else {
+            (void)snprintf(p->last_reply, sizeof p->last_reply,
+                           "ICAL,ACK,%lu,RESET_ATT,E%u\n", (unsigned long)id,
+                           (unsigned)code);
+            diagnostic(p->last_reply, sizeof p->last_reply, id, code, detail);
+        }
     } else if (!strcmp(fields[1], "START") && (count == 3 || count == 4) &&
                (count == 3 || number(fields[3], &duration))) {
         ImuErrorCode code = IMU_E_OK;

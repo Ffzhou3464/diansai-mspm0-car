@@ -89,12 +89,21 @@ Rectangle {
                     Layout.fillWidth: true
                     spacing: 4
                     ThemedComboBox {
+                        id: portBox
                         Layout.fillWidth: true
                         model: serialModel.ports
                         currentIndex: serialModel.ports.indexOf(serialModel.selectedPort)
                         displayText: currentIndex < 0 ? "选择串口" : currentText
                         enabled: !serialModel.connected && !serialModel.connecting && !serialModel.demoMode
                         onActivated: serialModel.setSelectedPort(currentText)
+                    }
+                    Connections {
+                        target: portBox.popup
+                        function onAboutToShow() {
+                            if (!serialModel.connected && !serialModel.connecting
+                                    && !serialModel.demoMode)
+                                serialModel.refreshPorts()
+                        }
                     }
                 }
 

@@ -107,10 +107,24 @@ static int send_formatted(bool high, const char *line, size_t capacity, int leng
 
 static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
 {
+    static MotorHeadingMode reported_heading;
+    static uint32_t last_heading_us;
+    static MotorDeadzoneProbeInfo reported_probe;
+    static uint32_t last_probe_us;
+    static MotorStepIdInfo reported_step_id;
+    static uint32_t last_step_id_us;
+    static uint32_t last_mpid_time_us;
+    static bool have_mpid_time;
     MotorSpeedSample sample;
     if (!Motor_SpeedUpdate(now, &sample)) {
         return;
     }
+    MotorDeadzoneProbeInfo probe;
+    const bool have_probe = Motor_DeadzoneProbeRead(&probe);
+    MotorStepIdInfo step_id;
+    const bool have_step_id = Motor_StepIdRead(&step_id);
+    const bool probe_state_changed = have_probe && probe.state != reported_probe.state;
+    const bool step_state_changed = have_step_id && step_id.state != reported_step_id.state;
     const bool stationary = !sample.running && sample.fault == MOTOR_SPEED_FAULT_NONE &&
         sample.encoder_status == ENCODER_SPEED_READY && sample.duty_a == 0 && sample.duty_b == 0 &&
         sample.speed.delta_1 == 0 && sample.speed.delta_2 == 0;
@@ -118,12 +132,17 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
         (sample.encoder_status != ENCODER_SPEED_READY ||
          (sample.speed.delta_1 == 0 && sample.speed.delta_2 == 0));
     imu660rb_set_stationary_hint(&imu, sample.speed.time_us, stationary);
-    uint16_t length = Motor_SpeedFormatTelemetry(&sample, motor_sequence++, line, capacity);
-    if (length != 0U && imu_tx_enqueue(&tx, false, line, length) == 0) {
-        ++motor_frames_queued;
+    const bool duplicate_time_transition = have_mpid_time &&
+        sample.speed.time_us == last_mpid_time_us && (probe_state_changed || step_state_changed);
+    uint16_t length;
+    if (!duplicate_time_transition) {
+        length = Motor_SpeedFormatTelemetry(&sample, motor_sequence++, line, capacity);
+        if (length != 0U && imu_tx_enqueue(&tx, false, line, length) == 0) {
+            ++motor_frames_queued;
+            last_mpid_time_us = sample.speed.time_us;
+            have_mpid_time = true;
+        }
     }
-    static MotorHeadingMode reported_heading;
-    static uint32_t last_heading_us;
     const bool heading_lost_transition = sample.heading_mode == MOTOR_HEADING_LOST &&
                                          sample.heading_mode != reported_heading;
     if (sample.heading_mode != reported_heading ||
@@ -141,10 +160,7 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
         }
     }
 
-    static MotorDeadzoneProbeInfo reported_probe;
-    static uint32_t last_probe_us;
-    MotorDeadzoneProbeInfo probe;
-    if (Motor_DeadzoneProbeRead(&probe)) {
+    if (have_probe) {
         bool result_changed = false;
         for (unsigned i = 0; i < 4U; ++i) {
             if (probe.deadzone[i] != reported_probe.deadzone[i] ||
@@ -175,10 +191,7 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
         }
     }
 
-    static MotorStepIdInfo reported_step_id;
-    static uint32_t last_step_id_us;
-    MotorStepIdInfo step_id;
-    if (Motor_StepIdRead(&step_id)) {
+    if (have_step_id) {
         const bool changed = step_id.state != reported_step_id.state ||
             step_id.phase != reported_step_id.phase ||
             step_id.fail_reason != reported_step_id.fail_reason ||

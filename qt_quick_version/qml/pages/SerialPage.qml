@@ -10,11 +10,27 @@ Item {
     property string sendMode: "UTF-8"
     property string lineEnding: "无"
     property string pendingText: ""
+    property string filterPartialLine: ""
+    property bool hideHighRate: false
     property int skippedCharacters: 0
     property bool followLatest: true
     property var sendHistory: []
     property int sendHistoryIndex: 0
     property string sendHistoryDraft: ""
+
+    function filterDisplayChunk(chunk) {
+        if (!page.hideHighRate) {
+            const pending = page.filterPartialLine
+            page.filterPartialLine = ""
+            return pending + chunk
+        }
+        const lines = (page.filterPartialLine + chunk).split("\n")
+        page.filterPartialLine = lines.pop()
+        return lines.filter(line => !line.startsWith("IMU,")
+                                   && !line.startsWith("MPID,")
+                                   && !line.startsWith("GRAY "))
+                     .map(line => line + "\n").join("")
+    }
 
     function rememberSend(value) {
         if (page.sendHistory.length === 0
@@ -98,6 +114,11 @@ Item {
             }
             Item { Layout.fillWidth: true }
             CheckBox {
+                text: "隐藏高频遥测"
+                checked: page.hideHighRate
+                onToggled: page.hideHighRate = checked
+            }
+            CheckBox {
                 text: "跟随最新"
                 checked: page.followLatest
                 onToggled: page.followLatest = checked
@@ -110,6 +131,7 @@ Item {
                 text: "清空终端"
                 onClicked: {
                     page.pendingText = ""
+                    page.filterPartialLine = ""
                     page.skippedCharacters = 0
                     terminal.clear()
                 }
@@ -327,7 +349,7 @@ Item {
         target: serialModel
         function onDisplayText(text) {
             if (!serialModel.displayPaused) {
-                page.pendingText += text
+                page.pendingText += page.filterDisplayChunk(text)
                 if (page.pendingText.length > 100000) {
                     const cut = page.pendingText.length - 100000
                     page.skippedCharacters += cut
