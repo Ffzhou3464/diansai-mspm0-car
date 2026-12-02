@@ -109,6 +109,33 @@ typedef struct {
     int32_t duty_a, duty_b;
 } MotorSpeedState;
 
+typedef enum {
+    MOTOR_DZ_PROBE_IDLE = 0,
+    MOTOR_DZ_PROBE_RUNNING = 1,
+    MOTOR_DZ_PROBE_DONE = 2,
+    MOTOR_DZ_PROBE_FAILED = 3,
+    MOTOR_DZ_PROBE_ABORTED = 4,
+} MotorDeadzoneProbeState;
+
+typedef enum {
+    MOTOR_DZ_PROBE_REASON_NONE = 0,
+    MOTOR_DZ_PROBE_REASON_NO_BREAKAWAY = 1,
+    MOTOR_DZ_PROBE_REASON_ENCODER_REVERSE = 2,
+    MOTOR_DZ_PROBE_REASON_LINK_TIMEOUT = 3,
+    MOTOR_DZ_PROBE_REASON_ENCODER_FAULT = 4,
+    MOTOR_DZ_PROBE_REASON_STOPPED = 5,
+} MotorDeadzoneProbeFailure;
+
+typedef struct {
+    MotorDeadzoneProbeState state;
+    uint8_t stage; /* A forward, A reverse, B forward, B reverse; 4 means complete. */
+    MotorDeadzoneProbeFailure fail_reason;
+    uint16_t deadzone[4];
+    uint16_t breakaway[4];
+    uint16_t recommended[4];
+    uint16_t current_duty;
+} MotorDeadzoneProbeInfo;
+
 /* 从主循环调用以下速度环接口，时戳统一取现有 micros()。
  * 初始化要求底层 Motor/Encoder 已初始化且驱动处于待机。 */
 bool Motor_SpeedInit(const MotorSpeedConfig *config, uint32_t now_us);
@@ -116,6 +143,8 @@ bool Motor_SpeedReadState(uint32_t now_us, MotorSpeedState *state);
 /* 读取同一控制周期的快照。超时标 GAP，开始或重新标定后首帧前标 WAIT。 */
 bool Motor_SpeedReadLatest(uint32_t now_us, MotorSpeedSample *sample);
 bool Motor_SpeedReadConfig(MotorSpeedConfig *config);
+bool Motor_DeadzoneProbeStart(uint32_t now_us);
+bool Motor_DeadzoneProbeRead(MotorDeadzoneProbeInfo *probe);
 /* 两路共用参数，各自维护 PID 状态。写入参数和死区只允许在待机时进行。 */
 bool Motor_SpeedSetPid(const MotorSpeedPidConfig *pid);
 bool Motor_SpeedSetDeadzone(const MotorDeadzone *deadzone);

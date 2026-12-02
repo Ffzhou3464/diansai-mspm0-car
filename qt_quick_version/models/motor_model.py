@@ -23,6 +23,13 @@ FAULT = (
     'PID 数值异常，请检查参数和反馈',
 )
 HEADING = ('航向保持关闭', '航向保持中', 'IMU 不可用', '航向失锁已停机')
+DZ_PROBE_STATES = ('空闲', '标定进行中', '标定完成', '标定失败', '已中止')
+DZ_PROBE_STAGES = ('A 正转', 'A 反转', 'B 正转', 'B 反转')
+DZ_PROBE_FAILURES = (
+    '', '达到安全 PWM 上限仍未起转', '编码器检测到反方向位移',
+    '上位机保活超时', '编码器故障', '被停止命令打断',
+)
+DZ_PROBE_WHEELS = ('A 正', 'A 反', 'B 正', 'B 反')
 
 
 def uint(value):
@@ -72,6 +79,7 @@ class MotorModel(QObject):
         self.lost = self.invalid = self.received = 0
         self.stats = None
         self.heading = None
+        self.deadzone_probe = None
         self.host_times = deque(maxlen=201)
         self.scale = '转速换算系数待实物核对'
         self.stale = False
@@ -122,10 +130,31 @@ class MotorModel(QObject):
                     self.heading = dict(sequence=sequence, timeUs=time_us, sampleUs=sample_us,
                                         mode=mode, errorCdeg=error_cdeg, trimCrpm=trim_crpm)
                     updated = True
+                elif raw.startswith(b'MDZ,'):
+                    fields = raw.split(b',')
+                    if len(fields) != 13 or fields[1] != b'1':
+                        raise ValueError('MDZ v1')
+                    values = list(map(uint, fields[2:]))
+                    state, stage, fail_reason = values[:3]
+                    deadzone = values[3:7]
+                    breakaway = values[7:11]
+                    if (state > 4 or stage > 4 or fail_reason > 5
+                            or any(value > 999 for value in deadzone)
+                            or any(value > 300 for value in breakaway)
+                            or (state == 1 and stage > 3)
+                            or (state == 2 and stage != 4)):
+                        raise ValueError('MDZ range')
+                    self.deadzone_probe = dict(
+                        state=state, stage=stage, failReason=fail_reason,
+                        deadzone=deadzone, breakaway=breakaway,
+                        recommended=[value - 10 if value > 10 else 0 for value in breakaway],
+                    )
+                    updated = True
                 elif raw.startswith(b'BOOT IMU_CAL_V1'):
                     self.new_session = True
                     self.stats = None
                     self.heading = None
+                    self.deadzone_probe = None
                     self.host_times.clear()
                     updated = True
                 elif raw.startswith(b'LOG MPID_V1 '):
@@ -183,6 +212,28 @@ class MotorModel(QObject):
             f"（{rpm_to_cm_s(heading_trim / 100):+.2f} cm/s）"
             if heading_adjustment_visible and heading_trim is not None else ''
         )
+        probe = self.deadzone_probe
+        probe_state = probe['state'] if probe else -1
+        probe_stage = probe['stage'] if probe else -1
+        probe_failure = probe['failReason'] if probe else 0
+        probe_breakaway = probe['breakaway'] if probe else []
+        probe_recommended = probe['recommended'] if probe else []
+        probe_stage_text = (
+            f'正在测 {DZ_PROBE_STAGES[probe_stage]}…'
+            if probe_state == 1 and 0 <= probe_stage < 4 else
+            '四向测量完成' if probe_state == 2 else
+            DZ_PROBE_STATES[probe_state] if 0 <= probe_state < len(DZ_PROBE_STATES) else ''
+        )
+        probe_failure_text = (DZ_PROBE_FAILURES[probe_failure]
+                              if 0 <= probe_failure < len(DZ_PROBE_FAILURES) else '未知失败原因')
+        probe_breakaway_text = ' · '.join(
+            f'{name} {value}‰' if value else f'{name} —'
+            for name, value in zip(DZ_PROBE_WHEELS, probe_breakaway)
+        ) if probe_breakaway else '尚无起转数据'
+        probe_recommended_text = ' · '.join(
+            f'{name} {value}‰' if probe_breakaway[index] else f'{name} —'
+            for index, (name, value) in enumerate(zip(DZ_PROBE_WHEELS, probe_recommended))
+        ) if probe_recommended else '尚无推荐值'
         data = dict(received=self.received, lost=self.lost, invalid=self.invalid,
                     boardDropped=str(self.stats[3]) if self.stats else '—', scale=self.scale,
                     headingMode=heading_mode,
@@ -192,7 +243,18 @@ class MotorModel(QObject):
                     headingTrimCrpm=heading_trim,
                     headingSampleUs=self.heading['sampleUs'] if self.heading else None,
                     headingAdjustmentVisible=heading_adjustment_visible,
-                    headingAdjustmentText=heading_adjustment_text)
+                    headingAdjustmentText=heading_adjustment_text,
+                    probeState=probe_state,
+                    probeStateText=(DZ_PROBE_STATES[probe_state]
+                                    if 0 <= probe_state < len(DZ_PROBE_STATES) else '等待死区标定'),
+                    probeStage=probe_stage,
+                    probeStageText=probe_stage_text,
+                    probeActive=probe_state == 1,
+                    probeFailureText=probe_failure_text,
+                    probeBreakaway=probe_breakaway,
+                    probeRecommended=probe_recommended,
+                    probeBreakawayText=probe_breakaway_text,
+                    probeRecommendedText=probe_recommended_text)
         if not row:
             return dict(data, state='等待电机数据', encoder='—', fault='—', a='—', b='—',
                         targetA='—', targetB='—', dutyA='—', dutyB='—', dt='—', rate='0.0')

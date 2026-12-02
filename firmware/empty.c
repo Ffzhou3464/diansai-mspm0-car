@@ -137,6 +137,40 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
             last_heading_us = now;
         }
     }
+
+    static MotorDeadzoneProbeInfo reported_probe;
+    static uint32_t last_probe_us;
+    MotorDeadzoneProbeInfo probe;
+    if (Motor_DeadzoneProbeRead(&probe)) {
+        bool result_changed = false;
+        for (unsigned i = 0; i < 4U; ++i) {
+            if (probe.deadzone[i] != reported_probe.deadzone[i] ||
+                probe.breakaway[i] != reported_probe.breakaway[i] ||
+                probe.recommended[i] != reported_probe.recommended[i]) {
+                result_changed = true;
+            }
+        }
+        const bool state_changed = probe.state != reported_probe.state ||
+                                   probe.stage != reported_probe.stage ||
+                                   probe.fail_reason != reported_probe.fail_reason;
+        if (state_changed || result_changed ||
+            (probe.state == MOTOR_DZ_PROBE_RUNNING && now - last_probe_us >= 100000U)) {
+            int n = snprintf(line, capacity,
+                "MDZ,1,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
+                (unsigned)probe.state, (unsigned)probe.stage, (unsigned)probe.fail_reason,
+                (unsigned)probe.deadzone[0], (unsigned)probe.deadzone[1],
+                (unsigned)probe.deadzone[2], (unsigned)probe.deadzone[3],
+                (unsigned)probe.breakaway[0], (unsigned)probe.breakaway[1],
+                (unsigned)probe.breakaway[2], (unsigned)probe.breakaway[3]);
+            const bool terminal_transition = state_changed &&
+                (probe.state == MOTOR_DZ_PROBE_DONE || probe.state == MOTOR_DZ_PROBE_FAILED ||
+                 probe.state == MOTOR_DZ_PROBE_ABORTED);
+            if (send_formatted(terminal_transition, line, capacity, n) == 0) {
+                reported_probe = probe;
+                last_probe_us = now;
+            }
+        }
+    }
 }
 
 static void uart_service(void)

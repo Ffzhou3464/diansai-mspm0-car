@@ -236,6 +236,86 @@ Dialog {
                         text: dialog.settings.length ? "板端当前上限 " + dialog.settings[3] + " ‰" : ""
                     }
                 }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    RowLayout {
+                        Layout.fillWidth: true
+                        ThemedButton {
+                            text: "自动测死区"
+                            enabled: dialog.controls.canTune && dialog.controls.board.enc === 1
+                            onClicked: probeSafety.open()
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: serialModel.motor.summary.probeStateText
+                            color: serialModel.motor.summary.probeState === 3
+                                   ? Theme.Theme.error : Theme.Theme.secondary
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: serialModel.motor.summary.probeStageText.length > 0
+                        text: serialModel.motor.summary.probeStageText
+                        color: serialModel.motor.summary.probeActive
+                               ? Theme.Theme.warning : Theme.Theme.secondary
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: (serialModel.motor.summary.probeState === 3
+                                  || serialModel.motor.summary.probeState === 4)
+                                 && serialModel.motor.summary.probeFailureText.length > 0
+                        text: "失败原因：" + serialModel.motor.summary.probeFailureText
+                        color: Theme.Theme.error
+                        wrapMode: Text.WordWrap
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: serialModel.motor.summary.probeActive
+                        Label {
+                            Layout.fillWidth: true
+                            text: "四向低位移探测进行中；可点停止电机或按空格急停。"
+                            color: Theme.Theme.warning
+                            wrapMode: Text.WordWrap
+                        }
+                        ThemedButton {
+                            text: "停止电机"
+                            danger: true
+                            enabled: dialog.controls.connected
+                            onClicked: serialModel.motorControl.stop()
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: serialModel.motor.summary.probeState === 2
+                                 || serialModel.motor.summary.probeState === 3
+                                 || serialModel.motor.summary.probeState === 4
+                        text: "实测起转 PWM（‰）  " + serialModel.motor.summary.probeBreakawayText
+                        wrapMode: Text.WordWrap
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: serialModel.motor.summary.probeState === 2
+                                 || serialModel.motor.summary.probeState === 3
+                                 || serialModel.motor.summary.probeState === 4
+                        text: "推荐死区（起转值 − 10‰）  " + serialModel.motor.summary.probeRecommendedText
+                        wrapMode: Text.WordWrap
+                    }
+                    ThemedButton {
+                        text: "填入推荐死区"
+                        enabled: serialModel.motor.summary.probeState === 2
+                                 && serialModel.motor.summary.probeRecommended.length === 4
+                        onClicked: {
+                            const values = serialModel.motor.summary.probeRecommended
+                            aForward.text = String(values[0])
+                            aReverse.text = String(values[1])
+                            bForward.text = String(values[2])
+                            bReverse.text = String(values[3])
+                            dialog.draftsDirty = true
+                        }
+                    }
+                }
                 Label {
                     text: "编码器 · 输出轴四倍频计数/圈"
                     font.bold: true
@@ -291,5 +371,18 @@ Dialog {
             dialog.observedConfigRevision = dialog.controls.configRevision
             dialog.readPending = false
         }
+    }
+
+    Dialog {
+        id: probeSafety
+        title: "确认自动测死区"
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        contentItem: Label {
+            text: "请将车放在真实比赛地面，前后预留至少 30 cm 空间。探测中可点击「停止电机」或按空格急停。"
+            wrapMode: Text.WordWrap
+        }
+        onAccepted: serialModel.motorControl.probeDeadzone()
     }
 }

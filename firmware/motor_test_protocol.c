@@ -14,12 +14,13 @@ typedef enum {
 } MotorTestError;
 
 typedef enum {
-    UNKNOWN, STATUS, GETPID, SETPID, TARGET, START, STOP, PING, GETENC, SETENC, GETDZ, SETDZ, SAVE, GETSTORE, GETSPEED,
+    UNKNOWN, STATUS, GETPID, SETPID, TARGET, START, STOP, PING, GETENC, SETENC, GETDZ, SETDZ, SAVE, GETSTORE,
+    GETSPEED, PROBEDZ,
 } MotorTestAction;
 
 static const char *const actions[] = {
     "UNKNOWN", "STATUS", "GETPID", "SETPID", "TARGET", "START", "STOP", "PING", "GETENC", "SETENC",
-    "GETDZ", "SETDZ", "SAVE", "GETSTORE", "GETSPEED",
+    "GETDZ", "SETDZ", "SAVE", "GETSTORE", "GETSPEED", "PROBEDZ",
 };
 
 static bool number(const char *text, uint32_t *value)
@@ -191,13 +192,13 @@ static MotorTestError storage_command(MotorTestProtocol *p, uint32_t id, MotorTe
                                       uint32_t now_us, bool imu_busy)
 {
     MotorStore *store = p->store;
-    if (!store) return MCTL_NOT_READY;
     MotorSpeedConfig config;
     MotorSpeedState state;
     bool ready = Motor_SpeedReadConfig(&config) && Motor_SpeedReadState(now_us, &state);
     MotorStoreValues values;
-    bool valid = ready && store_values(p, &config, &values);
+    bool valid = ready && store && store_values(p, &config, &values);
     if (action == GETSTORE) {
+        if (!store) return MCTL_NOT_READY;
         bool matches = valid && MotorStore_Matches(store, &values);
         (void)snprintf(p->last_reply, sizeof p->last_reply,
             "MCTL,1,%lu,GETSTORE,OK,%u,%u,%lu,%u,%u,%lu\n", (unsigned long)id,
@@ -207,13 +208,15 @@ static MotorTestError storage_command(MotorTestProtocol *p, uint32_t id, MotorTe
     }
 
     MotorTestError error = 0;
-    store->last_save_id = id;
-    store->last_save_state = MOTOR_STORE_FAILED;
     if (!ready) error = MCTL_NOT_READY;
     else if (state.running) error = MCTL_RUNNING;
     else if (imu_busy) error = MCTL_IMU_BUSY;
+    else if (!store) error = MCTL_NOT_READY;
     else if (!valid) error = MCTL_RANGE;
-    else error = (MotorTestError)MotorStore_Save(store, &values, &store->last_save_state);
+    if (error) return error;
+    store->last_save_id = id;
+    store->last_save_state = MOTOR_STORE_FAILED;
+    error = (MotorTestError)MotorStore_Save(store, &values, &store->last_save_state);
     store->last_error = (unsigned)error;
     if (error) return error;
     (void)snprintf(p->last_reply, sizeof p->last_reply, "MCTL,1,%lu,SAVE,OK,%lu,%u\n",
@@ -261,6 +264,9 @@ static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction
     MotorSpeedConfig c;
     if (!Motor_SpeedReadState(now_us, &state) || !Motor_SpeedReadConfig(&c)) return MCTL_NOT_READY;
     if (action == TARGET) {
+        MotorDeadzoneProbeInfo probe;
+        if (Motor_DeadzoneProbeRead(&probe) && probe.state == MOTOR_DZ_PROBE_RUNNING)
+            return MCTL_RUNNING;
         float a, b;
         if (!centirpm(fields[4], &a) || !centirpm(fields[5], &b) ||
             !Motor_SpeedSetTargets(a, b)) return MCTL_RANGE;
@@ -270,6 +276,11 @@ static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction
         if (!state.feedback_ready) return MCTL_FEEDBACK;
         if (state.target_a_rpm == 0.0f && state.target_b_rpm == 0.0f) return MCTL_ZERO_TARGET;
         if (!Motor_SpeedStart(now_us)) return MCTL_FEEDBACK;
+    } else if (action == PROBEDZ) {
+        if (imu_busy) return MCTL_IMU_BUSY;
+        if (state.running) return MCTL_RUNNING;
+        if (!state.feedback_ready) return MCTL_FEEDBACK;
+        if (!Motor_DeadzoneProbeStart(now_us)) return MCTL_RANGE;
     } else if (action == GETPID || action == SETPID) {
         if (action == SETPID) {
             if (state.running) return MCTL_RUNNING;

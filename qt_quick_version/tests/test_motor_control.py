@@ -51,6 +51,23 @@ def test_control_flow_and_priority_stop(tmp_path):
     assert motor.local_config()['targets'] == [2000, -2000]
 
 
+def test_probe_deadzone_requires_valid_encoder_and_controls_heartbeat(tmp_path):
+    worker, motor = ready_link(tmp_path)
+    motor.probeDeadzone()
+    assert motor.pending is None
+
+    motor.board['enc'] = 1
+    motor.probeDeadzone()
+    assert motor.pending is not None and motor.pending[1] == 'PROBEDZ'
+    reply(motor, 'PROBEDZ', 'OK,1,1,1,0,2000,2000,20,0,500')
+    assert motor.view['board']['run'] == 1
+    assert motor.view['heartbeat'] and worker._motor_ping
+
+    motor.start_ack_at = time.monotonic() - .2
+    motor.observe({'run': 0, 'enc': 1, 'fault': 0})
+    assert not motor.view['heartbeat'] and not worker._motor_ping
+
+
 def test_timeout_queries_without_retry_and_stale_response_ignored(tmp_path):
     _, motor = ready_link(tmp_path)
     motor.target('1', '2')

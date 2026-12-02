@@ -86,11 +86,49 @@ def test_latest_heading_fields_are_snapshotted_in_motor_csv(tmp_path):
     assert rows[1]['heading_trim_crpm'] == '42'
 
 
+def test_deadzone_probe_telemetry_exposes_results_and_boot_clears_state():
+    motor = MotorModel()
+    motor.feed(b'MDZ,1,1,2,0,50,55,60,65,30,35,40,45\n')
+
+    summary = motor.summary
+    assert summary['probeActive']
+    assert summary['probeStateText'] == '标定进行中'
+    assert summary['probeStageText'] == '正在测 B 正转…'
+    assert summary['probeBreakaway'] == [30, 35, 40, 45]
+    assert summary['probeRecommended'] == [20, 25, 30, 35]
+
+    motor.feed(b'MDZ,1,2,4,0,50,55,60,65,30,35,40,45\n')
+    assert motor.summary['probeStateText'] == '标定完成'
+    assert motor.summary['probeStageText'] == '四向测量完成'
+    assert not motor.summary['probeActive']
+
+    motor.feed(b'BOOT IMU_CAL_V1 init=1\n')
+    assert motor.summary['probeState'] == -1
+    assert motor.summary['probeBreakaway'] == []
+
+    motor.feed(b'MDZ,1,3,0,2,50,55,60,65,20,0,0,0\n')
+    assert motor.summary['probeStateText'] == '标定失败'
+    assert motor.summary['probeFailureText'] == '编码器检测到反方向位移'
+
+
 def test_motor_page_binds_heading_adjustment_summary():
     page = Path(__file__).resolve().parents[1] / 'qml' / 'pages' / 'MotorPage.qml'
     source = page.read_text(encoding='utf-8')
     assert 'visible: serialModel.connected && page.summary.headingAdjustmentVisible' in source
     assert 'text: page.summary.headingAdjustmentText' in source
+
+
+def test_motor_config_dialog_binds_probe_confirmation_progress_stop_and_fill():
+    page = Path(__file__).resolve().parents[1] / 'qml' / 'pages' / 'MotorConfigDialog.qml'
+    source = page.read_text(encoding='utf-8')
+    assert 'text: "自动测死区"' in source
+    assert 'dialog.controls.canTune && dialog.controls.board.enc === 1' in source
+    assert 'probeSafety.open()' in source
+    assert 'serialModel.motorControl.probeDeadzone()' in source
+    assert 'serialModel.motor.summary.probeFailureText' in source
+    assert 'text: "停止电机"' in source
+    assert 'serialModel.motor.summary.probeRecommended' in source
+    assert 'dialog.draftsDirty = true' in source
 
 
 def test_ignores_invalid_and_recovers_after_dropped_bytes():

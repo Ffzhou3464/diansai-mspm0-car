@@ -3,7 +3,7 @@
 #include <math.h>
 #include <stdio.h>
 
-#ifdef MOTOR_HEADING_HOST_TEST
+#if defined(MOTOR_HEADING_HOST_TEST) || defined(MOTOR_DZ_PROBE_HOST_TEST)
 static bool initialized;
 static bool enabled;
 
@@ -326,6 +326,27 @@ static MotorHeadingMode heading_mode;
 static float heading_start_deg;
 static uint32_t heading_start_losses;
 static float heading_integral;
+static MotorDeadzoneProbeInfo deadzone_probe;
+static int32_t deadzone_progress;
+static uint32_t deadzone_last_step_us, deadzone_wait_started_us, deadzone_last_encoder_us;
+static uint16_t deadzone_max_duty;
+static uint8_t deadzone_zero_frames, deadzone_limit_periods;
+static bool deadzone_waiting, deadzone_telemetry_pending;
+
+static bool deadzone_probe_running(void)
+{
+    return deadzone_probe.state == MOTOR_DZ_PROBE_RUNNING;
+}
+
+static void deadzone_probe_duties(int32_t *duty_a, int32_t *duty_b)
+{
+    *duty_a = *duty_b = 0;
+    if (!deadzone_probe_running() || deadzone_waiting || deadzone_probe.stage >= 4U) return;
+    int32_t duty = (int32_t)deadzone_probe.current_duty;
+    if ((deadzone_probe.stage & 1U) != 0U) duty = -duty;
+    if (deadzone_probe.stage < 2U) *duty_a = duty;
+    else *duty_b = duty;
+}
 
 static float limit_float(float value, float low, float high)
 {
@@ -371,6 +392,10 @@ bool Motor_SpeedInit(const MotorSpeedConfig *config, uint32_t now_us)
     speed_fault = MOTOR_SPEED_FAULT_NONE;
     heading_mode = MOTOR_HEADING_OFF;
     heading_integral = 0.0f;
+    deadzone_probe = (MotorDeadzoneProbeInfo){.state = MOTOR_DZ_PROBE_IDLE};
+    deadzone_progress = 0;
+    deadzone_zero_frames = deadzone_limit_periods = 0U;
+    deadzone_waiting = deadzone_telemetry_pending = false;
     latest_speed = (MotorSpeedSample){0};
     speed_initialized = true;
     return true;
@@ -385,17 +410,72 @@ static EncoderSpeedStatus current_encoder_status(uint32_t now_us)
     return latest_speed.encoder_status;
 }
 
+static void deadzone_probe_finish(MotorDeadzoneProbeState state, MotorDeadzoneProbeFailure reason)
+{
+    if (!deadzone_probe_running()) return;
+    Motor_SetSpeed(0, 0);
+    Motor_Enable(false);
+    deadzone_probe.current_duty = 0U;
+    deadzone_waiting = false;
+    deadzone_probe.state = state;
+    deadzone_probe.fail_reason = reason;
+    deadzone_telemetry_pending = true;
+}
+
+bool Motor_DeadzoneProbeStart(uint32_t now_us)
+{
+    if (!speed_initialized || speed_running || enabled || deadzone_probe_running() ||
+        current_encoder_status(now_us) != ENCODER_SPEED_READY) {
+        return false;
+    }
+    uint16_t safe_limit = speed_config.pid.duty_limit - 1U;
+    if (safe_limit > 300U) safe_limit = 300U;
+    if (safe_limit < 20U) return false;
+
+    deadzone_probe = (MotorDeadzoneProbeInfo){
+        .state = MOTOR_DZ_PROBE_RUNNING,
+        .stage = 0U,
+        .fail_reason = MOTOR_DZ_PROBE_REASON_NONE,
+        .current_duty = 20U,
+    };
+    deadzone_probe.deadzone[0] = speed_config.deadzone.a_forward;
+    deadzone_probe.deadzone[1] = speed_config.deadzone.a_reverse;
+    deadzone_probe.deadzone[2] = speed_config.deadzone.b_forward;
+    deadzone_probe.deadzone[3] = speed_config.deadzone.b_reverse;
+    deadzone_progress = 0;
+    deadzone_last_step_us = now_us;
+    deadzone_wait_started_us = 0U;
+    deadzone_last_encoder_us = latest_speed.speed.time_us;
+    deadzone_zero_frames = deadzone_limit_periods = 0U;
+    deadzone_max_duty = safe_limit;
+    deadzone_waiting = false;
+    deadzone_telemetry_pending = true;
+    last_host_us = now_us;
+    Motor_Enable(true);
+    Motor_SetSpeed(20, 0);
+    return true;
+}
+
+bool Motor_DeadzoneProbeRead(MotorDeadzoneProbeInfo *probe)
+{
+    if (!speed_initialized || !probe) return false;
+    *probe = deadzone_probe;
+    return true;
+}
+
 bool Motor_SpeedReadState(uint32_t now_us, MotorSpeedState *state)
 {
     if (!speed_initialized || !state) {
         return false;
     }
     EncoderSpeedStatus status = current_encoder_status(now_us);
+    int32_t duty_a = pid_a.duty, duty_b = pid_b.duty;
+    if (deadzone_probe_running()) deadzone_probe_duties(&duty_a, &duty_b);
     *state = (MotorSpeedState){
-        .running = speed_running, .feedback_ready = status == ENCODER_SPEED_READY,
+        .running = speed_running || deadzone_probe_running(), .feedback_ready = status == ENCODER_SPEED_READY,
         .encoder_status = status,
         .fault = speed_fault, .target_a_rpm = target_a, .target_b_rpm = target_b,
-        .duty_a = pid_a.duty, .duty_b = pid_b.duty,
+        .duty_a = duty_a, .duty_b = duty_b,
     };
     return true;
 }
@@ -407,6 +487,8 @@ bool Motor_SpeedReadLatest(uint32_t now_us, MotorSpeedSample *sample)
     }
     *sample = latest_speed;
     sample->encoder_status = current_encoder_status(now_us);
+    sample->running = speed_running || deadzone_probe_running();
+    if (deadzone_probe_running()) deadzone_probe_duties(&sample->duty_a, &sample->duty_b);
     return true;
 }
 
@@ -512,7 +594,8 @@ bool Motor_SpeedSetTargetsMps(float target_a_mps, float target_b_mps)
 
 bool Motor_SpeedStart(uint32_t now_us)
 {
-    if (!speed_initialized || enabled || current_encoder_status(now_us) != ENCODER_SPEED_READY) {
+    if (!speed_initialized || enabled || deadzone_probe_running() ||
+        current_encoder_status(now_us) != ENCODER_SPEED_READY) {
         return false;
     }
     last_host_us = now_us;
@@ -535,6 +618,9 @@ bool Motor_SpeedStart(uint32_t now_us)
 
 void Motor_SpeedStop(void)
 {
+    if (deadzone_probe_running()) {
+        deadzone_probe_finish(MOTOR_DZ_PROBE_ABORTED, MOTOR_DZ_PROBE_REASON_STOPPED);
+    }
     if (speed_running) {
         Motor_Enable(false);
         speed_running = false;
@@ -553,18 +639,24 @@ static void speed_stop_with_fault(MotorSpeedFault fault)
 
 void Motor_SpeedLinkLost(void)
 {
-    if (speed_running) {
+    if (deadzone_probe_running()) {
+        deadzone_probe_finish(MOTOR_DZ_PROBE_FAILED, MOTOR_DZ_PROBE_REASON_LINK_TIMEOUT);
+    } else if (speed_running) {
         speed_stop_with_fault(MOTOR_SPEED_FAULT_HOST_TIMEOUT);
     }
 }
 
 bool Motor_SpeedKeepAlive(uint32_t now_us)
 {
-    if (!speed_running) {
+    if (!speed_running && !deadzone_probe_running()) {
         return false;
     }
     if (now_us - last_host_us >= speed_config.host_timeout_us) {
-        speed_stop_with_fault(MOTOR_SPEED_FAULT_HOST_TIMEOUT);
+        if (deadzone_probe_running()) {
+            deadzone_probe_finish(MOTOR_DZ_PROBE_FAILED, MOTOR_DZ_PROBE_REASON_LINK_TIMEOUT);
+        } else {
+            speed_stop_with_fault(MOTOR_SPEED_FAULT_HOST_TIMEOUT);
+        }
         return false;
     }
     last_host_us = now_us;
@@ -671,18 +763,115 @@ static bool speed_pid_step(SpeedPid *pid, float trim_rpm, float measured, float 
     return true;
 }
 
+static void deadzone_probe_set_output(void)
+{
+    int32_t duty_a, duty_b;
+    deadzone_probe_duties(&duty_a, &duty_b);
+    Motor_SetSpeed(duty_a, duty_b);
+}
+
+static void deadzone_probe_update(uint32_t now_us, const EncoderSpeedSample *speed)
+{
+    if (!deadzone_probe_running()) return;
+    if (deadzone_waiting) {
+        if (speed->delta_1 == 0 && speed->delta_2 == 0) {
+            if (deadzone_zero_frames < 2U) ++deadzone_zero_frames;
+        } else {
+            deadzone_zero_frames = 0U;
+        }
+        if (now_us - deadzone_wait_started_us < 250000U || deadzone_zero_frames < 2U) return;
+        ++deadzone_probe.stage;
+        if (deadzone_probe.stage >= 4U) {
+            deadzone_probe_finish(MOTOR_DZ_PROBE_DONE, MOTOR_DZ_PROBE_REASON_NONE);
+            return;
+        }
+        deadzone_waiting = false;
+        deadzone_progress = 0;
+        deadzone_zero_frames = deadzone_limit_periods = 0U;
+        deadzone_probe.current_duty = 20U;
+        deadzone_last_step_us = now_us;
+        deadzone_telemetry_pending = true;
+        deadzone_probe_set_output();
+        return;
+    }
+
+    const int32_t encoder_delta = deadzone_probe.stage < 2U ? speed->delta_1 : speed->delta_2;
+    const int64_t directed_delta = (deadzone_probe.stage & 1U) != 0U
+        ? -(int64_t)encoder_delta : (int64_t)encoder_delta;
+    int64_t progress = (int64_t)deadzone_progress + directed_delta;
+    if (progress > 16) progress = 16;
+    if (progress < -16) progress = -16;
+    deadzone_progress = (int32_t)progress;
+    if (deadzone_progress >= 16) {
+        const unsigned stage = deadzone_probe.stage;
+        const uint16_t breakaway = deadzone_probe.current_duty;
+        deadzone_probe.breakaway[stage] = breakaway;
+        deadzone_probe.recommended[stage] = breakaway > 10U ? (uint16_t)(breakaway - 10U) : 0U;
+        Motor_SetSpeed(0, 0);
+        deadzone_probe.current_duty = 0U;
+        deadzone_waiting = true;
+        deadzone_wait_started_us = now_us;
+        deadzone_zero_frames = 0U;
+        deadzone_telemetry_pending = true;
+        return;
+    }
+    if (deadzone_progress <= -16) {
+        deadzone_probe_finish(MOTOR_DZ_PROBE_FAILED, MOTOR_DZ_PROBE_REASON_ENCODER_REVERSE);
+        return;
+    }
+
+    if (now_us - deadzone_last_step_us < 80000U) return;
+    deadzone_last_step_us = now_us;
+    if (deadzone_probe.current_duty >= deadzone_max_duty) {
+        if (++deadzone_limit_periods >= 2U) {
+            deadzone_probe_finish(MOTOR_DZ_PROBE_FAILED, MOTOR_DZ_PROBE_REASON_NO_BREAKAWAY);
+        }
+        return;
+    }
+    uint16_t next_duty = (uint16_t)(deadzone_probe.current_duty + 5U);
+    if (next_duty > deadzone_max_duty) next_duty = deadzone_max_duty;
+    deadzone_probe.current_duty = next_duty;
+    deadzone_probe_set_output();
+}
+
+static bool publish_probe_if_pending(MotorSpeedSample *sample, EncoderSpeedStatus status)
+{
+    if (!deadzone_telemetry_pending) return false;
+    latest_speed.encoder_status = status;
+    latest_speed.running = speed_running || deadzone_probe_running();
+    latest_speed.fault = speed_fault;
+    deadzone_probe_duties(&latest_speed.duty_a, &latest_speed.duty_b);
+    deadzone_telemetry_pending = false;
+    if (sample) *sample = latest_speed;
+    return true;
+}
+
 bool Motor_SpeedUpdate(uint32_t now_us, MotorSpeedSample *sample)
 {
     if (!speed_initialized) {
         return false;
     }
-    if (speed_running && now_us - last_host_us >= speed_config.host_timeout_us) {
+    if (deadzone_probe_running() && now_us - last_host_us >= speed_config.host_timeout_us) {
+        deadzone_probe_finish(MOTOR_DZ_PROBE_FAILED, MOTOR_DZ_PROBE_REASON_LINK_TIMEOUT);
+    } else if (speed_running && now_us - last_host_us >= speed_config.host_timeout_us) {
         speed_stop_with_fault(MOTOR_SPEED_FAULT_HOST_TIMEOUT);
     }
     EncoderSpeedSample speed;
     EncoderSpeedStatus status = Encoder_SpeedUpdate(now_us, &speed);
     if (status == ENCODER_SPEED_WAIT) {
-        return false;
+        if (deadzone_probe_running() &&
+            now_us - deadzone_last_encoder_us > ENCODER_SPEED_MAX_GAP_US) {
+            deadzone_probe_finish(MOTOR_DZ_PROBE_FAILED, MOTOR_DZ_PROBE_REASON_ENCODER_FAULT);
+        }
+        return publish_probe_if_pending(sample, status);
+    }
+    if (deadzone_probe_running()) {
+        if (status != ENCODER_SPEED_READY) {
+            deadzone_probe_finish(MOTOR_DZ_PROBE_FAILED, MOTOR_DZ_PROBE_REASON_ENCODER_FAULT);
+        } else {
+            deadzone_last_encoder_us = speed.time_us;
+            deadzone_probe_update(now_us, &speed);
+        }
     }
     float heading_error = 0.0f, heading_trim = 0.0f;
     if (speed_running) {
@@ -752,10 +941,12 @@ bool Motor_SpeedUpdate(uint32_t now_us, MotorSpeedSample *sample)
         .target_a_rpm = target_a, .target_b_rpm = target_b,
         .reference_a_rpm = pid_a.reference_rpm, .reference_b_rpm = pid_b.reference_rpm,
         .duty_a = pid_a.duty, .duty_b = pid_b.duty,
-        .running = speed_running, .fault = speed_fault,
+        .running = speed_running || deadzone_probe_running(), .fault = speed_fault,
         .heading_mode = heading_mode, .heading_sample_us = heading.sample_us,
         .heading_error_deg = heading_error, .heading_trim_rpm = heading_trim,
     };
+    if (deadzone_probe_running()) deadzone_probe_duties(&latest_speed.duty_a, &latest_speed.duty_b);
+    deadzone_telemetry_pending = false;
     if (sample) *sample = latest_speed;
     return true;
 }

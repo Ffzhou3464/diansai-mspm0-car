@@ -90,7 +90,8 @@ Item {
         context: Qt.WindowShortcut
         enabled: page.visible && serialModel.connected
                  && !targetA.activeFocus && !targetB.activeFocus
-                 && !startDialog.visible && !configDialog.visible
+                 && !startDialog.visible
+                 && (!configDialog.visible || serialModel.motor.summary.probeActive)
                  && !speedDialog.visible && !csvDialog.visible
                  && !timeBox.popup.visible && !modeBox.popup.visible
                  && !channelBox.popup.visible
