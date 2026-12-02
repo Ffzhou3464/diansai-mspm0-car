@@ -8,6 +8,7 @@
     defined(MOTOR_STEP_ID_HOST_TEST) || defined(MOTOR_TURN_PROBE_HOST_TEST)
 static bool initialized;
 static bool enabled;
+unsigned motor_test_stop_calls;
 
 const MotorConfig Motor_BoardConfig = {0};
 
@@ -31,6 +32,7 @@ void Motor_SetSpeed(int32_t duty_a, int32_t duty_b)
 
 void Motor_Stop(void)
 {
+    ++motor_test_stop_calls;
 }
 #else
 /* 地猛星核心板丝印对应拓展板 J1/J2 排母，也可从等网的 J3/J4 引出。
@@ -292,12 +294,12 @@ void Motor_Stop(void)
 #define PWM_RISE_PERMILLE_PER_S 800.0f
 #define PWM_FALL_PERMILLE_PER_S 600.0f
 #define HEADING_MAX_AGE_US 30000U
-#define HEADING_KP_RPM_PER_DEG 0.22f
-#define HEADING_KI_RPM_PER_DEG_S 0.06f
-#define HEADING_KD_RPM_PER_DPS 0.08f
-#define HEADING_MAX_TRIM_RPM 3.0f
-#define HEADING_MAX_TRIM_RATIO 0.25f
-#define HEADING_INTEGRAL_LIMIT_RPM 1.5f
+#define HEADING_KP_RPM_PER_DEG 0.80f
+#define HEADING_KI_RPM_PER_DEG_S 0.25f
+#define HEADING_KD_RPM_PER_DPS 0.12f
+#define HEADING_MAX_TRIM_RPM 12.0f
+#define HEADING_MAX_TRIM_RATIO 0.35f
+#define HEADING_INTEGRAL_LIMIT_RPM 4.0f
 
 typedef struct {
     float reference_rpm;
@@ -329,6 +331,9 @@ static MotorHeadingMode heading_mode;
 static float heading_start_deg;
 static uint32_t heading_start_losses;
 static float heading_integral;
+static float heading_adaptive_gain = 1.0f;
+static float heading_osc_level;
+static int8_t heading_prev_sign;
 static MotorDeadzoneProbeInfo deadzone_probe;
 static int32_t deadzone_progress;
 static uint32_t deadzone_last_step_us, deadzone_wait_started_us, deadzone_last_encoder_us;
@@ -412,6 +417,13 @@ static float limit_float(float value, float low, float high)
     return value;
 }
 
+static void heading_adaptive_reset(void)
+{
+    heading_adaptive_gain = 1.0f;
+    heading_osc_level = 0.0f;
+    heading_prev_sign = 0;
+}
+
 static bool valid_pid(MotorSpeedPidConfig pid)
 {
     return isfinite(pid.kp) && pid.kp >= 0.0f &&
@@ -445,6 +457,7 @@ bool Motor_SpeedInit(const MotorSpeedConfig *config, uint32_t now_us)
     speed_fault = MOTOR_SPEED_FAULT_NONE;
     heading_mode = MOTOR_HEADING_OFF;
     heading_integral = 0.0f;
+    heading_adaptive_reset();
     heading_hold_enabled = true;
     deadzone_probe = (MotorDeadzoneProbeInfo){.state = MOTOR_DZ_PROBE_IDLE};
     deadzone_progress = 0;
@@ -818,6 +831,7 @@ bool Motor_SpeedStart(uint32_t now_us)
     speed_fault = MOTOR_SPEED_FAULT_NONE;
     heading_mode = MOTOR_HEADING_OFF;
     heading_integral = 0.0f;
+    heading_adaptive_reset();
     if (heading_can_hold(target_a, target_b)) {
         if (heading_is_fresh(now_us)) {
             heading_start_deg = heading.yaw_deg;
@@ -851,6 +865,7 @@ void Motor_SpeedStop(void)
     pid_b = (SpeedPid){0};
     heading_integral = 0.0f;
     heading_mode = MOTOR_HEADING_OFF;
+    heading_adaptive_reset();
     heading_hold_enabled = true;
 }
 
@@ -975,6 +990,9 @@ static bool speed_pid_step(SpeedPid *pid, float trim_rpm, float measured, float 
         pd -= config.kd * ((measured - pid->last_measurement) / seconds);
     }
     float increment = config.ki * error * seconds;
+    if (fabsf(measured) < 2.0f && fabsf(effective_reference) >= 5.0f) {
+        increment *= 1.6f;
+    }
     if (!isfinite(pd) || !isfinite(increment)) {
         return false;
     }
@@ -1240,19 +1258,47 @@ bool Motor_SpeedUpdate(uint32_t now_us, MotorSpeedSample *sample)
                     heading_start_deg = heading.yaw_deg;
                     heading_start_losses = heading.attitude_losses;
                     heading_mode = MOTOR_HEADING_HOLD;
+                    heading_adaptive_reset();
                 } else {
                     heading_mode = MOTOR_HEADING_UNAVAILABLE;
                 }
             }
             if (heading_mode == MOTOR_HEADING_HOLD) {
                 heading_error = remainderf(heading.yaw_deg - heading_start_deg, 360.0f);
+                const int8_t error_sign = heading_error > 0.0f ? 1 :
+                                          heading_error < 0.0f ? -1 : 0;
+                const bool crossed = fabsf(heading_error) >= 0.8f &&
+                    error_sign != 0 && heading_prev_sign != 0 && error_sign != heading_prev_sign;
+                if (crossed) {
+                    heading_osc_level = limit_float(heading_osc_level + 0.35f, 0.0f, 1.0f);
+                    heading_adaptive_gain = fmaxf(0.60f, heading_adaptive_gain - 0.12f);
+                } else {
+                    heading_osc_level = fmaxf(0.0f, heading_osc_level - seconds / 0.40f);
+                }
+                if (!crossed && heading_osc_level < 0.20f && fabsf(heading_error) >= 1.5f) {
+                    heading_adaptive_gain = fminf(1.80f,
+                        heading_adaptive_gain + 0.60f * seconds);
+                } else if (fabsf(heading_error) < 0.5f && !crossed) {
+                    if (heading_adaptive_gain > 1.0f) {
+                        heading_adaptive_gain = fmaxf(1.0f,
+                            heading_adaptive_gain - 0.40f * seconds);
+                    } else {
+                        heading_adaptive_gain = fminf(1.0f,
+                            heading_adaptive_gain + 0.40f * seconds);
+                    }
+                }
+                if (fabsf(heading_error) >= 0.8f) heading_prev_sign = error_sign;
                 const float base_abs = fminf(fabsf(pid_a.reference_rpm), fabsf(pid_b.reference_rpm));
+                const float speed_ratio = limit_float(base_abs / 60.0f, 0.50f, 1.80f);
+                const float kp_eff = HEADING_KP_RPM_PER_DEG * speed_ratio * heading_adaptive_gain;
+                const float kd_eff = HEADING_KD_RPM_PER_DPS * sqrtf(speed_ratio) *
+                                     (1.0f + 0.50f * heading_osc_level);
                 const float limit = fmaxf(0.0f, fminf(HEADING_MAX_TRIM_RPM,
                     fminf(HEADING_MAX_TRIM_RATIO * base_abs,
                           speed_config.pid.rpm_limit - base_abs)));
                 /* This chassis shows positive yaw when B advances faster than A. */
-                float unsaturated = HEADING_KP_RPM_PER_DEG * heading_error + heading_integral +
-                                    HEADING_KD_RPM_PER_DPS * heading.gz_dps;
+                float unsaturated = kp_eff * heading_error + heading_integral +
+                                    kd_eff * heading.gz_dps;
                 const bool saturated_with_error =
                     (unsaturated >= limit && heading_error > 0.0f) ||
                     (unsaturated <= -limit && heading_error < 0.0f);
@@ -1264,8 +1310,8 @@ bool Motor_SpeedUpdate(uint32_t now_us, MotorSpeedSample *sample)
                 } else {
                     heading_integral = limit_float(heading_integral, -integral_limit, integral_limit);
                 }
-                unsaturated = HEADING_KP_RPM_PER_DEG * heading_error + heading_integral +
-                              HEADING_KD_RPM_PER_DPS * heading.gz_dps;
+                unsaturated = kp_eff * heading_error + heading_integral +
+                              kd_eff * heading.gz_dps;
                 const float heading_sign = speed_config.heading_invert ? -1.0f : 1.0f;
                 heading_trim = heading_sign * limit_float(unsaturated, -limit, limit);
             }
@@ -1276,7 +1322,12 @@ bool Motor_SpeedUpdate(uint32_t now_us, MotorSpeedSample *sample)
                 speed_stop_with_fault(MOTOR_SPEED_FAULT_PID);
                 heading_error = heading_trim = 0.0f;
             } else {
-                Motor_SetSpeed(pid_a.duty, pid_b.duty);
+                if (target_a == 0.0f && target_b == 0.0f &&
+                    pid_a.duty == 0 && pid_b.duty == 0) {
+                    Motor_Stop();
+                } else {
+                    Motor_SetSpeed(pid_a.duty, pid_b.duty);
+                }
             }
         }
     }

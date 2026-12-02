@@ -211,7 +211,8 @@ def test_motion_page_and_navigation_bindings_exist():
                  "trackLostInput", "trackJunctionInput", "startLineTrackButton",
                  "trackActiveHighCheckBox", "trackInvertSteerCheckBox",
                  "trackAdaptiveCheckBox", "motionControlMessageBanner",
-                 "lineTrackTelemetryText"):
+                 "lineTrackTelemetryText", "actualDistanceInput",
+                 "calibrateEncoderByDistanceButton"):
         assert f'objectName: "{name}"' in motion
     assert 'sequence: "Space"' in motion
     assert "serialModel.motorControl.startMoveDistance" in motion
@@ -219,7 +220,10 @@ def test_motion_page_and_navigation_bindings_exist():
     assert "serialModel.motorControl.startLineTrack" in motion
     assert "page.controls.message" in motion
     assert 'validator: IntValidator { bottom: 3; top: 100 }' in motion
-    assert 'text: "自适应弯道变速"' in motion
+    assert 'text: "自适应 PID"' in motion
+    assert 'text: "8.0"' in motion and 'text: "0.8"' in motion
+    assert "calibrateEncoderByDistance" in motion
+    assert "actualDistanceInput.activeFocus" in motion
     assert 'adaptive: trackAdaptive.checked' in motion
     assert 'page.summary.motionMode === 1' in motion
     assert 'page.summary.motionMode === 2' in motion

@@ -25,11 +25,14 @@ bool LineTrack_Init(LineTrackState *state, const LineTrackConfig *config)
         !isfinite(config->kd_rpm_s_per_unit) || !isfinite(config->max_diff_rpm) ||
         config->kp_rpm_per_unit < 0.0f || config->kd_rpm_s_per_unit < 0.0f ||
         config->max_diff_rpm <= 0.0f || config->lost_timeout_ms < 100U ||
-        config->lost_timeout_ms > 3000U) {
+        config->lost_timeout_ms > 3000U ||
+        (config->adaptive && (!isfinite(config->speed_cms) ||
+                              config->speed_cms < 3.0f || config->speed_cms > 100.0f))) {
         return false;
     }
     *state = (LineTrackState){.config = *config,
-                              .result = {.speed_scale = 1.0f}};
+                              .result = {.speed_scale = 1.0f},
+                              .adaptive_gain = 1.0f};
     return true;
 }
 
@@ -119,13 +122,40 @@ bool LineTrack_Update(LineTrackState *state, uint8_t gray_bits, bool active_high
                           -LINE_TRACK_MAX_DPOS, LINE_TRACK_MAX_DPOS);
         }
         float kp_eff = state->config.kp_rpm_per_unit;
+        float kd_eff = state->config.kd_rpm_s_per_unit;
         if (state->config.adaptive) {
+            const float speed_ratio = clamp(state->config.speed_cms / 30.0f, 0.30f, 1.50f);
             const float norm_err = clamp(fabsf(position) / 3.5f, 0.0f, 1.0f);
-            kp_eff *= 1.0f + 0.8f * norm_err * norm_err;
+            const int8_t position_sign = position > 0.0f ? 1 : position < 0.0f ? -1 : 0;
+            const bool crossed = position_sign != 0 && state->adaptive_prev_sign != 0 &&
+                position_sign != state->adaptive_prev_sign && fabsf(position) >= 0.5f &&
+                fabsf(state->previous_position) >= 0.5f;
+            if (crossed) {
+                state->oscillation_level = clamp(state->oscillation_level + 0.35f, 0.0f, 1.0f);
+                state->adaptive_gain = fmaxf(0.50f, state->adaptive_gain - 0.12f);
+            } else {
+                state->oscillation_level = fmaxf(0.0f,
+                    state->oscillation_level - dt_s / 0.40f);
+            }
+            if (!crossed && state->oscillation_level < 0.20f && fabsf(position) >= 1.2f) {
+                state->adaptive_gain = fminf(1.60f,
+                    state->adaptive_gain + 0.60f * dt_s);
+            } else if (fabsf(position) < 0.5f) {
+                if (state->adaptive_gain > 1.0f) {
+                    state->adaptive_gain = fmaxf(1.0f,
+                        state->adaptive_gain - 0.40f * dt_s);
+                } else {
+                    state->adaptive_gain = fminf(1.0f,
+                        state->adaptive_gain + 0.40f * dt_s);
+                }
+            }
+            if (position_sign != 0) state->adaptive_prev_sign = position_sign;
+            kp_eff *= speed_ratio * state->adaptive_gain * (1.0f + 0.8f * norm_err * norm_err);
+            kd_eff *= sqrtf(speed_ratio) * (1.0f + 0.50f * state->oscillation_level);
             if (fabsf(position) < 0.25f) d_pos *= 0.5f;
             speed_scale = 1.0f - 0.40f * norm_err;
         }
-        diff_rpm = kp_eff * position + state->config.kd_rpm_s_per_unit * d_pos;
+        diff_rpm = kp_eff * position + kd_eff * d_pos;
         state->previous_position = position;
         state->derivative_valid = true;
     }

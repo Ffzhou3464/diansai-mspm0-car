@@ -5,6 +5,8 @@
 #include <math.h>
 #include <stdio.h>
 
+extern unsigned motor_test_stop_calls;
+
 static uint32_t encoder_time_us;
 static int32_t encoder_delta;
 static EncoderSpeedStatus encoder_status = ENCODER_SPEED_READY;
@@ -124,9 +126,53 @@ static void test_integral_and_conditional_anti_windup(void)
 
     start_run(10.0f, 10.0f, 0.0f, 1);
     for (unsigned i = 0; i < 300U; ++i) sample = update(30.0f, true, 1);
-    assert(fabsf(sample.heading_trim_rpm - 2.5f) < 0.02f);
+    assert(fabsf(sample.heading_trim_rpm - 3.5f) < 0.02f);
     sample = update(0.0f, true, 1);
     assert(fabsf(sample.heading_trim_rpm) < 0.001f);
+}
+
+static void test_heading_adaptation_reduces_crossing_and_recenters(void)
+{
+    start_run(60.0f, 60.0f, 0.0f, 1);
+    MotorSpeedSample sample = {0};
+    for (unsigned i = 0; i < 160U; ++i) sample = update(2.0f, true, 1);
+    const float sustained_trim = sample.heading_trim_rpm;
+    assert(sustained_trim > 2.5f);
+
+    sample = update(-2.0f, true, 1);
+    assert(sample.heading_trim_rpm < 0.0f);
+    assert(fabsf(sample.heading_trim_rpm) < sustained_trim);
+
+    for (unsigned i = 0; i < 80U; ++i) sample = update(0.0f, true, 1);
+    assert(fabsf(sample.heading_trim_rpm) < 0.85f);
+}
+
+static void test_startup_integral_boost_and_zero_target_braking(void)
+{
+    Motor_SpeedStop();
+    MotorSpeedConfig startup_config = config;
+    startup_config.pid.kp = 0.001f;
+    startup_config.pid.ki = 5.0f;
+    now_us += ENCODER_SPEED_PERIOD_US;
+    encoder_status = ENCODER_SPEED_READY;
+    encoder_delta = 0;
+    assert(Motor_SpeedInit(&startup_config, now_us));
+    MotorSpeedSample sample;
+    now_us += ENCODER_SPEED_PERIOD_US;
+    assert(Motor_SpeedUpdate(now_us, &sample));
+    Motor_SpeedSetHeading(0.0f, 0.0f, now_us, 7U, true);
+    assert(Motor_SpeedSetTargets(5.0f, 5.0f));
+    assert(Motor_SpeedStart(now_us));
+    last_keepalive_us = now_us;
+    for (unsigned i = 0; i < 35U; ++i) sample = update(0.0f, true, 0);
+    assert(sample.running && sample.duty_a >= 12 && sample.duty_b >= 12);
+
+    motor_test_stop_calls = 0U;
+    assert(Motor_SpeedSetTargets(0.0f, 0.0f));
+    for (unsigned i = 0; i < 80U; ++i) sample = update(0.0f, true, 0);
+    assert(sample.running && sample.duty_a == 0 && sample.duty_b == 0);
+    assert(motor_test_stop_calls > 0U);
+    Motor_SpeedStop();
 }
 
 static void test_reverse_hold_and_running_relock(void)
@@ -182,8 +228,10 @@ int main(void)
     now_us = 1000U;
     test_startup_trim_and_reference_limits();
     test_integral_and_conditional_anti_windup();
+    test_heading_adaptation_reduces_crossing_and_recenters();
     test_reverse_hold_and_running_relock();
     test_heading_hold_can_be_disabled_and_stop_restores_it();
+    test_startup_integral_boost_and_zero_target_braking();
     puts("motor heading tests passed");
     return 0;
 }

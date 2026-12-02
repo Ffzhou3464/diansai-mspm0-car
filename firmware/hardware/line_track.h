@@ -8,6 +8,7 @@ typedef struct {
     float kp_rpm_per_unit;
     float kd_rpm_s_per_unit;
     float max_diff_rpm;
+    float speed_cms;
     uint32_t lost_timeout_ms;
     bool adaptive;
 } LineTrackConfig;
@@ -34,7 +35,10 @@ typedef struct {
     float junction_enter_ms;
     float junction_exit_ms;
     float all_active_elapsed_ms;
+    float adaptive_gain;
+    float oscillation_level;
     int8_t last_valid_sign;
+    int8_t adaptive_prev_sign;
     bool derivative_valid;
     bool in_junction;
     bool initialized;

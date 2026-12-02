@@ -6,10 +6,10 @@
 #include <string.h>
 
 #define MOTION_PI 3.14159265358979323846f
-#define MOVE_CLOSE_MM 15.0f
-#define MOVE_STOP_MM 5.0f
+#define MOVE_CLOSE_MM 30.0f
+#define MOVE_STOP_MM 6.0f
 #define MOVE_OVERSHOOT_MM 12.0f
-#define MOVE_SETTLE_US 120000U
+#define MOVE_SETTLE_US 150000U
 #define TURN_SETTLE_US 150000U
 
 static MotionOdometry odometry;
@@ -28,6 +28,8 @@ static uint32_t latest_motion_losses, latest_motion_sample_us, wait_duration_us;
 static bool latest_motion_imu_valid;
 static float move_max_speed_cms, move_max_rpm, move_start_distance_mm;
 static float turn_target_yaw_deg, turn_max_rpm, turn_start_yaw_deg;
+static float turn_adaptive_scale, turn_min_rpm;
+static int8_t turn_prev_error_sign;
 static uint32_t turn_start_losses;
 static bool turn_heading_invert;
 static uint32_t track_stop_junctions;
@@ -255,6 +257,9 @@ bool Motion_StartTurn(int32_t delta_cdeg, uint32_t max_rpm, uint32_t now_us,
     turn_start_yaw_deg = current_yaw_deg;
     turn_start_losses = attitude_losses;
     turn_max_rpm = limited_rpm;
+    turn_adaptive_scale = 1.0f;
+    turn_min_rpm = 6.0f;
+    turn_prev_error_sign = delta_cdeg > 0 ? 1 : -1;
     turn_heading_invert = config.heading_invert;
     settling = false;
     task = (MotionTaskInfo){.mode = MOTION_MODE_TURN, .state = MOTION_STATE_RUNNING,
@@ -284,6 +289,7 @@ bool Motion_StartTrack(uint32_t speed_cms, uint32_t kp_c, uint32_t kd_c, uint32_
         .kp_rpm_per_unit = (float)kp_c / 100.0f,
         .kd_rpm_s_per_unit = (float)kd_c / 100.0f,
         .max_diff_rpm = fmaxf(25.0f, base_rpm * 0.85f),
+        .speed_cms = (float)speed_cms,
         .lost_timeout_ms = lost_ms,
         .adaptive = (flags & 4U) != 0U,
     };
@@ -473,12 +479,17 @@ static void update_distance(const MotorSpeedSample *sample, uint32_t now_us)
     const float remaining = target - progress;
     task.progress = rounded_i32(progress);
     task.error = rounded_i32(remaining);
+    const float abs_remaining = fabsf(remaining);
     if (settling) {
-        (void)Motor_SpeedSetTargets(0.0f, 0.0f);
-        if (now_us - settle_started_us >= MOVE_SETTLE_US) {
-            finish(MOTION_STATE_DONE, MOTION_REASON_NONE);
+        if (abs_remaining > MOVE_OVERSHOOT_MM) {
+            settling = false;
+        } else {
+            (void)Motor_SpeedSetTargets(0.0f, 0.0f);
+            if (now_us - settle_started_us >= MOVE_SETTLE_US) {
+                finish(MOTION_STATE_DONE, MOTION_REASON_NONE);
+            }
+            return;
         }
-        return;
     }
     if (!sample->running) {
         finish(MOTION_STATE_FAILED, sample->heading_mode == MOTOR_HEADING_LOST
@@ -489,7 +500,6 @@ static void update_distance(const MotorSpeedSample *sample, uint32_t now_us)
         finish(MOTION_STATE_FAILED, MOTION_REASON_TIMEOUT);
         return;
     }
-    const float abs_remaining = fabsf(remaining);
     const bool reached = abs_remaining <= MOVE_STOP_MM ||
                          (remaining * target < 0.0f && abs_remaining <= MOVE_OVERSHOOT_MM);
     if (reached) {
@@ -500,12 +510,18 @@ static void update_distance(const MotorSpeedSample *sample, uint32_t now_us)
         }
         return;
     }
-    float speed_cms = sqrtf(2.0f * 450.0f * abs_remaining) / 10.0f;
+    float speed_cms = sqrtf(2.0f * 320.0f * abs_remaining) / 10.0f;
     if (speed_cms > move_max_speed_cms) speed_cms = move_max_speed_cms;
     if (abs_remaining <= MOVE_CLOSE_MM) {
-        speed_cms = 4.0f + (speed_cms - 4.0f) * abs_remaining / MOVE_CLOSE_MM;
-    } else if (speed_cms < 8.0f) {
-        speed_cms = 8.0f;
+        speed_cms = 2.5f + (speed_cms - 2.5f) * abs_remaining / MOVE_CLOSE_MM;
+    } else if (speed_cms < 5.0f) {
+        speed_cms = 5.0f;
+    }
+    const float average_rpm = 0.5f * (sample->speed.filtered_rpm_1 +
+                                      sample->speed.filtered_rpm_2);
+    if (!settling && abs_remaining > MOVE_STOP_MM && fabsf(average_rpm) < 4.0f &&
+        speed_cms < 5.0f) {
+        speed_cms = 5.0f;
     }
     float rpm = speed_cms * 60.0f /
                 (MOTION_PI * ((float)ENCODER_WHEEL_DIAMETER_MM / 10.0f));
@@ -534,22 +550,56 @@ static void update_turn(const MotorSpeedSample *sample, float yaw_deg, float gz_
     const float error_deg = turn_target_yaw_deg - yaw_deg;
     task.progress = rounded_i32(progress_deg * 100.0f);
     task.error = rounded_i32(error_deg * 100.0f);
-    if (fabsf(error_deg) <= 1.2f && fabsf(gz_dps) <= 8.0f) {
+    const float abs_error = fabsf(error_deg);
+    const int8_t error_sign = error_deg > 0.0f ? 1 : error_deg < 0.0f ? -1 : 0;
+    if (error_sign != 0 && turn_prev_error_sign != 0 &&
+        error_sign != turn_prev_error_sign && abs_error > 1.5f) {
+        turn_adaptive_scale = fmaxf(0.70f, turn_adaptive_scale - 0.15f);
+    }
+    if (error_sign != 0) turn_prev_error_sign = error_sign;
+
+    if (settling) {
+        if (abs_error > 2.5f) {
+            settling = false;
+            turn_min_rpm = 6.0f;
+        } else {
+            (void)Motor_SpeedSetTargets(0.0f, 0.0f);
+            if (abs_error <= 1.5f && fabsf(gz_dps) <= 8.0f) {
+                if (now_us - settle_started_us >= TURN_SETTLE_US) {
+                    finish(MOTION_STATE_DONE, MOTION_REASON_NONE);
+                }
+            } else {
+                settle_started_us = now_us;
+            }
+            return;
+        }
+    }
+    if (abs_error <= 1.5f && fabsf(gz_dps) <= 8.0f) {
         if (!settling) {
             settling = true;
             settle_started_us = now_us;
             (void)Motor_SpeedSetTargets(0.0f, 0.0f);
-        } else if (now_us - settle_started_us >= TURN_SETTLE_US) {
-            finish(MOTION_STATE_DONE, MOTION_REASON_NONE);
         }
         return;
     }
-    settling = false;
-    float output = 1.1f * error_deg - 0.14f * gz_dps;
+    const float dt_s = (float)sample->speed.interval_us * 0.000001f;
+    if (fabsf(gz_dps) >= 10.0f) {
+        turn_min_rpm = fmaxf(6.0f, turn_min_rpm - 2.0f * dt_s);
+    }
+    const float envelope = fminf(turn_max_rpm,
+        (0.40f * turn_adaptive_scale) * sqrtf(2.0f * 260.0f * abs_error));
+    const float kd_turn = 0.14f + 0.10f * (1.0f - turn_adaptive_scale) / 0.30f;
+    float output = copysignf(envelope, error_deg) - kd_turn * gz_dps;
     if (output > turn_max_rpm) output = turn_max_rpm;
     if (output < -turn_max_rpm) output = -turn_max_rpm;
-    if (fabsf(error_deg) > 1.2f && fabsf(gz_dps) < 15.0f && fabsf(output) < 8.0f) {
-        output = error_deg < 0.0f ? -8.0f : 8.0f;
+    if (abs_error > 1.5f && fabsf(gz_dps) < 5.0f) {
+        if (fabsf(gz_dps) < 3.0f) {
+            const float max_min_rpm = fminf(14.0f, turn_max_rpm);
+            turn_min_rpm = fminf(max_min_rpm, turn_min_rpm + 6.0f * dt_s);
+        }
+        if (fabsf(output) < turn_min_rpm) {
+            output = copysignf(turn_min_rpm, error_deg);
+        }
     }
     const float turn_sign = turn_heading_invert ? 1.0f : -1.0f;
     (void)Motor_SpeedSetTargets(turn_sign * output, -turn_sign * output);

@@ -54,6 +54,12 @@ Item {
         turnRpmInput.focus = false
     }
 
+    function calibrateEncoderByDistance() {
+        serialModel.motorControl.calibrateEncoderByDistance(
+                    Number(page.summary.odomDistMm), Number(actualDistanceInput.text))
+        actualDistanceInput.focus = false
+    }
+
     function startTrack(speedCms, kp, kd, lostMs, stopJunctions) {
         serialModel.motorControl.startLineTrack(Number(speedCms), Number(kp), Number(kd),
                                                 trackActiveHigh.checked, trackInvertSteer.checked,
@@ -105,7 +111,7 @@ Item {
                  && !turnAngleInput.activeFocus && !turnRpmInput.activeFocus
                  && !trackSpeedInput.activeFocus && !trackKpInput.activeFocus
                  && !trackKdInput.activeFocus && !trackLostInput.activeFocus
-                 && !trackJunctionInput.activeFocus
+                 && !trackJunctionInput.activeFocus && !actualDistanceInput.activeFocus
         onActivated: serialModel.motorControl.stop()
     }
 
@@ -227,7 +233,34 @@ Item {
                     enabled: serialModel.connected
                     onClicked: serialModel.calibration.resetAttitude()
                 }
-                Item { Layout.fillWidth: true }
+                Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 24; color: Theme.Theme.border }
+                Text {
+                    text: "实测距离"
+                    color: Theme.Theme.secondary
+                    font.family: AppFonts.ui
+                    font.pointSize: 9
+                }
+                ThemedTextField {
+                    id: actualDistanceInput
+                    objectName: "actualDistanceInput"
+                    Layout.preferredWidth: 78
+                    text: "100"
+                    placeholderText: "5～1000"
+                    validator: DoubleValidator { bottom: 5; top: 1000; decimals: 1 }
+                    onAccepted: page.calibrateEncoderByDistance()
+                }
+                Text { text: "cm"; color: Theme.Theme.secondary; font.family: AppFonts.ui; font.pointSize: 9 }
+                ThemedButton {
+                    objectName: "calibrateEncoderByDistanceButton"
+                    text: "校准脉冲并保存"
+                    enabled: page.controls.canEdit && page.summary.odomDistMm !== null
+                             && Math.abs(Number(page.summary.odomDistMm)) >= 50
+                    onClicked: page.calibrateEncoderByDistance()
+                    ToolTip.visible: hovered && !enabled
+                    ToolTip.text: !page.controls.canEdit
+                                  ? "需要电机待机且已读取编码器参数"
+                                  : "请先滚动至少 5 cm，再输入实测距离；校准值会写入 Flash"
+                }
             }
 
             Rectangle {
@@ -544,7 +577,7 @@ Item {
                             id: trackKpInput
                             objectName: "trackKpInput"
                             Layout.preferredWidth: 72
-                            text: "18.0"
+                            text: "8.0"
                             placeholderText: "0～50"
                             validator: DoubleValidator { bottom: 0; top: 50; decimals: 2 }
                             onAccepted: page.submitTrack()
@@ -554,7 +587,7 @@ Item {
                             id: trackKdInput
                             objectName: "trackKdInput"
                             Layout.preferredWidth: 72
-                            text: "1.2"
+                            text: "0.8"
                             placeholderText: "0～20"
                             validator: DoubleValidator { bottom: 0; top: 20; decimals: 2 }
                             onAccepted: page.submitTrack()
@@ -616,10 +649,12 @@ Item {
                         CheckBox {
                             id: trackAdaptive
                             objectName: "trackAdaptiveCheckBox"
-                            text: "自适应弯道变速"
+                            text: "自适应 PID"
                             checked: true
                             font.family: AppFonts.ui
                             font.pointSize: 9
+                            ToolTip.visible: hovered
+                            ToolTip.text: "按循迹速度调度 Kp/Kd，并根据偏心方向变化抑制蛇形振荡"
                         }
                         Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 22; color: Theme.Theme.border }
                         ThemedButton {

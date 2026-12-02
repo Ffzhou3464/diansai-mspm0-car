@@ -265,6 +265,33 @@ def test_sync_encoder_and_store_reads_sequentially(tmp_path):
     assert motor.view['flashSyncStatus'] == '已存 Flash'
 
 
+def test_calibrate_encoder_by_distance_applies_and_saves(tmp_path):
+    worker, motor = ready_link(tmp_path)
+    sent = []
+    worker._send_bytes = sent.append
+    motor.calibrateEncoderByDistance(-1200.0, 100.0)
+    assert motor.pending is not None and motor.pending[1] == 'SETENC'
+    worker._send_motor_request()
+    assert sent[-1].endswith(b',SETENC,1997,1997,0,0\n')
+    reply(motor, 'SETENC', 'OK,1997,1997,0,0,0,0,0,0')
+    assert motor.pending is not None and motor.pending[1] == 'SAVE'
+    request, _, started = motor.pending
+    motor.receive(f'MCTL,1,{request},SAVE,OK,4,2', started + .2)
+    assert motor.encoder[:4] == [1997, 1997, 0, 0]
+    assert motor.view['flashSyncStatus'] == '已存 Flash'
+
+
+def test_calibrate_encoder_by_distance_rejects_boundaries(tmp_path):
+    worker, motor = ready_link(tmp_path)
+    command_before = worker._motor_command
+    for odom_mm, actual_cm in ((49.9, 10.0), (500.0, 4.9), (500.0, 1000.1),
+                               (500.0, 5.0)):
+        motor.calibrateEncoderByDistance(odom_mm, actual_cm)
+        assert motor.pending is None
+        assert worker._motor_command == command_before
+    assert 'CPR 须为 100～10000' in motor.view['message']
+
+
 def test_timeout_queries_without_retry_and_stale_response_ignored(tmp_path):
     _, motor = ready_link(tmp_path)
     motor.target('1', '2')

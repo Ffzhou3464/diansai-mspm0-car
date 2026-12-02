@@ -13,6 +13,7 @@ static LineTrackState make_track_with_adaptive(float kp, float kd, float limit,
         .kp_rpm_per_unit = kp,
         .kd_rpm_s_per_unit = kd,
         .max_diff_rpm = limit,
+        .speed_cms = 30.0f,
         .lost_timeout_ms = lost_ms,
         .adaptive = adaptive,
     };
@@ -128,10 +129,10 @@ static void test_adaptive_gain_and_speed_scale(void)
     LineTrackState adaptive = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
     LineTrackResult result = update(&adaptive, 0x80U, true);
     assert(result.position == 3.5f && fabsf(result.speed_scale - 0.60f) < 0.001f);
-    assert(fabsf(result.diff_rpm - 25.2f) < 0.001f);
+    assert(fabsf(result.diff_rpm - 25.3512f) < 0.01f);
     result = update(&adaptive, 0x01U, true);
     assert(result.position == -3.5f && fabsf(result.speed_scale - 0.60f) < 0.001f);
-    assert(fabsf(result.diff_rpm + 25.2f) < 0.001f);
+    assert(fabsf(result.diff_rpm + 22.3272f) < 0.02f);
     result = update(&adaptive, 0x18U, true);
     assert(fabsf(result.position) < 0.001f && fabsf(result.speed_scale - 1.0f) < 0.001f);
     result = update(&adaptive, 0x3FU, true);
@@ -147,6 +148,21 @@ static void test_adaptive_gain_and_speed_scale(void)
     assert(fabsf(result.speed_scale - 0.50f) < 0.001f);
 }
 
+static void test_adaptive_speed_scheduling_and_gain_bounds(void)
+{
+    LineTrackState slow = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
+    slow.config.speed_cms = 15.0f;
+    LineTrackResult result = update(&slow, 0x01U, true);
+    assert(fabsf(result.speed_scale - 0.60f) < 0.001f);
+    assert(fabsf(result.diff_rpm + 12.6756f) < 0.02f);
+
+    LineTrackState invalid = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
+    invalid.config.speed_cms = 2.0f;
+    LineTrackState rejected;
+    const LineTrackConfig config = invalid.config;
+    assert(!LineTrack_Init(&rejected, &config));
+}
+
 int main(void)
 {
     test_active_high_low_weighted_position();
@@ -155,6 +171,7 @@ int main(void)
     test_starting_on_stripe_and_five_sensor_exit_bridge();
     test_eight_active_channels_times_out();
     test_adaptive_gain_and_speed_scale();
+    test_adaptive_speed_scheduling_and_gain_bounds();
     puts("line track host tests passed");
     return 0;
 }

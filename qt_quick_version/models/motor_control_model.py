@@ -1,5 +1,6 @@
 """MCTL v1 请求关联、保活与设备配置。"""
 import json
+import math
 import time
 from collections import deque
 from decimal import Decimal, DecimalException
@@ -496,6 +497,26 @@ class MotorControlModel(QObject):
             self.bad_input()
             return
         self.apply_config('SETENC', values, save)
+
+    @Slot(float, float)
+    def calibrateEncoderByDistance(self, odom_dist_mm, actual_dist_cm):
+        if not self.view['canEdit'] or not self.encoder:
+            self.bad_input('需要电机待机且已读取编码器参数')
+            return
+        if not self.view['canSave']:
+            self.bad_input('当前板端不支持保存编码器参数')
+            return
+        if (not math.isfinite(odom_dist_mm) or not math.isfinite(actual_dist_cm) or
+                abs(odom_dist_mm) < 50.0 or not 5.0 <= actual_dist_cm <= 1000.0):
+            self.bad_input('里程脉冲须至少 50 mm，实测距离须为 5～1000 cm')
+            return
+        scale = abs(odom_dist_mm / 10.0) / actual_dist_cm
+        new_a = int(self.encoder[0] * scale + 0.5)
+        new_b = int(self.encoder[1] * scale + 0.5)
+        if not 100 <= new_a <= 10000 or not 100 <= new_b <= 10000:
+            self.bad_input('校准后的编码器 CPR 须为 100～10000')
+            return
+        self.apply_config('SETENC', (new_a, new_b, *self.encoder[2:4]), True)
 
     @Slot(str)
     def restore(self, legacy_channel=''):

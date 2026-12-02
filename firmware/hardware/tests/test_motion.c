@@ -141,13 +141,13 @@ static void run_move(int32_t target)
     }
     assert(Motion_IsRunning());
     assert(target_a == 0.0f && target_b == 0.0f);
-    for (unsigned i = 0; i < 13U && Motion_IsRunning(); ++i, now += 10000U) {
+    for (unsigned i = 0; i < 18U && Motion_IsRunning(); ++i, now += 10000U) {
         sample(now, 0, 0, 0.0f, 0.0f, 0U, true);
     }
     MotionTaskInfo task;
     assert(Motion_ReadTask(&task));
     assert(task.state == MOTION_STATE_DONE);
-    assert(task.error != 0 && abs(task.error) <= 12);
+    assert(task.error != 0 && abs(task.error) < 8);
     assert(abs(task.progress + task.error - task.target) <= 1);
     assert(!motor_state.running && target_a == 0.0f && target_b == 0.0f);
 }
@@ -156,6 +156,31 @@ static void test_move_forward_reverse_auto_stop(void)
 {
     run_move(1000);
     run_move(-1000);
+}
+
+static void test_move_settle_hysteresis_and_low_speed_nudge(void)
+{
+    setup();
+    assert(Motion_ResetOdometry(0.0f, true));
+    assert(Motion_StartMove(200, 20U, 0U));
+    sample(10000U, 941, 941, 0.0f, 0.0f, 0U, true);
+    const float expected_min_rpm = 5.0f * 60.0f /
+        (3.14159265358979323846f * 6.5f);
+    assert(fabsf(target_a - expected_min_rpm) < 0.05f);
+
+    setup();
+    assert(Motion_ResetOdometry(0.0f, true));
+    assert(Motion_StartMove(200, 20U, 0U));
+    uint32_t now = 10000U;
+    for (unsigned i = 0; i < 100U && target_a != 0.0f; ++i, now += 10000U)
+        sample(now, 25, 25, 0.0f, 0.0f, 0U, true);
+    assert(target_a == 0.0f && Motion_IsRunning());
+    for (unsigned i = 0; i < 3U; ++i, now += 10000U) {
+        sample(now, 20, 20, 0.0f, 0.0f, 0U, true);
+        assert(target_a == 0.0f);
+    }
+    sample(now, 20, 20, 0.0f, 0.0f, 0U, true);
+    assert(target_a < 0.0f && target_b < 0.0f);
 }
 
 static void run_turn(bool invert, int32_t target_cdeg)
@@ -208,9 +233,33 @@ static void test_turn_damping_is_not_overridden_by_creep(void)
     setup();
     assert(Motion_StartTurn(9000, 60U, 0U, 0.0f, 0U, true));
     sample(10000U, 0, 0, 88.0f, 20.0f, 0U, true);
-    /* output = 1.1 * 2 - 0.14 * 20 = -0.6 RPM, no 8 RPM creep. */
-    assert(fabsf(fabsf(target_a) - 0.6f) < 0.01f);
+    /* The square-root envelope is damped by gyro speed without a minimum-speed override. */
+    assert(fabsf(fabsf(target_a) - 10.096f) < 0.03f);
     assert(fabsf(target_a + target_b) < 0.001f);
+}
+
+static void test_turn_overshoot_adaptation_friction_and_hysteresis(void)
+{
+    setup();
+    assert(Motion_StartTurn(9000, 150U, 0U, 0.0f, 0U, true));
+    sample(10000U, 0, 0, 92.0f, 0.0f, 0U, true);
+    assert(fabsf(fabsf(target_a) - 10.968f) < 0.03f);
+
+    setup();
+    assert(Motion_StartTurn(1000, 60U, 0U, 0.0f, 0U, true));
+    uint32_t now = 10000U;
+    for (unsigned i = 0; i < 200U; ++i, now += 10000U)
+        sample(now, 0, 0, 8.4f, 0.0f, 0U, true);
+    assert(fabsf(fabsf(target_a) - 14.0f) < 0.02f);
+    sample(now, 0, 0, 8.4f, 10.0f, 0U, true);
+    assert(fabsf(fabsf(target_a) - 10.13f) < 0.1f);
+
+    sample(now + 10000U, 0, 0, 8.6f, 0.0f, 0U, true);
+    assert(target_a == 0.0f && Motion_IsRunning());
+    sample(now + 20000U, 0, 0, 8.0f, 0.0f, 0U, true);
+    assert(target_a == 0.0f && Motion_IsRunning());
+    sample(now + 30000U, 0, 0, 7.3f, 0.0f, 0U, true);
+    assert(target_a != 0.0f && Motion_IsRunning());
 }
 
 static void test_stop_and_timeout(void)
@@ -330,7 +379,7 @@ static void test_track_low_speed_flags_and_adaptive_scaling(void)
     const float base_rpm = 15.0f * 60.0f /
         (3.14159265358979323846f * 6.5f);
     assert(fabsf((target_a + target_b) * 0.5f - base_rpm * 0.60f) < 0.02f);
-    assert(fabsf(fabsf(target_a - target_b) - 50.4f) < 0.02f);
+    assert(fabsf(fabsf(target_a - target_b) - 25.3512f) < 0.03f);
 }
 
 static void test_track_full_active_times_out_and_stops(void)
@@ -395,10 +444,10 @@ static void test_distance_braking_speed_units(void)
     sample(10000U, 4650, 4650, 0.0f, 0.0f, 0U, true);
     const float remaining_mm = 1000.0f - 4650.0f *
         (3.14159265358979323846f * 65.0f / 1000.0f);
-    const float expected_cms = sqrtf(2.0f * 450.0f * remaining_mm) / 10.0f;
+    const float expected_cms = sqrtf(2.0f * 320.0f * remaining_mm) / 10.0f;
     const float actual_cms = target_a *
         (3.14159265358979323846f * 6.5f) / 60.0f;
-    assert(fabsf(expected_cms - 21.2f) < 0.2f);
+    assert(fabsf(expected_cms - 18.0f) < 0.2f);
     assert(fabsf(actual_cms - expected_cms) < 0.2f);
 }
 
@@ -513,9 +562,11 @@ int main(void)
 {
     test_odometry_integrates_and_resets();
     test_move_forward_reverse_auto_stop();
+    test_move_settle_hysteresis_and_low_speed_nudge();
     test_turn_four_sign_combinations();
     test_turn_rejects_unavailable_imu_and_aborts_on_loss();
     test_turn_damping_is_not_overridden_by_creep();
+    test_turn_overshoot_adaptation_friction_and_hysteresis();
     test_stop_and_timeout();
     test_track_steering_and_heading_hold_gate();
     test_track_lost_line_memory_and_timeout();
