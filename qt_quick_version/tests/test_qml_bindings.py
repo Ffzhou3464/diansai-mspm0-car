@@ -210,12 +210,24 @@ def test_motion_page_and_navigation_bindings_exist():
                  "openGrayscalePageButton", "trackSpeedInput", "trackKpInput", "trackKdInput",
                  "trackLostInput", "trackJunctionInput", "startLineTrackButton",
                  "trackActiveHighCheckBox", "trackInvertSteerCheckBox",
+                 "trackAdaptiveCheckBox", "motionControlMessageBanner",
                  "lineTrackTelemetryText"):
         assert f'objectName: "{name}"' in motion
     assert 'sequence: "Space"' in motion
     assert "serialModel.motorControl.startMoveDistance" in motion
     assert "serialModel.motorControl.startTurnAngle" in motion
     assert "serialModel.motorControl.startLineTrack" in motion
+    assert "page.controls.message" in motion
+    assert 'validator: IntValidator { bottom: 3; top: 100 }' in motion
+    assert 'text: "自适应弯道变速"' in motion
+    assert 'adaptive: trackAdaptive.checked' in motion
+    assert 'page.summary.motionMode === 1' in motion
+    assert 'page.summary.motionMode === 2' in motion
+    assert 'page.summary.trackLostMs == null' in motion
+    assert 'page.summary.trackJunctions == null' in motion
+    assert 'page.summary.trackActiveCount == null' in motion
+    assert 'maxRpm: 35' in motion
+    assert 'text: "35"' in motion
     assert "page.grayscale.status === \"live\"" in motion
     assert "serialModel.grayscale.activeHigh" in motion
     assert "trackLostInput.activeFocus" in motion

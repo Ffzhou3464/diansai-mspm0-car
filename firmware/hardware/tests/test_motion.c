@@ -203,6 +203,16 @@ static void test_turn_rejects_unavailable_imu_and_aborts_on_loss(void)
     assert(!motor_state.running && target_a == 0.0f && target_b == 0.0f);
 }
 
+static void test_turn_damping_is_not_overridden_by_creep(void)
+{
+    setup();
+    assert(Motion_StartTurn(9000, 60U, 0U, 0.0f, 0U, true));
+    sample(10000U, 0, 0, 88.0f, 20.0f, 0U, true);
+    /* output = 1.1 * 2 - 0.14 * 20 = -0.6 RPM, no 8 RPM creep. */
+    assert(fabsf(fabsf(target_a) - 0.6f) < 0.01f);
+    assert(fabsf(target_a + target_b) < 0.001f);
+}
+
 static void test_stop_and_timeout(void)
 {
     setup();
@@ -303,6 +313,26 @@ static void test_track_prioritizes_differential_and_slows_when_lost(void)
     assert(fabsf(target_b - 70.0f) < 0.1f);
 }
 
+static void test_track_low_speed_flags_and_adaptive_scaling(void)
+{
+    setup();
+    Motion_SetGrayInput(0x18U, 0U, true);
+    assert(!Motion_StartTrack(2U, 400U, 0U, 4U, 600U, 0U, 0U));
+    assert(!Motion_StartTrack(5U, 400U, 0U, 8U, 600U, 0U, 0U));
+    assert(Motion_StartTrack(5U, 400U, 0U, 7U, 600U, 0U, 0U));
+    Motion_Abort(MOTION_REASON_STOPPED);
+
+    setup();
+    Motion_SetGrayInput(0x18U, 0U, true);
+    assert(Motion_StartTrack(15U, 400U, 0U, 5U, 600U, 0U, 0U));
+    test_gray_bits = 0x80U;
+    sample(10000U, 0, 0, 0.0f, 0.0f, 0U, false);
+    const float base_rpm = 15.0f * 60.0f /
+        (3.14159265358979323846f * 6.5f);
+    assert(fabsf((target_a + target_b) * 0.5f - base_rpm * 0.60f) < 0.02f);
+    assert(fabsf(fabsf(target_a - target_b) - 50.4f) < 0.02f);
+}
+
 static void test_track_full_active_times_out_and_stops(void)
 {
     setup();
@@ -393,6 +423,17 @@ static void test_sequence_queue_bounds_and_empty_start(void)
     assert(Motion_SeqClear());
     assert(sequence_info().state == MOTION_SEQ_IDLE && sequence_info().total_steps == 0U);
     assert(!Motion_SeqStart(0U));
+
+    MotionSeqStep track = {.type = SEQ_STEP_TRACK, .track_speed_cms = 2U,
+                           .track_kp_c = 100U, .track_flags = 4U,
+                           .track_lost_ms = 600U};
+    assert(!Motion_SeqAddStep(&track));
+    track.track_speed_cms = 3U;
+    track.track_flags = 8U;
+    assert(!Motion_SeqAddStep(&track));
+    track.track_flags = 7U;
+    assert(Motion_SeqAddStep(&track));
+    assert(Motion_SeqClear());
 }
 
 static void test_sequence_runs_move_wait_turn_and_track(void)
@@ -474,12 +515,14 @@ int main(void)
     test_move_forward_reverse_auto_stop();
     test_turn_four_sign_combinations();
     test_turn_rejects_unavailable_imu_and_aborts_on_loss();
+    test_turn_damping_is_not_overridden_by_creep();
     test_stop_and_timeout();
     test_track_steering_and_heading_hold_gate();
     test_track_lost_line_memory_and_timeout();
     test_track_junction_debounce_and_auto_stop();
     test_track_requires_fresh_gray();
     test_track_prioritizes_differential_and_slows_when_lost();
+    test_track_low_speed_flags_and_adaptive_scaling();
     test_track_full_active_times_out_and_stops();
     test_distance_braking_speed_units();
     test_sequence_queue_bounds_and_empty_start();

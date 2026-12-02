@@ -28,7 +28,8 @@ bool LineTrack_Init(LineTrackState *state, const LineTrackConfig *config)
         config->lost_timeout_ms > 3000U) {
         return false;
     }
-    *state = (LineTrackState){.config = *config};
+    *state = (LineTrackState){.config = *config,
+                              .result = {.speed_scale = 1.0f}};
     return true;
 }
 
@@ -104,18 +105,27 @@ bool LineTrack_Update(LineTrackState *state, uint8_t gray_bits, bool active_high
     }
 
     float diff_rpm = 0.0f;
+    float speed_scale = 1.0f;
     if (active_count == 0U) {
         diff_rpm = state->config.kp_rpm_per_unit * 2.5f * (float)state->last_valid_sign;
+        speed_scale = 0.5f;
     } else if (active_count >= 6U) {
         state->derivative_valid = false;
+        if (state->config.adaptive) speed_scale = 0.85f;
     } else {
         float d_pos = 0.0f;
         if (state->derivative_valid && had_line) {
             d_pos = clamp((position - state->previous_position) / dt_s,
                           -LINE_TRACK_MAX_DPOS, LINE_TRACK_MAX_DPOS);
         }
-        diff_rpm = state->config.kp_rpm_per_unit * position +
-                   state->config.kd_rpm_s_per_unit * d_pos;
+        float kp_eff = state->config.kp_rpm_per_unit;
+        if (state->config.adaptive) {
+            const float norm_err = clamp(fabsf(position) / 3.5f, 0.0f, 1.0f);
+            kp_eff *= 1.0f + 0.8f * norm_err * norm_err;
+            if (fabsf(position) < 0.25f) d_pos *= 0.5f;
+            speed_scale = 1.0f - 0.40f * norm_err;
+        }
+        diff_rpm = kp_eff * position + state->config.kd_rpm_s_per_unit * d_pos;
         state->previous_position = position;
         state->derivative_valid = true;
     }
@@ -126,6 +136,7 @@ bool LineTrack_Update(LineTrackState *state, uint8_t gray_bits, bool active_high
         .active_count = active_count,
         .position = position,
         .diff_rpm = diff_rpm,
+        .speed_scale = speed_scale,
         .lost_ms = rounded_ms(state->lost_elapsed_ms),
         .junction_count = state->result.junction_count,
         .position_valid = position_valid,

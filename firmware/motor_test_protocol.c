@@ -407,8 +407,8 @@ static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction
             !number(fields[6], &kd_c) || !number(fields[7], &flags) ||
             !number(fields[8], &lost_ms) || !number(fields[9], &stop_junctions))
             return MCTL_BAD_FORMAT;
-        if (speed_cms < 10U || speed_cms > 100U || kp_c > 5000U || kd_c > 2000U ||
-            flags > 3U || lost_ms < 100U || lost_ms > 3000U || stop_junctions > 20U)
+        if (speed_cms < 3U || speed_cms > 100U || kp_c > 5000U || kd_c > 2000U ||
+            flags > 7U || lost_ms < 100U || lost_ms > 3000U || stop_junctions > 20U)
             return MCTL_RANGE;
         if (!Motion_StartTrack(speed_cms, kp_c, kd_c, flags, lost_ms,
                                stop_junctions, now_us)) return MCTL_NOT_READY;

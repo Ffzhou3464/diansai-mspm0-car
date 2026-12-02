@@ -76,7 +76,7 @@ GRAY_GPIO.$name = "GRAY_GPIO";
 GRAY_GPIO.port = "PORTA";
 GRAY_GPIO.associatedPins.create(4);
 GRAY_GPIO.associatedPins[0].$name = "AD0";
-GRAY_GPIO.associatedPins[0].pin.$assign = "PA14";
+GRAY_GPIO.associatedPins[0].pin.$assign = "PA13";
 GRAY_GPIO.associatedPins[1].$name = "AD1";
 GRAY_GPIO.associatedPins[1].pin.$assign = "PA15";
 GRAY_GPIO.associatedPins[2].$name = "AD2";

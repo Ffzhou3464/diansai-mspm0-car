@@ -21,6 +21,13 @@ Item {
                                      ? "—" : (summary.odomYMm / 10).toFixed(1)
     readonly property string yawValue: !summary.odomValid || summary.odomYawDeg === null
                                        ? "—" : Number(summary.odomYawDeg).toFixed(2)
+    readonly property bool controlMessageIsError: controls.message.indexOf("超出范围") >= 0
+                                                   || controls.message.indexOf("失败") >= 0
+                                                   || controls.message.indexOf("不合规") >= 0
+                                                   || controls.message.indexOf("错误") >= 0
+                                                   || controls.message.indexOf("拒绝") >= 0
+                                                   || controls.message.indexOf("超时") >= 0
+                                                   || controls.message.indexOf("不支持") >= 0
 
     function startMove(distanceCm, speedCms) {
         const distanceMm = Number(distanceCm) * 10
@@ -50,7 +57,8 @@ Item {
     function startTrack(speedCms, kp, kd, lostMs, stopJunctions) {
         serialModel.motorControl.startLineTrack(Number(speedCms), Number(kp), Number(kd),
                                                 trackActiveHigh.checked, trackInvertSteer.checked,
-                                                Number(lostMs), Number(stopJunctions))
+                                                Number(lostMs), Number(stopJunctions),
+                                                trackAdaptive.checked)
     }
 
     function submitTrack() {
@@ -71,6 +79,7 @@ Item {
             kd: Number(trackKdInput.text),
             activeHigh: trackActiveHigh.checked,
             invertSteer: trackInvertSteer.checked,
+            adaptive: trackAdaptive.checked,
             lostMs: Number(trackLostInput.text),
             stopJunctions: 1
         }
@@ -82,7 +91,7 @@ Item {
             steps.push({ type: "WAIT", durationMs: waitMs })
         else
             steps.push({ type: "MOVE", distanceMm: 100, speedCms: 20 })
-        steps.push({ type: "TURN", deltaDeg: turnDegrees, maxRpm: 60 })
+        steps.push({ type: "TURN", deltaDeg: turnDegrees, maxRpm: 35 })
         steps.push(page.sequenceTrackStep())
         serialModel.motorControl.runSequence(steps)
     }
@@ -134,6 +143,27 @@ Item {
                     color: page.summary.odomValid ? Theme.Theme.success : Theme.Theme.warning
                     font.family: AppFonts.ui
                     font.pointSize: 9
+                }
+            }
+
+            Rectangle {
+                objectName: "motionControlMessageBanner"
+                Layout.fillWidth: true
+                Layout.preferredHeight: visible ? messageText.implicitHeight + 16 : 0
+                visible: page.controls.message !== ""
+                radius: 8
+                color: page.controlMessageIsError ? Theme.Theme.errorSoft : Theme.Theme.accentSoft
+                border.color: page.controlMessageIsError ? Theme.Theme.error : Theme.Theme.border
+                Text {
+                    id: messageText
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    verticalAlignment: Text.AlignVCenter
+                    text: page.controls.message
+                    color: page.controlMessageIsError ? Theme.Theme.error : Theme.Theme.text
+                    font.family: AppFonts.ui
+                    font.pointSize: 9
+                    wrapMode: Text.Wrap
                 }
             }
 
@@ -340,8 +370,10 @@ Item {
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: "进度 " + page.summary.motionProgressText + " · 剩余 "
-                                  + page.summary.motionErrorText
+                            text: page.summary.motionMode === 1
+                                  ? "进度 " + page.summary.motionProgressText + " · 剩余 "
+                                    + page.summary.motionErrorText
+                                  : "进度 — · 剩余 —"
                             color: Theme.Theme.accent
                             font.family: AppFonts.mono
                             font.pointSize: 9
@@ -402,7 +434,7 @@ Item {
                                 id: turnRpmInput
                                 objectName: "turnRpmInput"
                                 Layout.preferredWidth: 72
-                                text: "60"
+                                text: "35"
                                 placeholderText: "RPM"
                                 validator: IntValidator { bottom: 10; top: 150 }
                                 onAccepted: page.submitTurn()
@@ -424,11 +456,11 @@ Item {
                         RowLayout {
                             Layout.fillWidth: true
                             ThemedButton { text: "左转 90°"; enabled: page.controls.canRunMotion && page.summary.odomValid
-                                onClicked: page.startTurn(90, 60) }
+                                onClicked: page.startTurn(90, 35) }
                             ThemedButton { text: "右转 90°"; enabled: page.controls.canRunMotion && page.summary.odomValid
-                                onClicked: page.startTurn(-90, 60) }
+                                onClicked: page.startTurn(-90, 35) }
                             ThemedButton { text: "掉头 180°"; enabled: page.controls.canRunMotion && page.summary.odomValid
-                                onClicked: page.startTurn(180, 60) }
+                                onClicked: page.startTurn(180, 35) }
                             Item { Layout.fillWidth: true }
                         }
                         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.Theme.border }
@@ -443,7 +475,8 @@ Item {
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: "角度误差 " + page.summary.motionErrorText
+                            text: page.summary.motionMode === 2
+                                  ? "角度误差 " + page.summary.motionErrorText : "角度误差 —"
                             color: Theme.Theme.accent
                             font.family: AppFonts.mono
                             font.pointSize: 9
@@ -502,8 +535,8 @@ Item {
                             objectName: "trackSpeedInput"
                             Layout.preferredWidth: 70
                             text: "30"
-                            placeholderText: "10～100"
-                            validator: IntValidator { bottom: 10; top: 100 }
+                            placeholderText: "3～100"
+                            validator: IntValidator { bottom: 3; top: 100 }
                             onAccepted: page.submitTrack()
                         }
                         Text { text: "cm/s  Kp"; color: Theme.Theme.secondary; font.family: AppFonts.ui; font.pointSize: 9 }
@@ -580,6 +613,14 @@ Item {
                             font.family: AppFonts.ui
                             font.pointSize: 9
                         }
+                        CheckBox {
+                            id: trackAdaptive
+                            objectName: "trackAdaptiveCheckBox"
+                            text: "自适应弯道变速"
+                            checked: true
+                            font.family: AppFonts.ui
+                            font.pointSize: 9
+                        }
                         Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 22; color: Theme.Theme.border }
                         ThemedButton {
                             objectName: "trackSlowPresetButton"
@@ -611,10 +652,10 @@ Item {
                         Layout.fillWidth: true
                         text: "线位 " + page.summary.trackPosText + " · 纠偏 "
                               + page.summary.trackDiffText + " · 丢线 "
-                              + (page.summary.trackLostMs === null ? "—" : page.summary.trackLostMs + " ms")
-                              + " · 路口 " + (page.summary.trackJunctions === null
+                              + (page.summary.trackLostMs == null ? "—" : page.summary.trackLostMs + " ms")
+                              + " · 路口 " + (page.summary.trackJunctions == null
                                                 ? "—" : page.summary.trackJunctions)
-                              + " · 命中 " + (page.summary.trackActiveCount === null
+                              + " · 命中 " + (page.summary.trackActiveCount == null
                                               ? "—" : page.summary.trackActiveCount + "/8")
                         color: page.summary.motionState === 3 && page.summary.motionMode === 3
                                ? Theme.Theme.error : Theme.Theme.secondary

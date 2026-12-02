@@ -291,20 +291,22 @@ class MotorControlModel(QObject):
         self.issue('TURN', (delta_cdeg, max_rpm))
 
     @Slot(int, float, float, bool, bool, int, int)
+    @Slot(int, float, float, bool, bool, int, int, bool)
     def startLineTrack(self, speed_cms, kp, kd, active_high, invert_steer,
-                       lost_ms, stop_junctions):
+                       lost_ms, stop_junctions, adaptive=False):
         if not self.view['canRunMotion']:
             return
         try:
-            if not 10 <= speed_cms <= 100 or not 100 <= lost_ms <= 3000 or \
+            if not 3 <= speed_cms <= 100 or not 100 <= lost_ms <= 3000 or \
                     not 0 <= stop_junctions <= 20:
                 raise ValueError('track range')
             kp_c = scaled(str(kp), 100, 0, 5000)
             kd_c = scaled(str(kd), 100, 0, 2000)
         except (DecimalException, ValueError):
-            self.bad_input()
+            self.bad_input('循迹参数超出范围：速度 3～100 cm/s、丢线超时 100～3000 ms、停车路口 0～20')
             return
-        flags = (1 if active_high else 0) | (2 if invert_steer else 0)
+        flags = ((1 if active_high else 0) | (2 if invert_steer else 0) |
+                 (4 if adaptive else 0))
         self.issue('TRACK', (speed_cms, kp_c, kd_c, flags, lost_ms, stop_junctions))
 
     @Slot('QVariantList')
@@ -343,22 +345,33 @@ class MotorControlModel(QObject):
                 elif kind == 'WAIT':
                     args = ('WAIT', integer(item.get('durationMs'), 50, 3000))
                 elif kind == 'TRACK':
-                    speed = integer(item.get('speedCms'), 10, 100)
+                    try:
+                        speed = integer(item.get('speedCms'), 3, 100)
+                    except ValueError as exc:
+                        if str(exc) == 'integer range':
+                            raise ValueError('track speed range') from exc
+                        raise
                     kp = scaled(str(item.get('kp')), 100, 0, 5000)
                     kd = scaled(str(item.get('kd')), 100, 0, 2000)
                     active_high = item.get('activeHigh')
                     invert_steer = item.get('invertSteer')
-                    if not isinstance(active_high, bool) or not isinstance(invert_steer, bool):
+                    adaptive = item.get('adaptive', False)
+                    if (not isinstance(active_high, bool) or not isinstance(invert_steer, bool) or
+                            not isinstance(adaptive, bool)):
                         raise ValueError('track polarity')
-                    flags = (1 if active_high else 0) | (2 if invert_steer else 0)
+                    flags = ((1 if active_high else 0) | (2 if invert_steer else 0) |
+                             (4 if adaptive else 0))
                     lost_ms = integer(item.get('lostMs'), 100, 3000)
                     junctions = integer(item.get('stopJunctions'), 0, 20)
                     args = ('TRACK', speed, kp, kd, flags, lost_ms, junctions)
                 else:
                     raise ValueError('sequence type')
                 commands.append(('SEQADD', args))
-        except (DecimalException, TypeError, ValueError, OverflowError):
-            self.bad_input()
+        except (DecimalException, TypeError, ValueError, OverflowError) as exc:
+            if str(exc) == 'track speed range':
+                self.bad_input('组合任务循迹速度超出范围：3～100 cm/s')
+            else:
+                self.bad_input()
             return
 
         self.flow = deque([*commands, ('SEQSTART', ())])
@@ -406,8 +419,8 @@ class MotorControlModel(QObject):
             self.save_status = ''
         self.issue(action, values)
 
-    def bad_input(self):
-        self.message = '输入超出范围或精度不符，请核对参数'
+    def bad_input(self, message='输入超出范围或精度不符，请核对参数'):
+        self.message = message
         self.changed.emit()
 
     @Property(int, constant=True)

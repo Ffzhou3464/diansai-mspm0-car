@@ -5,7 +5,8 @@
 #include <math.h>
 #include <stdio.h>
 
-static LineTrackState make_track(float kp, float kd, float limit, uint32_t lost_ms)
+static LineTrackState make_track_with_adaptive(float kp, float kd, float limit,
+                                               uint32_t lost_ms, bool adaptive)
 {
     LineTrackState state;
     const LineTrackConfig config = {
@@ -13,9 +14,15 @@ static LineTrackState make_track(float kp, float kd, float limit, uint32_t lost_
         .kd_rpm_s_per_unit = kd,
         .max_diff_rpm = limit,
         .lost_timeout_ms = lost_ms,
+        .adaptive = adaptive,
     };
     assert(LineTrack_Init(&state, &config));
     return state;
+}
+
+static LineTrackState make_track(float kp, float kd, float limit, uint32_t lost_ms)
+{
+    return make_track_with_adaptive(kp, kd, limit, lost_ms, false);
 }
 
 static LineTrackResult update(LineTrackState *state, uint8_t bits, bool active_high)
@@ -116,6 +123,30 @@ static void test_eight_active_channels_times_out(void)
     assert(result.active_count == 8U && result.lost_timeout);
 }
 
+static void test_adaptive_gain_and_speed_scale(void)
+{
+    LineTrackState adaptive = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
+    LineTrackResult result = update(&adaptive, 0x80U, true);
+    assert(result.position == 3.5f && fabsf(result.speed_scale - 0.60f) < 0.001f);
+    assert(fabsf(result.diff_rpm - 25.2f) < 0.001f);
+    result = update(&adaptive, 0x01U, true);
+    assert(result.position == -3.5f && fabsf(result.speed_scale - 0.60f) < 0.001f);
+    assert(fabsf(result.diff_rpm + 25.2f) < 0.001f);
+    result = update(&adaptive, 0x18U, true);
+    assert(fabsf(result.position) < 0.001f && fabsf(result.speed_scale - 1.0f) < 0.001f);
+    result = update(&adaptive, 0x3FU, true);
+    assert(result.active_count == 6U && fabsf(result.speed_scale - 0.85f) < 0.001f);
+    result = update(&adaptive, 0U, true);
+    assert(result.active_count == 0U && fabsf(result.speed_scale - 0.50f) < 0.001f);
+
+    LineTrackState fixed = make_track(4.0f, 0.0f, 100.0f, 600U);
+    result = update(&fixed, 0x80U, true);
+    assert(fabsf(result.diff_rpm - 14.0f) < 0.001f);
+    assert(fabsf(result.speed_scale - 1.0f) < 0.001f);
+    result = update(&fixed, 0U, true);
+    assert(fabsf(result.speed_scale - 0.50f) < 0.001f);
+}
+
 int main(void)
 {
     test_active_high_low_weighted_position();
@@ -123,6 +154,7 @@ int main(void)
     test_junction_debounce_straight_and_single_count();
     test_starting_on_stripe_and_five_sensor_exit_bridge();
     test_eight_active_channels_times_out();
+    test_adaptive_gain_and_speed_scale();
     puts("line track host tests passed");
     return 0;
 }

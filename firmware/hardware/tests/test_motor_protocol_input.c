@@ -366,8 +366,25 @@ int main(void)
     assert(!Motion_IsRunning() && !test_state.running && heading_hold_enabled);
     assert(test_state.target_a_rpm == 0.0f && test_state.target_b_rpm == 0.0f);
     assert(strstr(last_reply, "MCTL,1,4,STOP,OK,") == last_reply);
-    receive_line(&protocol, "MCTL,1,5,TRACK,30,1800,120,1,600,2\n", 110000U, false);
-    assert(strstr(last_reply, "MCTL,1,5,TRACK,ERR,5") == last_reply);
+    receive_line(&protocol, "MCTL,1,5,TRACK,2,1800,120,1,600,2\n", 55000U, false);
+    assert(strstr(last_reply, "MCTL,1,5,TRACK,ERR,6") == last_reply);
+    receive_line(&protocol, "MCTL,1,6,TRACK,5,1800,120,8,600,2\n", 56000U, false);
+    assert(strstr(last_reply, "MCTL,1,6,TRACK,ERR,6") == last_reply);
+    for (uint32_t flags = 4U; flags <= 7U; ++flags) {
+        const uint32_t id = 10U + flags * 2U;
+        char command[96];
+        (void)snprintf(command, sizeof command,
+                       "MCTL,1,%lu,TRACK,5,1800,120,%lu,600,2\n",
+                       (unsigned long)id, (unsigned long)flags);
+        receive_line(&protocol, command, 57000U + flags * 2000U, false);
+        assert(Motion_IsRunning() && test_state.running);
+        assert(strstr(last_reply, ",TRACK,OK,1,1,1,") != NULL);
+        (void)snprintf(command, sizeof command, "MCTL,1,%lu,STOP\n", (unsigned long)(id + 1U));
+        receive_line(&protocol, command, 58000U + flags * 2000U, false);
+        assert(!Motion_IsRunning() && !test_state.running);
+    }
+    receive_line(&protocol, "MCTL,1,30,TRACK,30,1800,120,1,600,2\n", 110000U, false);
+    assert(strstr(last_reply, "MCTL,1,30,TRACK,ERR,5") == last_reply);
 
     Motion_Init();
     test_state = (MotorSpeedState){.feedback_ready = true,

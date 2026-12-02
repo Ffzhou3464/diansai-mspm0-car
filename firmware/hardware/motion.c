@@ -147,9 +147,9 @@ static bool valid_sequence_step(const MotionSeqStep *step)
                (step->delta_cdeg <= -100 || step->delta_cdeg >= 100) &&
                step->max_rpm >= 10U && step->max_rpm <= 150U;
     case SEQ_STEP_TRACK:
-        return step->track_speed_cms >= 10U && step->track_speed_cms <= 100U &&
+        return step->track_speed_cms >= 3U && step->track_speed_cms <= 100U &&
                step->track_kp_c <= 5000U && step->track_kd_c <= 2000U &&
-               step->track_flags <= 3U && step->track_lost_ms >= 100U &&
+               step->track_flags <= 7U && step->track_lost_ms >= 100U &&
                step->track_lost_ms <= 3000U && step->stop_junctions <= 20U;
     case SEQ_STEP_WAIT:
         return step->duration_ms >= 50U && step->duration_ms <= 3000U;
@@ -267,8 +267,8 @@ bool Motion_StartTrack(uint32_t speed_cms, uint32_t kp_c, uint32_t kd_c, uint32_
 {
     MotorSpeedState state;
     MotorSpeedConfig config;
-    if (speed_cms < 10U || speed_cms > 100U || kp_c > 5000U || kd_c > 2000U ||
-        (flags & ~3U) != 0U || lost_ms < 100U || lost_ms > 3000U ||
+    if (speed_cms < 3U || speed_cms > 100U || kp_c > 5000U || kd_c > 2000U ||
+        (flags & ~7U) != 0U || lost_ms < 100U || lost_ms > 3000U ||
         stop_junctions > 20U || Motion_IsRunning() ||
         !latest_gray_available || now_us - latest_gray_us > 50000U ||
         !Motor_SpeedReadState(now_us, &state) || !Motor_SpeedReadConfig(&config) ||
@@ -285,6 +285,7 @@ bool Motion_StartTrack(uint32_t speed_cms, uint32_t kp_c, uint32_t kd_c, uint32_
         .kd_rpm_s_per_unit = (float)kd_c / 100.0f,
         .max_diff_rpm = fmaxf(25.0f, base_rpm * 0.85f),
         .lost_timeout_ms = lost_ms,
+        .adaptive = (flags & 4U) != 0U,
     };
     if (!(base_rpm > 0.0f) || !LineTrack_Init(&line_track, &track_config)) return false;
 
@@ -544,10 +545,10 @@ static void update_turn(const MotorSpeedSample *sample, float yaw_deg, float gz_
         return;
     }
     settling = false;
-    float output = 1.6f * error_deg - 0.08f * gz_dps;
+    float output = 1.1f * error_deg - 0.14f * gz_dps;
     if (output > turn_max_rpm) output = turn_max_rpm;
     if (output < -turn_max_rpm) output = -turn_max_rpm;
-    if (fabsf(error_deg) > 1.2f && fabsf(output) < 8.0f) {
+    if (fabsf(error_deg) > 1.2f && fabsf(gz_dps) < 15.0f && fabsf(output) < 8.0f) {
         output = error_deg < 0.0f ? -8.0f : 8.0f;
     }
     const float turn_sign = turn_heading_invert ? 1.0f : -1.0f;
@@ -594,8 +595,7 @@ static void update_track(const MotorSpeedSample *sample, uint8_t gray_bits, bool
         return;
     }
 
-    const float center_rpm = result.active_count == 0U
-        ? track_base_rpm * 0.5f : track_base_rpm;
+    const float center_rpm = track_base_rpm * result.speed_scale;
     const float effective_base = fminf(center_rpm,
         fmaxf(0.0f, track_rpm_limit - fabsf(result.diff_rpm)));
     float target_a = effective_base + track_steer_sign * result.diff_rpm;

@@ -163,14 +163,36 @@ def test_line_track_requires_ready_encoder_and_rejects_bad_ranges(tmp_path):
     assert worker._motor_command[0].endswith(b',TRACK,30,1800,120,0,600,1\n')
 
 
+def test_line_track_accepts_five_cms_and_adaptive_flag_bits(tmp_path):
+    for suffix, active_high, invert_steer, expected_flags in (
+            ('flags4', False, False, 4), ('flags7', True, True, 7)):
+        worker, motor = ready_link(tmp_path / suffix)
+        motor.board['enc'] = 1
+        sent = []
+        worker._send_bytes = sent.append
+        motor.startLineTrack(5, 18.0, 1.2, active_high, invert_steer, 600, 0, True)
+        worker._send_motor_request()
+        assert sent[-1].endswith(
+            f',TRACK,5,1800,120,{expected_flags},600,0\n'.encode('ascii'))
+        reply(motor, 'TRACK', 'OK,1,1,1,0,500,500,0,0,500')
+
+    worker, motor = ready_link(tmp_path / 'reject2')
+    motor.board['enc'] = 1
+    previous_command = worker._motor_command
+    motor.startLineTrack(2, 18.0, 1.2, True, False, 600, 0, True)
+    assert motor.pending is None
+    assert worker._motor_command == previous_command
+    assert '3～100 cm/s' in motor.view['message']
+
+
 def test_run_sequence_sends_clear_adds_in_order_and_enables_keepalive(tmp_path):
     worker, motor = ready_link(tmp_path)
     motor.board['enc'] = 1
     sent = []
     worker._send_bytes = sent.append
     steps = [
-        dict(type='TRACK', speedCms=30, kp=18.0, kd=1.2, activeHigh=True,
-             invertSteer=False, lostMs=600, stopJunctions=1),
+        dict(type='TRACK', speedCms=5, kp=18.0, kd=1.2, activeHigh=True,
+             invertSteer=False, adaptive=True, lostMs=600, stopJunctions=1),
         dict(type='MOVE', distanceMm=100, speedCms=20),
         dict(type='TURN', deltaDeg=-90, maxRpm=60),
     ]
@@ -180,7 +202,7 @@ def test_run_sequence_sends_clear_adds_in_order_and_enables_keepalive(tmp_path):
     assert sent[-1].endswith(b',SEQCLEAR\n')
     reply(motor, 'SEQCLEAR', 'OK,1,0,1,0,0,0,0,0,500')
     worker._send_motor_request()
-    assert sent[-1].endswith(b',SEQADD,TRACK,30,1800,120,1,600,1\n')
+    assert sent[-1].endswith(b',SEQADD,TRACK,5,1800,120,5,600,1\n')
     reply(motor, 'SEQADD', 'OK,1,0,1,0,0,0,0,0,500')
     worker._send_motor_request()
     assert sent[-1].endswith(b',SEQADD,MOVE,100,20\n')
@@ -209,9 +231,25 @@ def test_run_sequence_rejects_bad_steps_without_sending_clear(tmp_path):
     assert worker._motor_command == command_before
     assert '输入超出范围' in motor.view['message']
 
+    motor.runSequence([dict(type='TRACK', speedCms=2, kp=18.0, kd=1.2,
+                            activeHigh=True, invertSteer=False, lostMs=600,
+                            stopJunctions=0)])
+    assert motor.pending is None
+    assert worker._motor_command == command_before
+    assert '3～100 cm/s' in motor.view['message']
+
     motor.runSequence([dict(type='MOVE', distanceMm=100, speedCms=20)] * 9)
     assert motor.pending is None
     assert worker._motor_command == command_before
+
+
+def test_run_sequence_track_defaults_to_fixed_pd(tmp_path):
+    worker, motor = ready_link(tmp_path)
+    motor.board['enc'] = 1
+    motor.runSequence([dict(type='TRACK', speedCms=5, kp=18.0, kd=1.2,
+                            activeHigh=True, invertSteer=False, lostMs=600,
+                            stopJunctions=0)])
+    assert motor.flow[0] == ('SEQADD', ('TRACK', 5, 1800, 120, 1, 600, 0))
 
 
 def test_sync_encoder_and_store_reads_sequentially(tmp_path):
