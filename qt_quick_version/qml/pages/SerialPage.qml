@@ -118,6 +118,15 @@ Item {
                 checked: page.hideHighRate
                 onToggled: page.hideHighRate = checked
             }
+            Text {
+                visible: page.hideHighRate
+                text: "已隐藏 IMU/MPID/GRAY 刷屏"
+                color: Theme.Theme.accent
+                font.family: AppFonts.ui
+                font.pointSize: 8
+                elide: Text.ElideRight
+                Layout.maximumWidth: 150
+            }
             CheckBox {
                 text: "跟随最新"
                 checked: page.followLatest
@@ -301,8 +310,8 @@ Item {
                         id: sendInput
                         Layout.fillWidth: true
                         placeholderText: page.sendMode === "HEX"
-                                         ? "输入十六进制字节，例如：AA 55 01"
-                                         : "输入要发送的 UTF-8 文本"
+                                         ? "输入十六进制字节，例如：AA 55 01（Enter 发送 · ↑/↓ 历史记录）"
+                                         : "输入要发送的 UTF-8 文本（Enter 发送 · ↑/↓ 历史记录）"
                         font.family: page.sendMode === "HEX" ? AppFonts.mono : AppFonts.ui
                         font.pointSize: 9
                         onAccepted: page.sendCurrent()

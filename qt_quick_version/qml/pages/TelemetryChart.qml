@@ -24,6 +24,10 @@ Item {
     property real plotRight: 22
     property real plotTop: 18
     property real plotBottom: 36
+    readonly property real activeCursorRatio: chart.externalPlot
+                                              ? chart.externalCursorRatio : imuModel.cursorRatio
+    readonly property bool cursorVisible: chart.externalPlot
+                                          ? chart.externalCursorRatio >= 0 : imuModel.cursorActive
     signal zoomRequested(bool zoomIn)
     signal cursorMoved(real ratio)
 
@@ -206,6 +210,34 @@ Item {
         z: 3
     }
 
+    Rectangle {
+        id: cursorTimeBubble
+        visible: chart.cursorVisible
+        enabled: false
+        x: Math.max(chart.plotLeft,
+                    Math.min(chart.width - chart.plotRight - width,
+                             chart.plotLeft + chart.activeCursorRatio * plotArea.width - width / 2))
+        y: plotArea.y + plotArea.height + 2
+        width: 56
+        height: 18
+        radius: 6
+        color: Theme.Theme.surface
+        border.width: 1
+        border.color: Theme.Theme.border
+        z: 5
+        Text {
+            anchors.fill: parent
+            text: Number(chart.plotData.xStart
+                         + chart.activeCursorRatio * (chart.plotData.xEnd - chart.plotData.xStart))
+                  .toFixed(2) + "s"
+            color: Theme.Theme.secondary
+            font.family: AppFonts.mono
+            font.pointSize: 8
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+    }
+
     MouseArea {
         anchors.fill: parent
         hoverEnabled: true
@@ -264,8 +296,10 @@ Item {
         anchors.centerIn: plotArea
         width: Math.min(Math.max(1, plotArea.width - 16), 460)
         height: plotNotice.implicitHeight + 22
-        radius: Theme.Theme.radiusSmall
-        color: "#F2F5F9"
+        radius: 12
+        color: Theme.Theme.surface
+        border.width: 1
+        border.color: Theme.Theme.border
         visible: plotNotice.text.length > 0
         Text {
             id: plotNotice

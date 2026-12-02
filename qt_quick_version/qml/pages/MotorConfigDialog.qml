@@ -208,9 +208,76 @@ Dialog {
                 TabBar {
                     id: configTabs
                     Layout.fillWidth: true
-                    TabButton { text: "PID 与自动整定" }
-                    TabButton { text: "死区与自动标定" }
-                    TabButton { text: "编码器与存储" }
+                    spacing: 4
+                    background: Rectangle {
+                        radius: 10
+                        color: Theme.Theme.raised
+                        border.width: 1
+                        border.color: Theme.Theme.border
+                    }
+                    TabButton {
+                        id: pidTab
+                        text: "PID 与自动整定"
+                        implicitHeight: 36
+                        background: Rectangle {
+                            radius: 8
+                            color: pidTab.checked ? Theme.Theme.surface
+                                 : pidTab.hovered ? Theme.Theme.surfaceHover : "transparent"
+                            border.width: pidTab.checked ? 1 : 0
+                            border.color: Theme.Theme.border
+                        }
+                        contentItem: Text {
+                            text: pidTab.text
+                            color: pidTab.checked ? Theme.Theme.accent : Theme.Theme.secondary
+                            font.family: AppFonts.ui
+                            font.pointSize: 9
+                            font.bold: pidTab.checked
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                    TabButton {
+                        id: deadzoneTab
+                        text: "死区与自动标定"
+                        implicitHeight: 36
+                        background: Rectangle {
+                            radius: 8
+                            color: deadzoneTab.checked ? Theme.Theme.surface
+                                 : deadzoneTab.hovered ? Theme.Theme.surfaceHover : "transparent"
+                            border.width: deadzoneTab.checked ? 1 : 0
+                            border.color: Theme.Theme.border
+                        }
+                        contentItem: Text {
+                            text: deadzoneTab.text
+                            color: deadzoneTab.checked ? Theme.Theme.accent : Theme.Theme.secondary
+                            font.family: AppFonts.ui
+                            font.pointSize: 9
+                            font.bold: deadzoneTab.checked
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                    TabButton {
+                        id: encoderTab
+                        text: "编码器与存储"
+                        implicitHeight: 36
+                        background: Rectangle {
+                            radius: 8
+                            color: encoderTab.checked ? Theme.Theme.surface
+                                 : encoderTab.hovered ? Theme.Theme.surfaceHover : "transparent"
+                            border.width: encoderTab.checked ? 1 : 0
+                            border.color: Theme.Theme.border
+                        }
+                        contentItem: Text {
+                            text: encoderTab.text
+                            color: encoderTab.checked ? Theme.Theme.accent : Theme.Theme.secondary
+                            font.family: AppFonts.ui
+                            font.pointSize: 9
+                            font.bold: encoderTab.checked
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
                 }
                 StackLayout {
                     id: configPages
@@ -226,20 +293,42 @@ Dialog {
                 GridLayout {
                     columns: 4
                     Label { text: "Kp" }
-                    ThemedTextField { id: kp; Layout.fillWidth: true; onTextEdited: dialog.draftsDirty = true }
+                    ThemedTextField {
+                        id: kp
+                        Layout.fillWidth: true
+                        onTextEdited: dialog.draftsDirty = true
+                        onAccepted: pidApplyButton.click()
+                    }
                     Label { text: "Ki" }
-                    ThemedTextField { id: ki; Layout.fillWidth: true; onTextEdited: dialog.draftsDirty = true }
+                    ThemedTextField {
+                        id: ki
+                        Layout.fillWidth: true
+                        onTextEdited: dialog.draftsDirty = true
+                        onAccepted: pidApplyButton.click()
+                    }
                     Label { text: "Kd" }
-                    ThemedTextField { id: kd; Layout.fillWidth: true; onTextEdited: dialog.draftsDirty = true }
+                    ThemedTextField {
+                        id: kd
+                        Layout.fillWidth: true
+                        onTextEdited: dialog.draftsDirty = true
+                        onAccepted: pidApplyButton.click()
+                    }
                     Label { text: "PWM 上限 ‰" }
-                    ThemedTextField { id: duty; Layout.fillWidth: true; onTextEdited: dialog.draftsDirty = true }
+                    ThemedTextField {
+                        id: duty
+                        Layout.fillWidth: true
+                        onTextEdited: dialog.draftsDirty = true
+                        onAccepted: pidApplyButton.click()
+                    }
                     Label { text: "速度上限 cm/s" }
                     ThemedTextField {
                         id: speedLimit
                         Layout.fillWidth: true
                         onTextEdited: dialog.draftsDirty = true
+                        onAccepted: pidApplyButton.click()
                     }
                     ThemedButton {
+                        id: pidApplyButton
                         text: persistOnApply.enabled && persistOnApply.checked ? "应用 PID 并保存" : "应用双路 PID"
                         Layout.columnSpan: 2
                         enabled: dialog.controls.canTune
@@ -369,14 +458,35 @@ Dialog {
                 GridLayout {
                     columns: 4
                     Label { text: "A 正转" }
-                    ThemedTextField { id: aForward; Layout.fillWidth: true; onTextEdited: dialog.draftsDirty = true }
+                    ThemedTextField {
+                        id: aForward
+                        Layout.fillWidth: true
+                        onTextEdited: dialog.draftsDirty = true
+                        onAccepted: deadzoneApplyButton.click()
+                    }
                     Label { text: "A 反转" }
-                    ThemedTextField { id: aReverse; Layout.fillWidth: true; onTextEdited: dialog.draftsDirty = true }
+                    ThemedTextField {
+                        id: aReverse
+                        Layout.fillWidth: true
+                        onTextEdited: dialog.draftsDirty = true
+                        onAccepted: deadzoneApplyButton.click()
+                    }
                     Label { text: "B 正转" }
-                    ThemedTextField { id: bForward; Layout.fillWidth: true; onTextEdited: dialog.draftsDirty = true }
+                    ThemedTextField {
+                        id: bForward
+                        Layout.fillWidth: true
+                        onTextEdited: dialog.draftsDirty = true
+                        onAccepted: deadzoneApplyButton.click()
+                    }
                     Label { text: "B 反转" }
-                    ThemedTextField { id: bReverse; Layout.fillWidth: true; onTextEdited: dialog.draftsDirty = true }
+                    ThemedTextField {
+                        id: bReverse
+                        Layout.fillWidth: true
+                        onTextEdited: dialog.draftsDirty = true
+                        onAccepted: deadzoneApplyButton.click()
+                    }
                     ThemedButton {
+                        id: deadzoneApplyButton
                         text: persistOnApply.enabled && persistOnApply.checked ? "应用死区并保存" : "应用四项死区"
                         Layout.columnSpan: 2
                         enabled: dialog.controls.canTune
@@ -490,14 +600,25 @@ Dialog {
                 GridLayout {
                     columns: 3
                     Label { text: "A 路" }
-                    ThemedTextField { id: cprA; Layout.fillWidth: true; onTextEdited: dialog.draftsDirty = true }
+                    ThemedTextField {
+                        id: cprA
+                        Layout.fillWidth: true
+                        onTextEdited: dialog.draftsDirty = true
+                        onAccepted: encoderApplyButton.click()
+                    }
                     CheckBox { id: invertA; text: "A 路编码器反向"; checked: false; onClicked: dialog.draftsDirty = true }
                     Label { text: "B 路" }
-                    ThemedTextField { id: cprB; Layout.fillWidth: true; onTextEdited: dialog.draftsDirty = true }
+                    ThemedTextField {
+                        id: cprB
+                        Layout.fillWidth: true
+                        onTextEdited: dialog.draftsDirty = true
+                        onAccepted: encoderApplyButton.click()
+                    }
                     CheckBox { id: invertB; text: "B 路编码器反向"; checked: false; onClicked: dialog.draftsDirty = true }
                 }
                 RowLayout {
                     ThemedButton {
+                        id: encoderApplyButton
                         text: persistOnApply.enabled && persistOnApply.checked ? "应用编码器并保存" : "应用编码器配置"
                         enabled: dialog.controls.canEdit && dialog.controls.encoder.length === 8
                         ToolTip.visible: hovered && !enabled

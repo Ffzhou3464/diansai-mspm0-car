@@ -25,6 +25,48 @@ ApplicationWindow {
     palette.highlightedText: "#FFFFFF"
     palette.placeholderText: Theme.Theme.muted
     property int currentPage: 0
+    readonly property color notificationTone: {
+        if (messageHasAny(["失败", "错误", "超限", "超时", "拒绝"]))
+            return Theme.Theme.error
+        if (messageHasAny(["警告", "未保存", "断开"]))
+            return Theme.Theme.warning
+        if (messageHasAny(["已连接", "已保存", "已导出", "已清理", "完成"]))
+            return Theme.Theme.success
+        return Theme.Theme.accent
+    }
+
+    function messageHasAny(words) {
+        for (let index = 0; index < words.length; ++index) {
+            if (toast.message.indexOf(words[index]) >= 0)
+                return true
+        }
+        return false
+    }
+
+    Shortcut {
+        objectName: "serialPageShortcut"
+        sequence: "Ctrl+1"
+        context: Qt.WindowShortcut
+        onActivated: window.currentPage = 0
+    }
+    Shortcut {
+        objectName: "imuPageShortcut"
+        sequence: "Ctrl+2"
+        context: Qt.WindowShortcut
+        onActivated: window.currentPage = 1
+    }
+    Shortcut {
+        objectName: "motorPageShortcut"
+        sequence: "Ctrl+3"
+        context: Qt.WindowShortcut
+        onActivated: window.currentPage = 2
+    }
+    Shortcut {
+        objectName: "grayscalePageShortcut"
+        sequence: "Ctrl+4"
+        context: Qt.WindowShortcut
+        onActivated: window.currentPage = 3
+    }
 
     RowLayout {
         anchors.fill: parent
@@ -122,22 +164,52 @@ ApplicationWindow {
         modal: false
         focus: false
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        enter: Transition {
+            NumberAnimation {
+                property: "opacity"
+                from: 0
+                to: 1
+                duration: 120
+                easing.type: Easing.OutCubic
+            }
+        }
+        exit: Transition {
+            NumberAnimation {
+                property: "opacity"
+                from: 1
+                to: 0
+                duration: 100
+                easing.type: Easing.InCubic
+            }
+        }
         background: Rectangle {
             radius: 9
             color: "#FFFFFF"
             border.width: 1
             border.color: Theme.Theme.border
         }
-        contentItem: Text {
-            id: toastText
-            text: toast.message
-            color: Theme.Theme.text
-            font.family: AppFonts.ui
-            font.pointSize: 9
-            verticalAlignment: Text.AlignVCenter
-            wrapMode: Text.WrapAnywhere
-            maximumLineCount: 2
-            elide: Text.ElideRight
+        contentItem: RowLayout {
+            spacing: 10
+            Rectangle {
+                Layout.preferredWidth: 4
+                Layout.fillHeight: true
+                Layout.topMargin: 3
+                Layout.bottomMargin: 3
+                radius: 2
+                color: window.notificationTone
+            }
+            Text {
+                id: toastText
+                Layout.fillWidth: true
+                text: toast.message
+                color: Theme.Theme.text
+                font.family: AppFonts.ui
+                font.pointSize: 9
+                verticalAlignment: Text.AlignVCenter
+                wrapMode: Text.WrapAnywhere
+                maximumLineCount: 2
+                elide: Text.ElideRight
+            }
         }
         Timer {
             id: toastTimer

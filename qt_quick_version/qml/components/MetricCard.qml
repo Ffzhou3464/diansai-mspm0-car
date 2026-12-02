@@ -16,12 +16,19 @@ Rectangle {
     radius: Theme.Theme.radiusCard
     color: Theme.Theme.surface
     border.width: 1
-    border.color: Theme.Theme.border
+    border.color: hover.hovered ? Theme.Theme.borderHover : Theme.Theme.border
+    Behavior on border.color {
+        ColorAnimation { duration: 140 }
+    }
+
+    HoverHandler { id: hover }
 
     RowLayout {
         anchors.fill: parent
         anchors.leftMargin: 12
         anchors.rightMargin: 12
+        anchors.topMargin: 6
+        anchors.bottomMargin: 6
         spacing: 10
 
         Rectangle {
@@ -41,14 +48,26 @@ Rectangle {
                 font.family: AppFonts.ui
                 font.pointSize: 9
             }
-            Text {
-                text: card.value
-                color: Theme.Theme.text
-                font.family: AppFonts.mono
-                font.pointSize: 18
-                font.weight: Font.Medium
-                elide: Text.ElideRight
+            RowLayout {
                 Layout.fillWidth: true
+                spacing: 6
+                Text {
+                    text: card.value
+                    color: Theme.Theme.text
+                    font.family: AppFonts.mono
+                    font.pointSize: 18
+                    font.weight: Font.Medium
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignBaseline
+                }
+                Text {
+                    text: card.unit
+                    color: Theme.Theme.secondary
+                    font.family: AppFonts.ui
+                    font.pointSize: 9
+                    Layout.alignment: Qt.AlignBaseline
+                }
             }
             Text {
                 text: card.footnote
@@ -57,17 +76,6 @@ Rectangle {
                 font.pointSize: 8
                 elide: Text.ElideRight
                 Layout.fillWidth: true
-            }
-        }
-
-        ColumnLayout {
-            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
-            spacing: 3
-            Text {
-                text: card.unit
-                color: Theme.Theme.secondary
-                font.family: AppFonts.ui
-                font.pointSize: 9
             }
         }
     }

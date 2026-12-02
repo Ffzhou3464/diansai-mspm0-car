@@ -24,9 +24,9 @@ def test_port_dropdown_refreshes_while_disconnected():
 
 def test_motor_config_uses_three_tabs_and_syncs_clean_drafts_on_revision():
     dialog = (QML / "pages" / "MotorConfigDialog.qml").read_text(encoding="utf-8")
-    assert 'TabButton { text: "PID 与自动整定" }' in dialog
-    assert 'TabButton { text: "死区与自动标定" }' in dialog
-    assert 'TabButton { text: "编码器与存储" }' in dialog
+    assert 'id: pidTab' in dialog and 'text: "PID 与自动整定"' in dialog
+    assert 'id: deadzoneTab' in dialog and 'text: "死区与自动标定"' in dialog
+    assert 'id: encoderTab' in dialog and 'text: "编码器与存储"' in dialog
     assert "dialog.controls.configRevision !== dialog.observedConfigRevision" in dialog
     assert "&& !dialog.draftsDirty" in dialog
     assert "ToolTip.visible: hovered && !enabled" in dialog
@@ -93,3 +93,102 @@ def test_motor_page_defaults_to_ab_and_shows_matching_dual_channel_legends():
     assert "page.bothWheelSpeedLegend.concat" in motor
     assert "page.bothWheelRawLegend" in motor
     assert '"时间 / s  ·  PWM / ‰  ·  A / B 同屏"' in motor
+
+
+def test_theme_and_base_controls_use_soft_interaction_states():
+    theme = (QML / "theme" / "Theme.qml").read_text(encoding="utf-8")
+    button = (QML / "components" / "ThemedButton.qml").read_text(encoding="utf-8")
+    combo = (QML / "components" / "ThemedComboBox.qml").read_text(encoding="utf-8")
+    field = (QML / "components" / "ThemedTextField.qml").read_text(encoding="utf-8")
+    metric = (QML / "components" / "MetricCard.qml").read_text(encoding="utf-8")
+
+    assert 'background: "#F3F6FA"' in theme
+    assert 'surface: "#FFFFFF"' in theme
+    assert 'plotArea: "#FFFFFF"' in theme
+    for token, color in (("borderHover", "#B6C7DC"), ("surfaceHover", "#F8FAFC"),
+                         ("successSoft", "#DCFCE7"), ("warningSoft", "#FEF3C7"),
+                         ("errorSoft", "#FEE2E2")):
+        assert f'{token}: "{color}"' in theme
+    assert "Behavior on color" in button and "duration: 110" in button
+    assert "Behavior on border.color" in button
+    assert "cursorShape: control.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor" in button
+    assert "highlighted: control.highlightedIndex === index" in combo
+    assert "itemDelegate.highlighted ? Theme.Theme.accentSoft" in combo
+    assert "control.activeFocus ? Theme.Theme.accentSoft" in field
+    assert "color: hover.hovered ? Theme.Theme.borderHover" in metric
+    assert "font.family: AppFonts.mono" in metric
+    assert "Layout.alignment: Qt.AlignBaseline" in metric
+
+
+def test_motor_target_enter_submits_and_direction_presets_reflect_current_sign():
+    motor = (QML / "pages" / "MotorPage.qml").read_text(encoding="utf-8")
+    target_a = motor.split("id: targetA", 1)[1].split("Binding {", 1)[0]
+    target_b = motor.split("id: targetB", 1)[1].split("Binding {", 1)[0]
+
+    for field in (target_a, target_b):
+        assert "onAccepted:" in field
+        assert "page.submitTargets(targetA.text, targetB.text)" in field
+        assert "focus = false" in field
+    assert 'text: "应用目标"' in motor
+    assert "softHighlighted: page.targetADraft || page.targetBDraft" in motor
+    for expression in ("Number(targetA.text) > 0", "Number(targetA.text) < 0",
+                       "Number(targetB.text) > 0", "Number(targetB.text) < 0"):
+        assert expression in motor
+
+
+def test_motor_config_enter_applies_current_tab_and_tabs_use_segmented_style():
+    dialog = (QML / "pages" / "MotorConfigDialog.qml").read_text(encoding="utf-8")
+
+    assert dialog.count("onAccepted: pidApplyButton.click()") == 5
+    assert dialog.count("onAccepted: deadzoneApplyButton.click()") == 4
+    assert dialog.count("onAccepted: encoderApplyButton.click()") == 2
+    assert "TabBar {" in dialog
+    assert "color: Theme.Theme.raised" in dialog
+    assert "color: pidTab.checked ? Theme.Theme.surface" in dialog
+    assert "font.bold: deadzoneTab.checked" in dialog
+    assert "font.bold: encoderTab.checked" in dialog
+
+
+def test_page_shortcuts_toasts_and_sidebar_hints_are_present():
+    main = (QML / "Main.qml").read_text(encoding="utf-8")
+    sidebar = (QML / "components" / "SideBar.qml").read_text(encoding="utf-8")
+    nav_item = (QML / "components" / "NavItem.qml").read_text(encoding="utf-8")
+
+    for index in range(1, 5):
+        assert f'sequence: "Ctrl+{index}"' in main
+        assert f'shortcutHint: "Ctrl+{index}"' in sidebar
+    for word in ("失败", "错误", "超限", "超时", "拒绝", "警告", "未保存", "断开",
+                 "已连接", "已保存", "已导出", "已清理", "完成"):
+        assert word in main
+    assert 'property color notificationTone' in main
+    assert 'property: "opacity"' in main
+    assert "ToolTip.text: shortcutHint.length > 0" in nav_item
+
+
+def test_serial_filter_status_and_chart_cursor_time_bubble_are_visible_in_qml():
+    serial = (QML / "pages" / "SerialPage.qml").read_text(encoding="utf-8")
+    chart = (QML / "pages" / "TelemetryChart.qml").read_text(encoding="utf-8")
+
+    assert 'text: "已隐藏 IMU/MPID/GRAY 刷屏"' in serial
+    assert "visible: page.hideHighRate" in serial
+    assert "Enter 发送 · ↑/↓ 历史记录" in serial
+    assert "id: cursorTimeBubble" in chart
+    assert "Number(chart.plotData.xStart" in chart
+    assert "Math.min(chart.width - chart.plotRight - width" in chart
+    assert "border.color: Theme.Theme.border" in chart
+    assert 'color: Theme.Theme.surface' in chart
+
+
+def test_motor_imu_and_grayscale_information_uses_current_readable_states():
+    motor = (QML / "pages" / "MotorPage.qml").read_text(encoding="utf-8")
+    imu = (QML / "pages" / "ImuPage.qml").read_text(encoding="utf-8")
+    grayscale = (QML / "pages" / "GrayscalePage.qml").read_text(encoding="utf-8")
+
+    assert "id: readoutColumn" in motor
+    assert "color: Theme.Theme.raised" in motor
+    assert "columns: 5" in imu
+    assert "rowSpacing: 9" in imu
+    assert "Layout.preferredWidth: (qualityGrid.width - qualityGrid.columnSpacing * 4) / 5" in imu
+    assert "serialModel.grayscale.activeHigh ? 1 : 0" in grayscale
+    assert "levelIndicator.activeHit" in grayscale
+    assert "channel.activeHit ? Theme.Theme.accent" in grayscale

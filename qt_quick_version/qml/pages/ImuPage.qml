@@ -305,59 +305,90 @@ Item {
                     }
                 }
 
-                Flow {
+                GridLayout {
+                    id: qualityGrid
                     Layout.fillWidth: true
-                    spacing: 18
+                    columns: 5
+                    rowSpacing: 9
+                    columnSpacing: 12
                     Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: (qualityGrid.width - qualityGrid.columnSpacing * 4) / 5
                         text: "接收 " + page.quality.received + " 帧"
                         color: Theme.Theme.secondary
                         font.family: AppFonts.mono
                         font.pointSize: 8
                     }
                     Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: (qualityGrid.width - qualityGrid.columnSpacing * 4) / 5
                         text: "缺号 " + page.quality.lost
                         color: Theme.Theme.secondary
                         font.family: AppFonts.mono
                         font.pointSize: 8
                     }
                     Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: (qualityGrid.width - qualityGrid.columnSpacing * 4) / 5
                         text: "非法 " + page.quality.invalid
                         color: Theme.Theme.secondary
                         font.family: AppFonts.mono
                         font.pointSize: 8
                     }
                     Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: (qualityGrid.width - qualityGrid.columnSpacing * 4) / 5
                         text: "重复 " + page.quality.duplicates
                         color: Theme.Theme.secondary
                         font.family: AppFonts.mono
                         font.pointSize: 8
                     }
                     Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: (qualityGrid.width - qualityGrid.columnSpacing * 4) / 5
                         text: "乱序 " + page.quality.outOfOrder
                         color: Theme.Theme.secondary
                         font.family: AppFonts.mono
                         font.pointSize: 8
                     }
                     Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: (qualityGrid.width - qualityGrid.columnSpacing * 4) / 5
                         text: "设备重启 " + page.quality.restarts
                         color: Theme.Theme.secondary
                         font.family: AppFonts.mono
                         font.pointSize: 8
                     }
                     Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: (qualityGrid.width - qualityGrid.columnSpacing * 4) / 5
                         text: "Yaw 漂移 " + page.quality.yawDrift + " °/min · "
                               + page.quality.yawWindowSeconds
                         color: Theme.Theme.secondary
                         font.family: AppFonts.mono
                         font.pointSize: 8
+                        elide: Text.ElideRight
                     }
                     Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: (qualityGrid.width - qualityGrid.columnSpacing * 4) / 5
                         text: "Gz 均值 " + page.quality.gzMean + " °/s"
                         color: Theme.Theme.secondary
                         font.family: AppFonts.mono
                         font.pointSize: 8
                     }
                     Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: (qualityGrid.width - qualityGrid.columnSpacing * 4) / 5
                         text: "Gz 标准差 " + page.quality.gzStd + " °/s"
                         color: Theme.Theme.secondary
                         font.family: AppFonts.mono

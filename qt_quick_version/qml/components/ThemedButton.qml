@@ -29,8 +29,15 @@ Button {
                                                            : Theme.Theme.accentSoft)
              : control.hovered ? Theme.Theme.accentSoft : Theme.Theme.raised
         border.width: control.activeFocus ? 2 : 1
-        border.color: control.activeFocus || control.hovered || control.softHighlighted ? Theme.Theme.accent
+        border.color: !control.enabled ? Theme.Theme.border
+                     : control.activeFocus || control.hovered || control.softHighlighted ? Theme.Theme.accent
                      : control.danger ? Theme.Theme.error : Theme.Theme.border
+        Behavior on color {
+            ColorAnimation { duration: 110 }
+        }
+        Behavior on border.color {
+            ColorAnimation { duration: 110 }
+        }
     }
 
     contentItem: Text {
@@ -42,5 +49,9 @@ Button {
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
+    }
+
+    HoverHandler {
+        cursorShape: control.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
     }
 }

@@ -166,6 +166,8 @@ Item {
                             id: levelIndicator
                             required property int index
                             readonly property int level: page.telemetry.channels[index]
+                            readonly property bool activeHit: level >= 0
+                                && level === (serialModel.grayscale.activeHigh ? 1 : 0)
                             Layout.fillWidth: true
                             spacing: 3
 
@@ -180,11 +182,11 @@ Item {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 12
                                 radius: 6
-                                color: levelIndicator.level === 1 ? Theme.Theme.accent
+                                color: levelIndicator.activeHit ? Theme.Theme.accent
                                      : levelIndicator.level === 0 ? "#CBD5E1" : "#F8FAFC"
                                 border.width: 1
                                 border.color: levelIndicator.level < 0 ? Theme.Theme.muted
-                                             : levelIndicator.level === 1 ? Theme.Theme.accent
+                                             : levelIndicator.activeHit ? Theme.Theme.accent
                                              : Theme.Theme.border
                             }
                         }
@@ -226,7 +228,7 @@ Item {
                                 Text {
                                     Layout.alignment: Qt.AlignHCenter
                                     text: channel.level < 0 ? "—" : String(channel.level)
-                                    color: channel.level === 1 ? Theme.Theme.accent
+                                    color: channel.activeHit ? Theme.Theme.accent
                                           : channel.level === 0 ? Theme.Theme.text : Theme.Theme.muted
                                     font.family: AppFonts.mono
                                     font.pointSize: 26
@@ -235,7 +237,7 @@ Item {
                                 Text {
                                     Layout.alignment: Qt.AlignHCenter
                                     text: channel.level < 0 ? "未知" : channel.level === 1 ? "高电平" : "低电平"
-                                    color: Theme.Theme.secondary
+                                    color: channel.activeHit ? Theme.Theme.accent : Theme.Theme.secondary
                                     font.family: AppFonts.ui
                                     font.pointSize: 10
                                 }

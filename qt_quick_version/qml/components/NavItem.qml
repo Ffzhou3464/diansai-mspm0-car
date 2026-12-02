@@ -1,5 +1,7 @@
 import QtQuick
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import "../theme" as Theme
 
 ThemedButton {
     id: control
@@ -8,6 +10,7 @@ ThemedButton {
     required property string glyph
     property bool current: false
     property color indicatorColor: "transparent"
+    property string shortcutHint: ""
 
     implicitHeight: 54
     implicitWidth: 188
@@ -17,15 +20,18 @@ ThemedButton {
     bottomPadding: 12
     activeFocusOnTab: true
     Accessible.name: label
+    ToolTip.visible: hovered
+    ToolTip.delay: 450
+    ToolTip.text: shortcutHint.length > 0 ? label + "  ·  " + shortcutHint : label
 
     background: Rectangle {
         radius: 9
-        color: control.down ? "#D3E5FC"
-             : control.current ? "#E6F0FF"
-             : control.hovered ? "#EDF3FB"
+        color: control.down ? Theme.Theme.accentSoft
+             : control.current ? Theme.Theme.accentSoft
+             : control.hovered ? Theme.Theme.surfaceHover
              : "transparent"
         border.width: control.current ? 1 : 0
-        border.color: "#BBD3F5"
+        border.color: Theme.Theme.borderHover
     }
 
     contentItem: RowLayout {
@@ -37,11 +43,11 @@ ThemedButton {
             Layout.preferredWidth: 28
             Layout.preferredHeight: 28
             radius: 7
-            color: control.current ? "#CFE1FA" : "#E9EFF6"
+            color: control.current ? Theme.Theme.accentSoft : Theme.Theme.raised
             Text {
                 anchors.centerIn: parent
                 text: control.glyph
-                color: control.current ? "#1D4E9B" : "#64748B"
+                color: control.current ? Theme.Theme.accent : Theme.Theme.muted
                 font.family: AppFonts.mono
                 font.pointSize: 10
                 font.weight: Font.DemiBold

@@ -172,6 +172,7 @@ Rectangle {
         NavItem {
             label: "串口调试"
             glyph: "RX"
+            shortcutHint: "Ctrl+1"
             current: sidebar.currentIndex === 0
             onClicked: sidebar.pageSelected(0)
         }
@@ -179,6 +180,7 @@ Rectangle {
         NavItem {
             label: "IMU 监控"
             glyph: "IMU"
+            shortcutHint: "Ctrl+2"
             current: sidebar.currentIndex === 1
             indicatorColor: serialModel.calibration.status.state === "采样中"
                             ? Theme.Theme.accent : "transparent"
@@ -188,6 +190,7 @@ Rectangle {
         NavItem {
             label: "电机 PID"
             glyph: "PID"
+            shortcutHint: "Ctrl+3"
             current: sidebar.currentIndex === 2
             indicatorColor: serialModel.motorControl.view.statusKnown
                             && serialModel.motorControl.view.board.run
@@ -199,6 +202,7 @@ Rectangle {
             objectName: "grayscaleNavigation"
             label: "灰度循迹"
             glyph: "8路"
+            shortcutHint: "Ctrl+4"
             current: sidebar.currentIndex === 3
             onClicked: sidebar.pageSelected(3)
         }

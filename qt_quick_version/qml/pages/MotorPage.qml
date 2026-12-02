@@ -218,6 +218,10 @@ Item {
                         Layout.preferredWidth: 88
                         placeholderText: "A 路"
                         onTextEdited: page.targetADraft = true
+                        onAccepted: {
+                            page.submitTargets(targetA.text, targetB.text)
+                            focus = false
+                        }
                     }
                     Binding {
                         target: targetA
@@ -232,6 +236,10 @@ Item {
                         Layout.preferredWidth: 88
                         placeholderText: "B 路"
                         onTextEdited: page.targetBDraft = true
+                        onAccepted: {
+                            page.submitTargets(targetA.text, targetB.text)
+                            focus = false
+                        }
                     }
                     Binding {
                         target: targetB
@@ -244,6 +252,7 @@ Item {
                     ThemedButton {
                         text: "应用目标"
                         enabled: page.controls.canTarget
+                        softHighlighted: page.targetADraft || page.targetBDraft
                         onClicked: page.submitTargets(targetA.text, targetB.text)
                     }
                     Item { Layout.fillWidth: true }
@@ -274,10 +283,30 @@ Item {
                         font.family: AppFonts.ui
                         font.pointSize: 8
                     }
-                    ThemedButton { text: "A 正转"; enabled: page.controls.canTarget; onClicked: page.submitDirection(targetA, true) }
-                    ThemedButton { text: "A 反转"; enabled: page.controls.canTarget; onClicked: page.submitDirection(targetA, false) }
-                    ThemedButton { text: "B 正转"; enabled: page.controls.canTarget; onClicked: page.submitDirection(targetB, true) }
-                    ThemedButton { text: "B 反转"; enabled: page.controls.canTarget; onClicked: page.submitDirection(targetB, false) }
+                    ThemedButton {
+                        text: "A 正转"
+                        enabled: page.controls.canTarget
+                        softHighlighted: Number(targetA.text) > 0
+                        onClicked: page.submitDirection(targetA, true)
+                    }
+                    ThemedButton {
+                        text: "A 反转"
+                        enabled: page.controls.canTarget
+                        softHighlighted: Number(targetA.text) < 0
+                        onClicked: page.submitDirection(targetA, false)
+                    }
+                    ThemedButton {
+                        text: "B 正转"
+                        enabled: page.controls.canTarget
+                        softHighlighted: Number(targetB.text) > 0
+                        onClicked: page.submitDirection(targetB, true)
+                    }
+                    ThemedButton {
+                        text: "B 反转"
+                        enabled: page.controls.canTarget
+                        softHighlighted: Number(targetB.text) < 0
+                        onClicked: page.submitDirection(targetB, false)
+                    }
                     ThemedButton { text: "A=B"; enabled: page.controls.canTarget; onClicked: page.copyAToB() }
                     ThemedButton { text: "+5"; enabled: page.controls.canTarget; onClicked: page.adjustTargets(5) }
                     ThemedButton { text: "−5"; enabled: page.controls.canTarget; onClicked: page.adjustTargets(-5) }
@@ -578,24 +607,41 @@ Item {
                     onZoomRequested: zoomIn => page.changeTimeWindow(zoomIn)
                 }
 
-                Text {
+                Rectangle {
                     Layout.fillWidth: true
-                    text: page.cursorText || (serialModel.motor.frozen ? "波形已暂停，串口仍在接收"
-                                                                      : "移动光标查看同一时刻的目标、反馈与 PWM")
-                    color: Theme.Theme.secondary
-                    font.family: AppFonts.mono
-                    font.pointSize: 8
-                    elide: Text.ElideRight
-                }
-                Text {
-                    Layout.fillWidth: true
-                    visible: page.summary.closedLoopReadyA || page.summary.closedLoopReadyB
-                    text: "最近闭环阶跃评估 · A " + page.summary.closedLoopTextA
-                          + " · B " + page.summary.closedLoopTextB
-                    color: Theme.Theme.accent
-                    font.family: AppFonts.mono
-                    font.pointSize: 8
-                    wrapMode: Text.WordWrap
+                    implicitHeight: readoutColumn.implicitHeight + 12
+                    radius: Theme.Theme.radiusSmall
+                    color: Theme.Theme.raised
+                    border.width: 1
+                    border.color: Theme.Theme.border
+                    ColumnLayout {
+                        id: readoutColumn
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        anchors.topMargin: 6
+                        anchors.bottomMargin: 6
+                        spacing: 4
+                        Text {
+                            Layout.fillWidth: true
+                            text: page.cursorText || (serialModel.motor.frozen ? "波形已暂停，串口仍在接收"
+                                                                              : "移动光标查看同一时刻的目标、反馈与 PWM")
+                            color: Theme.Theme.secondary
+                            font.family: AppFonts.mono
+                            font.pointSize: 8
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            visible: page.summary.closedLoopReadyA || page.summary.closedLoopReadyB
+                            text: "最近闭环阶跃评估 · A " + page.summary.closedLoopTextA
+                                  + " · B " + page.summary.closedLoopTextB
+                            color: Theme.Theme.accent
+                            font.family: AppFonts.mono
+                            font.pointSize: 8
+                            wrapMode: Text.WordWrap
+                        }
+                    }
                 }
                 Text {
                     Layout.fillWidth: true
