@@ -29,7 +29,7 @@ try {
     & $sysconfigCli -s $sdkProduct --script (Join-Path $project 'empty.syscfg') -o $build --compiler ticlang
     if ($LASTEXITCODE -ne 0) { throw 'SysConfig generation failed' }
     $common = @('@device.opt','-march=thumbv6m','-mcpu=cortex-m0plus','-mfloat-abi=soft','-mlittle-endian','-mthumb','-O2','-g','-Wall','-Wextra','-Werror',"-I$project","-I$build","-I$sdk", "-I$(Join-Path $sdk 'third_party\CMSIS\Core\Include')")
-    $inputs = @('empty.c','motor_test_protocol.c','hardware/motor.c','hardware/motor_store.c','hardware/encoder.c','hardware/grayscale/grayscale.c','hardware/IMU660RB/imu660rb.c','hardware/IMU660RB/imu660rb_calibration_protocol.c','hardware/IMU660RB/imu660rb_uart_tx_queue.c','Debug/ti_msp_dl_config.c')
+    $inputs = @('empty.c','motor_test_protocol.c','hardware/motor.c','hardware/motion.c','hardware/motor_store.c','hardware/encoder.c','hardware/grayscale/grayscale.c','hardware/IMU660RB/imu660rb.c','hardware/IMU660RB/imu660rb_calibration_protocol.c','hardware/IMU660RB/imu660rb_uart_tx_queue.c','Debug/ti_msp_dl_config.c')
     $objects = @()
     foreach ($source in $inputs) {
         $obj = 'imu_build_' + [IO.Path]::GetFileNameWithoutExtension($source) + '.o'

@@ -9,6 +9,7 @@ def test_serial_terminal_filters_only_display_lines_and_keeps_high_rate_options(
     assert 'text: "隐藏高频遥测"' in serial
     assert 'line.startsWith("IMU,")' in serial
     assert 'line.startsWith("MPID,")' in serial
+    assert 'line.startsWith("MODOM,")' in serial
     assert 'line.startsWith("GRAY ")' in serial
     assert "page.pendingText += page.filterDisplayChunk(text)" in serial
     assert "const cut = Math.max(0, plain.length - 80000)" in serial
@@ -154,7 +155,7 @@ def test_page_shortcuts_toasts_and_sidebar_hints_are_present():
     sidebar = (QML / "components" / "SideBar.qml").read_text(encoding="utf-8")
     nav_item = (QML / "components" / "NavItem.qml").read_text(encoding="utf-8")
 
-    for index in range(1, 5):
+    for index in range(1, 6):
         assert f'sequence: "Ctrl+{index}"' in main
         assert f'shortcutHint: "Ctrl+{index}"' in sidebar
     for word in ("失败", "错误", "超限", "超时", "拒绝", "警告", "未保存", "断开",
@@ -169,7 +170,7 @@ def test_serial_filter_status_and_chart_cursor_time_bubble_are_visible_in_qml():
     serial = (QML / "pages" / "SerialPage.qml").read_text(encoding="utf-8")
     chart = (QML / "pages" / "TelemetryChart.qml").read_text(encoding="utf-8")
 
-    assert 'text: "已隐藏 IMU/MPID/GRAY 刷屏"' in serial
+    assert 'text: "已隐藏高频遥测刷屏"' in serial
     assert "visible: page.hideHighRate" in serial
     assert "Enter 发送 · ↑/↓ 历史记录" in serial
     assert "id: cursorTimeBubble" in chart
@@ -192,3 +193,28 @@ def test_motor_imu_and_grayscale_information_uses_current_readable_states():
     assert "serialModel.grayscale.activeHigh ? 1 : 0" in grayscale
     assert "levelIndicator.activeHit" in grayscale
     assert "channel.activeHit ? Theme.Theme.accent" in grayscale
+
+
+def test_motion_page_and_navigation_bindings_exist():
+    main = (QML / "Main.qml").read_text(encoding="utf-8")
+    sidebar = (QML / "components" / "SideBar.qml").read_text(encoding="utf-8")
+    motion = (QML / "pages" / "MotionPage.qml").read_text(encoding="utf-8")
+    assert 'objectName: "motionPageShortcut"' in main
+    assert "MotionPage {" in main
+    assert 'objectName: "motionNavigation"' in sidebar
+    assert 'label: "综合测试"' in sidebar
+    assert "serialModel.motor.summary.motionActive" in sidebar
+    for name in ("motionEmergencyStopButton", "odometryResetButton", "attitudeResetButton",
+                 "moveDistanceInput", "moveSpeedInput", "turnAngleInput", "turnRpmInput",
+                 "openGrayscalePageButton"):
+        assert f'objectName: "{name}"' in motion
+    assert 'sequence: "Space"' in motion
+    assert "serialModel.motorControl.startMoveDistance" in motion
+    assert "serialModel.motorControl.startTurnAngle" in motion
+    assert "summary.motionErrorText" in motion
+
+
+def test_grayscale_low_active_indicator_uses_valid_low_level_color():
+    grayscale = (QML / "pages" / "GrayscalePage.qml").read_text(encoding="utf-8")
+    assert 'levelIndicator.level >= 0 ? "#CBD5E1"' in grayscale
+    assert "channel.level >= 0 ? Theme.Theme.text" in grayscale

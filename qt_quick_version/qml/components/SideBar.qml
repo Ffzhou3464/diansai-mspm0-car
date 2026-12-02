@@ -207,6 +207,17 @@ Rectangle {
             onClicked: sidebar.pageSelected(3)
         }
 
+        NavItem {
+            objectName: "motionNavigation"
+            label: "综合测试"
+            glyph: "综合"
+            shortcutHint: "Ctrl+5"
+            current: sidebar.currentIndex === 4
+            indicatorColor: serialModel.motor.summary.motionActive
+                            ? Theme.Theme.accent : "transparent"
+            onClicked: sidebar.pageSelected(4)
+        }
+
         Item { Layout.fillHeight: true }
 
         Text {

@@ -28,6 +28,7 @@ Item {
         page.filterPartialLine = lines.pop()
         return lines.filter(line => !line.startsWith("IMU,")
                                    && !line.startsWith("MPID,")
+                                   && !line.startsWith("MODOM,")
                                    && !line.startsWith("GRAY "))
                      .map(line => line + "\n").join("")
     }
@@ -120,7 +121,7 @@ Item {
             }
             Text {
                 visible: page.hideHighRate
-                text: "已隐藏 IMU/MPID/GRAY 刷屏"
+                text: "已隐藏高频遥测刷屏"
                 color: Theme.Theme.accent
                 font.family: AppFonts.ui
                 font.pointSize: 8

@@ -183,7 +183,7 @@ Item {
                                 Layout.preferredHeight: 12
                                 radius: 6
                                 color: levelIndicator.activeHit ? Theme.Theme.accent
-                                     : levelIndicator.level === 0 ? "#CBD5E1" : "#F8FAFC"
+                                     : levelIndicator.level >= 0 ? "#CBD5E1" : "#F8FAFC"
                                 border.width: 1
                                 border.color: levelIndicator.level < 0 ? Theme.Theme.muted
                                              : levelIndicator.activeHit ? Theme.Theme.accent
@@ -229,7 +229,7 @@ Item {
                                     Layout.alignment: Qt.AlignHCenter
                                     text: channel.level < 0 ? "—" : String(channel.level)
                                     color: channel.activeHit ? Theme.Theme.accent
-                                          : channel.level === 0 ? Theme.Theme.text : Theme.Theme.muted
+                                          : channel.level >= 0 ? Theme.Theme.text : Theme.Theme.muted
                                     font.family: AppFonts.mono
                                     font.pointSize: 26
                                     font.weight: Font.DemiBold

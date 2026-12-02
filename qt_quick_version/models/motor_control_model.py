@@ -48,6 +48,7 @@ class MotorControlModel(QObject):
         self.flow = deque()
         self.restoring = False
         self.heartbeat = False
+        self.motion_active = False
         self.next_ping = 0.
         self.start_ack_at = 0.
         self.board = None
@@ -103,6 +104,7 @@ class MotorControlModel(QObject):
         legacy = config.get('pid', {})
         shared = self.pid and self.pid['A'] == self.pid['B']
         editable = idle and ready and not running and shared and self.deadzone is not None
+        editable = editable and not self.motion_active
         pid_summary = '板端 PID / PWM 上限 / 死区：等待参数查询'
         if self.board is not None and shared and self.deadzone is not None:
             kp, ki, kd, duty_limit, _ = self.pid['A']
@@ -134,14 +136,18 @@ class MotorControlModel(QObject):
             canReadSpeed=idle and ready,
             speedSnapshot=self.speed_snapshot or {}, speedStatus=self.speed_status,
             canTune=bool(editable),
+            motionActive=self.motion_active,
+            canRunMotion=bool(self.connected and ready and not running and
+                              board.get('enc') == 1 and not self.motion_active and
+                              self.pending is None and not self.flow),
             canSave=bool(editable and self.encoder and self.store_supported),
             storeText=store_text, saveStatus=self.save_status,
             flashSyncStatus=flash_sync_status,
             storeSupported=self.store_supported,
-            canTarget=idle and ready and self.pid is not None,
-            canDecelerate=idle and ready and running,
+            canTarget=idle and ready and self.pid is not None and not self.motion_active,
+            canDecelerate=idle and ready and running and not self.motion_active,
             canStart=idle and ready and not running and board.get('enc') == 1
-                     and bool(board.get('a') or board.get('b')),
+                     and bool(board.get('a') or board.get('b')) and not self.motion_active,
             canRestore=bool(editable and config),
             message=self.message, latency=self.latency,
             late=self.late, heartbeat=self.heartbeat,
@@ -158,6 +164,7 @@ class MotorControlModel(QObject):
         self.pending = None
         self.flow.clear()
         self.restoring = self.heartbeat = False
+        self.motion_active = False
         self.board = self.pid = self.encoder = self.deadzone = None
         self.speed_snapshot = None
         self.speed_status = '等待读取板端轮速快照'
@@ -259,6 +266,34 @@ class MotorControlModel(QObject):
             self.bad_input()
             return
         self.issue('STEPID', (base_delta, step_delta))
+
+    @Slot(int, int)
+    def startMoveDistance(self, distance_mm, speed_cms):
+        if not self.view['canRunMotion']:
+            return
+        if (not -5000 <= distance_mm <= 5000 or distance_mm == 0 or
+                not 5 <= speed_cms <= 120):
+            self.bad_input()
+            return
+        self.issue('MOVE', (distance_mm, speed_cms))
+
+    @Slot(float, int)
+    def startTurnAngle(self, delta_deg, max_rpm):
+        if not self.view['canRunMotion']:
+            return
+        try:
+            delta_cdeg = scaled(str(delta_deg), 100, -36000, 36000)
+            if abs(delta_cdeg) < 100 or not 10 <= max_rpm <= 150:
+                raise ValueError('turn range')
+        except (DecimalException, ValueError):
+            self.bad_input()
+            return
+        self.issue('TURN', (delta_cdeg, max_rpm))
+
+    @Slot()
+    def resetOdometry(self):
+        if self.view['canRunMotion']:
+            self.issue('ODOMRESET')
 
     @Slot()
     def stop(self):
@@ -438,9 +473,13 @@ class MotorControlModel(QObject):
         else:
             self.message += ' · 旧 PID 已合并' if migration else ' · 本机已保存'
 
-    def observe(self, telemetry):
+    def observe(self, telemetry, motion_active=None):
+        motion_changed = motion_active is not None and self.motion_active != bool(motion_active)
+        if motion_active is not None:
+            self.motion_active = bool(motion_active)
         # MPID 的 GUI 批次可能残留 START 前的待机帧，给回包后留出采样切换时间。
-        if self.heartbeat and telemetry and not telemetry['run'] and time.monotonic() - self.start_ack_at > .15:
+        if (self.heartbeat and not self.motion_active and telemetry and not telemetry['run']
+                and time.monotonic() - self.start_ack_at > .15):
             self.heartbeat = False
             self.worker.set_motor_ping(False)
             if self.board:
@@ -451,11 +490,13 @@ class MotorControlModel(QObject):
         elif self.board and telemetry and not self.pending:
             enc = telemetry['enc']
             run = telemetry['run']
-            if self.heartbeat and not run:
+            if self.heartbeat and not run and self.motion_active:
                 return
             if self.board['enc'] != enc or self.board['run'] != run:
                 self.board.update(enc=enc, run=run)
                 self.changed.emit()
+        if motion_changed:
+            self.changed.emit()
 
     def tick(self):
         now = time.monotonic()
@@ -653,7 +694,7 @@ class MotorControlModel(QObject):
             self.message = '停止回包未确认待机与零输出，请查询设备状态'
             self.changed.emit()
             return
-        if action in ('START', 'PROBEDZ', 'STEPID', 'PROBETURN') and self.board['run']:
+        if action in ('START', 'PROBEDZ', 'STEPID', 'PROBETURN', 'MOVE', 'TURN') and self.board['run']:
             self.heartbeat = True
             self.start_ack_at = time.monotonic()
             self.next_ping = self.start_ack_at + .1
@@ -679,6 +720,9 @@ class MotorControlModel(QObject):
             self.message = '开环阶跃辨识进行中 · 保活已开启'
         elif action == 'PROBEDZ':
             self.message = '四向死区标定进行中 · 保活已开启'
+        elif action in ('MOVE', 'TURN'):
+            self.message = ('运动任务已启动 · 保活已开启' if self.board['run'] else
+                            '运动任务回包未确认驱动已使能，请查询设备状态')
         elif action == 'PROBETURN':
             self.message = '航向极性探测进行中 · 保活已开启'
         elif action == 'STOP':

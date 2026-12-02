@@ -1,6 +1,7 @@
 #ifdef MOTOR_PROTOCOL_HOST_TEST
 #include "../../motor_test_protocol.h"
 #include "hardware/motor.h"
+#include "hardware/motion.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -14,6 +15,7 @@ static MotorSpeedState test_state;
 static MotorSpeedConfig test_config;
 static char last_reply[192];
 static bool encoder_invert_a, encoder_invert_b;
+static bool allow_speed_start;
 
 typedef struct {
     uint32_t words[2][MOTOR_STORE_WORDS];
@@ -124,15 +126,18 @@ bool Motor_SpeedReadLatest(uint32_t now_us, MotorSpeedSample *sample)
 
 bool Motor_SpeedSetTargets(float target_a_rpm, float target_b_rpm)
 {
-    (void)target_a_rpm;
-    (void)target_b_rpm;
-    return false;
+    if (!allow_speed_start) return false;
+    test_state.target_a_rpm = target_a_rpm;
+    test_state.target_b_rpm = target_b_rpm;
+    return true;
 }
 
 bool Motor_SpeedStart(uint32_t now_us)
 {
     (void)now_us;
-    return false;
+    if (!allow_speed_start) return false;
+    test_state.running = true;
+    return true;
 }
 
 bool Motor_SpeedKeepAlive(uint32_t now_us)
@@ -314,7 +319,31 @@ int main(void)
     assert(strstr(last_reply, "MCTL,1,2,SAVE,OK,") == last_reply);
     assert(store.saved.invert_mask == 7U);
 
-    puts("motor protocol tests passed: empty lines, PROBEDZ, STEPID, PROBETURN, polarity persistence, running guards and STOP");
+    Motion_Init();
+    test_state = (MotorSpeedState){.feedback_ready = true,
+                                   .encoder_status = ENCODER_SPEED_READY};
+    allow_speed_start = true;
+    MotorTest_Init(&protocol, capture_line, NULL, false, false, &store);
+    MotorTest_SetImuState(&protocol, 0.0f, 0.0f, 0U, true);
+    receive_line(&protocol, "MCTL,1,1,ODOMRESET\n", 40000U, false);
+    assert(strstr(last_reply, "MCTL,1,1,ODOMRESET,OK,1,0,1,") == last_reply);
+    receive_line(&protocol, "MCTL,1,2,MOVE,1000,20\n", 41000U, false);
+    assert(Motion_IsRunning());
+    assert(strstr(last_reply, "MCTL,1,2,MOVE,OK,1,1,1,") == last_reply);
+    receive_line(&protocol, "MCTL,1,3,TARGET,100,100\n", 42000U, false);
+    assert(strstr(last_reply, "MCTL,1,3,TARGET,ERR,7") == last_reply);
+    receive_line(&protocol, "MCTL,1,4,START\n", 43000U, false);
+    assert(strstr(last_reply, "MCTL,1,4,START,ERR,7") == last_reply);
+    receive_line(&protocol, "MCTL,1,5,PROBEDZ\n", 44000U, false);
+    assert(strstr(last_reply, "MCTL,1,5,PROBEDZ,ERR,7") == last_reply);
+    receive_line(&protocol, "MCTL,1,6,SAVE\n", 45000U, false);
+    assert(strstr(last_reply, "MCTL,1,6,SAVE,ERR,7") == last_reply);
+    receive_line(&protocol, "MCTL,1,7,STOP\n", 46000U, false);
+    assert(!Motion_IsRunning() && !test_state.running);
+    assert(test_state.target_a_rpm == 0.0f && test_state.target_b_rpm == 0.0f);
+    assert(strstr(last_reply, "MCTL,1,7,STOP,OK,") == last_reply);
+
+    puts("motor protocol tests passed: empty lines, motion commands, probe actions, polarity persistence, running guards and STOP");
     return 0;
 }
 #endif

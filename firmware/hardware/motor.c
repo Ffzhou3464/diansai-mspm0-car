@@ -1,4 +1,5 @@
 #include "motor.h"
+#include "motion.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -853,6 +854,7 @@ static void speed_stop_with_fault(MotorSpeedFault fault)
 
 void Motor_SpeedLinkLost(void)
 {
+    if (Motion_IsRunning()) Motion_Abort(MOTION_REASON_LINK_TIMEOUT);
     if (deadzone_probe_running()) {
         deadzone_probe_finish(MOTOR_DZ_PROBE_FAILED, MOTOR_DZ_PROBE_REASON_LINK_TIMEOUT);
     } else if (step_id_running()) {
@@ -1154,6 +1156,7 @@ bool Motor_SpeedUpdate(uint32_t now_us, MotorSpeedSample *sample)
             turn_probe_finish(MOTOR_TURN_PROBE_FAILED, MOTOR_TURN_PROBE_REASON_LINK_TIMEOUT);
         }
     } else if (speed_running && now_us - last_host_us >= speed_config.host_timeout_us) {
+        if (Motion_IsRunning()) Motion_Abort(MOTION_REASON_LINK_TIMEOUT);
         speed_stop_with_fault(MOTOR_SPEED_FAULT_HOST_TIMEOUT);
     }
     EncoderSpeedSample speed;

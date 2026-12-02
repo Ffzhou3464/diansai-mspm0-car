@@ -86,6 +86,45 @@ def test_probe_turn_direction_starts_keepalive_and_stops_from_telemetry(tmp_path
     assert not motor.view['heartbeat'] and not worker._motor_ping
 
 
+def test_motion_commands_and_keepalive_lifecycle(tmp_path):
+    worker, motor = ready_link(tmp_path)
+    motor.board['enc'] = 1
+    sent = []
+    worker._send_bytes = sent.append
+
+    motor.resetOdometry()
+    worker._send_motor_request()
+    assert sent[-1].endswith(b',ODOMRESET\n')
+    reply(motor, 'ODOMRESET', 'OK,1,0,1,0,0,0,0,0,500')
+
+    motor.startMoveDistance(500, 20)
+    worker._send_motor_request()
+    assert sent[-1].endswith(b',MOVE,500,20\n')
+    reply(motor, 'MOVE', 'OK,1,1,1,0,5800,5800,0,0,500')
+    assert motor.view['heartbeat'] and worker._motor_ping
+
+    motor.start_ack_at = time.monotonic() - .2
+    motor.observe({'run': 0, 'enc': 1, 'fault': 0}, motion_active=True)
+    assert motor.view['heartbeat'] and worker._motor_ping
+    assert not motor.view['canTarget'] and not motor.view['canTune']
+
+    motor.observe({'run': 0, 'enc': 1, 'fault': 0}, motion_active=False)
+    assert not motor.view['heartbeat'] and not worker._motor_ping
+
+
+def test_turn_command_encodes_centidegrees_and_starts_heartbeat(tmp_path):
+    worker, motor = ready_link(tmp_path)
+    motor.board['enc'] = 1
+    sent = []
+    worker._send_bytes = sent.append
+
+    motor.startTurnAngle(-90.25, 60)
+    worker._send_motor_request()
+    assert sent[-1].endswith(b',TURN,-9025,60\n')
+    reply(motor, 'TURN', 'OK,1,1,1,0,-4800,4800,0,0,500')
+    assert motor.view['heartbeat'] and worker._motor_ping
+
+
 def test_sync_encoder_and_store_reads_sequentially(tmp_path):
     worker, motor = ready_link(tmp_path)
     assert motor.syncEncoderAndStore()

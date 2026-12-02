@@ -304,8 +304,10 @@ class SerialModel(QObject):
             if self._connected:
                 previous = self._motor.rows[-1] if self._motor.rows else None
                 self._motor.feed(data)
-                if self._motor.rows and self._motor.rows[-1] is not previous:
-                    self._motor_control.observe(self._motor.rows[-1])
+                telemetry = self._motor.rows[-1] if self._motor.rows else None
+                if telemetry is not previous or self._motor.motion is not None:
+                    self._motor_control.observe(
+                        telemetry, self._motor.summary['motionActive'])
             # 即使暂停显示也维护增量解码状态，串口分包不能被补成新行。
             text = self._decoder.decode(data).replace("\r", "")
             if not self._display_paused:

@@ -1,5 +1,6 @@
 #include "motor_test_protocol.h"
 #include "hardware/motor.h"
+#include "hardware/motion.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -15,12 +16,13 @@ typedef enum {
 
 typedef enum {
     UNKNOWN, STATUS, GETPID, SETPID, TARGET, START, STOP, PING, GETENC, SETENC, GETDZ, SETDZ, SAVE, GETSTORE,
-    GETSPEED, PROBEDZ, STEPID, PROBETURN,
+    GETSPEED, PROBEDZ, STEPID, PROBETURN, ODOMRESET, MOVE, TURN,
 } MotorTestAction;
 
 static const char *const actions[] = {
     "UNKNOWN", "STATUS", "GETPID", "SETPID", "TARGET", "START", "STOP", "PING", "GETENC", "SETENC",
     "GETDZ", "SETDZ", "SAVE", "GETSTORE", "GETSPEED", "PROBEDZ", "STEPID", "PROBETURN",
+    "ODOMRESET", "MOVE", "TURN",
 };
 
 static bool number(const char *text, uint32_t *value)
@@ -42,6 +44,17 @@ static bool centirpm(const char *text, float *rpm)
     uint32_t n;
     if (!number(text + negative, &n) || n > MOTOR_MAX_TARGET_CRPM) return false;
     *rpm = (float)n / (negative ? -100.0f : 100.0f);
+    return true;
+}
+
+static bool signed_integer(const char *text, int32_t *value)
+{
+    bool negative = *text == '-';
+    if (negative) ++text;
+    uint32_t magnitude;
+    if (!number(text, &magnitude) || magnitude > (negative ? 2147483648U : INT32_MAX)) return false;
+    *value = negative ? (magnitude == 2147483648U ? INT32_MIN : -(int32_t)magnitude)
+                      : (int32_t)magnitude;
     return true;
 }
 
@@ -265,6 +278,7 @@ static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction
         state_reply(p->last_reply, sizeof p->last_reply, id, action, now_us);
         return 0;
     }
+    if (action == SAVE && Motion_IsRunning()) return MCTL_RUNNING;
     if (action == SAVE || action == GETSTORE) {
         return storage_command(p, id, action, now_us, imu_busy);
     }
@@ -275,6 +289,7 @@ static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction
     MotorSpeedConfig c;
     if (!Motor_SpeedReadState(now_us, &state) || !Motor_SpeedReadConfig(&c)) return MCTL_NOT_READY;
     if (action == TARGET) {
+        if (Motion_IsRunning()) return MCTL_RUNNING;
         MotorDeadzoneProbeInfo probe;
         if (Motor_DeadzoneProbeRead(&probe) && probe.state == MOTOR_DZ_PROBE_RUNNING)
             return MCTL_RUNNING;
@@ -289,18 +304,18 @@ static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction
             !Motor_SpeedSetTargets(a, b)) return MCTL_RANGE;
     } else if (action == START) {
         if (imu_busy) return MCTL_IMU_BUSY;
-        if (state.running) return MCTL_RUNNING;
+        if (state.running || Motion_IsRunning()) return MCTL_RUNNING;
         if (!state.feedback_ready) return MCTL_FEEDBACK;
         if (state.target_a_rpm == 0.0f && state.target_b_rpm == 0.0f) return MCTL_ZERO_TARGET;
         if (!Motor_SpeedStart(now_us)) return MCTL_FEEDBACK;
     } else if (action == PROBEDZ) {
         if (imu_busy) return MCTL_IMU_BUSY;
-        if (state.running) return MCTL_RUNNING;
+        if (state.running || Motion_IsRunning()) return MCTL_RUNNING;
         if (!state.feedback_ready) return MCTL_FEEDBACK;
         if (!Motor_DeadzoneProbeStart(now_us)) return MCTL_RANGE;
     } else if (action == STEPID) {
         if (imu_busy) return MCTL_IMU_BUSY;
-        if (state.running) return MCTL_RUNNING;
+        if (state.running || Motion_IsRunning()) return MCTL_RUNNING;
         if (!state.feedback_ready) return MCTL_FEEDBACK;
         uint32_t base_delta, step_delta;
         if (!number(fields[4], &base_delta) || !number(fields[5], &step_delta))
@@ -310,12 +325,35 @@ static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction
             return MCTL_RANGE;
     } else if (action == PROBETURN) {
         if (imu_busy) return MCTL_IMU_BUSY;
-        if (state.running) return MCTL_RUNNING;
+        if (state.running || Motion_IsRunning()) return MCTL_RUNNING;
         if (!state.feedback_ready) return MCTL_FEEDBACK;
         if (!Motor_HeadingDirProbeStart(now_us)) return MCTL_FEEDBACK;
+    } else if (action == ODOMRESET) {
+        if (Motion_IsRunning() || state.running) return MCTL_RUNNING;
+        if (!Motion_ResetOdometry(p->yaw_deg, p->imu_valid)) return MCTL_RUNNING;
+    } else if (action == MOVE) {
+        int32_t distance_mm;
+        uint32_t speed_cms;
+        if (imu_busy) return MCTL_IMU_BUSY;
+        if (Motion_IsRunning() || state.running) return MCTL_RUNNING;
+        if (!state.feedback_ready) return MCTL_FEEDBACK;
+        if (!signed_integer(fields[4], &distance_mm) || !number(fields[5], &speed_cms))
+            return MCTL_BAD_FORMAT;
+        if (!Motion_StartMove(distance_mm, speed_cms, now_us)) return MCTL_RANGE;
+    } else if (action == TURN) {
+        int32_t delta_cdeg;
+        uint32_t max_rpm;
+        if (imu_busy) return MCTL_IMU_BUSY;
+        if (Motion_IsRunning() || state.running) return MCTL_RUNNING;
+        if (!state.feedback_ready) return MCTL_FEEDBACK;
+        if (!signed_integer(fields[4], &delta_cdeg) || !number(fields[5], &max_rpm))
+            return MCTL_BAD_FORMAT;
+        if (!p->imu_valid) return MCTL_FEEDBACK;
+        if (!Motion_StartTurn(delta_cdeg, max_rpm, now_us, p->yaw_deg,
+                              p->attitude_losses, p->imu_valid)) return MCTL_RANGE;
     } else if (action == GETPID || action == SETPID) {
         if (action == SETPID) {
-            if (state.running) return MCTL_RUNNING;
+            if (state.running || Motion_IsRunning()) return MCTL_RUNNING;
             MotorTestError error = write_pid(fields);
             if (error) return error;
             (void)Motor_SpeedReadConfig(&c);
@@ -324,7 +362,7 @@ static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction
         return 0;
     } else if (action == GETDZ || action == SETDZ) {
         if (action == SETDZ) {
-            if (state.running) return MCTL_RUNNING;
+            if (state.running || Motion_IsRunning()) return MCTL_RUNNING;
             MotorTestError error = write_deadzone(fields, &c);
             if (error) return error;
         }
@@ -334,7 +372,7 @@ static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction
         return 0;
     } else if (action == GETENC || action == SETENC) {
         if (action == SETENC) {
-            if (state.running) return MCTL_RUNNING;
+            if (state.running || Motion_IsRunning()) return MCTL_RUNNING;
             MotorTestError error = write_encoder(p, fields, &c, now_us);
             if (error) return error;
         }
@@ -384,12 +422,16 @@ static void command(MotorTestProtocol *p, uint32_t now_us, bool imu_busy, bool r
         return;
     }
     unsigned expected = 4U;
-    if (action == TARGET || action == STEPID) expected = 6U;
+    if (action == TARGET || action == STEPID || action == MOVE || action == TURN) expected = 6U;
     if (action == SETPID) expected = 10U;
     if (action == SETENC || action == SETDZ) expected = 8U;
     bool valid_shape = !extra && count == expected;
     /* STOP remains effective even if its ID is stale or the reply queue is full. */
-    if (action == STOP && valid_shape) Motor_SpeedStop();
+    if (action == STOP && valid_shape) {
+        Motion_Abort(MOTION_REASON_STOPPED);
+        Motor_SpeedStop();
+        (void)Motor_SpeedSetTargets(0.0f, 0.0f);
+    }
     if (!reply_slot) return;
     if (id == p->last_id && strcmp(p->input, p->last_command) == 0) {
         emit(p, p->last_reply);
@@ -423,6 +465,15 @@ void MotorTest_ResetInput(MotorTestProtocol *p)
 {
     p->length = 0;
     p->overflow = false;
+}
+
+void MotorTest_SetImuState(MotorTestProtocol *p, float yaw_deg, float gz_dps,
+                           uint32_t attitude_losses, bool valid)
+{
+    p->yaw_deg = yaw_deg;
+    p->gz_dps = gz_dps;
+    p->attitude_losses = attitude_losses;
+    p->imu_valid = valid;
 }
 
 void MotorTest_Receive(MotorTestProtocol *p, uint8_t byte, uint32_t now_us,

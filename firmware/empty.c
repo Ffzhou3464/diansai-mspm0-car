@@ -4,7 +4,9 @@
 #include "hardware/grayscale/grayscale.h"
 #include "hardware/IMU660RB/imu660rb_uart_tx_queue.h"
 #include "hardware/motor.h"
+#include "hardware/motion.h"
 #include "motor_test_protocol.h"
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -27,6 +29,8 @@ static uint8_t latest_gray_bits;
 static uint32_t latest_gray_us;
 static bool latest_gray_valid;
 
+static int send_formatted(bool high, const char *line, size_t capacity, int length);
+
 /* WHEELTEC MG370 Hall: 13 pulses per motor shaft turn, x4, 32:1 gearbox. */
 #define MG370_COUNTS_PER_REV (13U * 4U * 32U)
 static const MotorSpeedConfig motor_speed_config = {
@@ -37,6 +41,48 @@ static const MotorSpeedConfig motor_speed_config = {
     .deadzone = {.a_forward = 50, .a_reverse = 50, .b_forward = 50, .b_reverse = 50},
     .host_timeout_us = MOTOR_SPEED_DEFAULT_TIMEOUT_US,
 };
+
+static long scaled_motion(float value, float scale)
+{
+    const float scaled = value * scale;
+    return (long)(scaled + (scaled < 0.0f ? -0.5f : 0.5f));
+}
+
+static void motion_telemetry_service(uint32_t now, char *line, uint16_t capacity)
+{
+    static MotionTaskInfo reported_task;
+    static uint32_t last_task_us, last_odom_us, reported_odom_revision;
+    MotionTaskInfo task;
+    MotionOdometry odometry;
+    if (Motion_ReadTask(&task) && Motion_ReadOdometry(&odometry)) {
+        const bool transitioned = task.mode != reported_task.mode || task.state != reported_task.state ||
+                                  task.reason != reported_task.reason;
+        if (transitioned || (Motion_IsRunning() && now - last_task_us >= 100000U)) {
+            if (transitioned || tx.low_count < IMU_TX_LOW_SLOTS) {
+                const int n = snprintf(line, capacity, "MMOT,1,%u,%u,%u,%ld,%ld,%ld\n",
+                    (unsigned)task.mode, (unsigned)task.state, (unsigned)task.reason,
+                    (long)task.target, (long)task.progress, (long)task.error);
+                if (send_formatted(transitioned, line, capacity, n) == 0) {
+                    reported_task = task;
+                    last_task_us = now;
+                }
+            }
+        }
+        const bool odom_reset = odometry.revision != reported_odom_revision;
+        if ((odom_reset || now - last_odom_us >= 100000U) && tx.low_count < IMU_TX_LOW_SLOTS) {
+            const int n = snprintf(line, capacity, "MODOM,1,%lu,%ld,%ld,%ld,%ld,%ld,%ld,%u\n",
+                (unsigned long)odometry.time_us,
+                scaled_motion(odometry.x_mm, 1.0f), scaled_motion(odometry.y_mm, 1.0f),
+                scaled_motion(odometry.dist_mm, 1.0f), scaled_motion(odometry.dist_a_mm, 1.0f),
+                scaled_motion(odometry.dist_b_mm, 1.0f), scaled_motion(odometry.yaw_deg, 100.0f),
+                odometry.heading_valid ? 1U : 0U);
+            if (send_formatted(false, line, capacity, n) == 0) {
+                reported_odom_revision = odometry.revision;
+                last_odom_us = now;
+            }
+        }
+    }
+}
 
 static void load_motor_config(MotorSpeedConfig *speed, EncoderConfig *encoder)
 {
@@ -120,8 +166,19 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
     static bool have_mpid_time;
     MotorSpeedSample sample;
     if (!Motor_SpeedUpdate(now, &sample)) {
+        const bool imu_valid = imu.ready && imu.calibrated && imu.attitude_valid &&
+                               imu.euler_cache_valid &&
+                               imu.calibration_state != IMU_CAL_SAMPLING;
+        Motion_Check(now, imu.yaw_continuous_deg, imu.attitude_losses, imu_valid);
+        motion_telemetry_service(now, line, capacity);
         return;
     }
+    const bool imu_valid = imu.ready && imu.calibrated && imu.attitude_valid &&
+                           imu.euler_cache_valid &&
+                           imu.calibration_state != IMU_CAL_SAMPLING;
+    Motion_OnSample(&sample, imu.yaw_continuous_deg, imu.gyro_dps[2],
+                    imu.attitude_losses, imu_valid);
+    motion_telemetry_service(now, line, capacity);
     MotorDeadzoneProbeInfo probe;
     const bool have_probe = Motor_DeadzoneProbeRead(&probe);
     MotorStepIdInfo step_id;
@@ -306,7 +363,8 @@ static void uart_service(void)
         } else {
             if (line_start) {
                 MotorSpeedState state;
-                protocol.motor_running = Motor_SpeedReadState(now, &state) && state.running;
+                protocol.motor_running = (Motor_SpeedReadState(now, &state) && state.running) ||
+                                         Motion_IsRunning();
             }
             imu_cal_protocol_receive(&protocol, &c, 1, now);
         }
@@ -375,6 +433,7 @@ int main(void)
     MotorTest_Init(&motor_protocol, send_line, NULL, boot_encoder.invert_1, boot_encoder.invert_2, &motor_store);
     uart_rx_init();
     motor_ready = motor_ready && Motor_SpeedInit(&boot_speed, micros());
+    Motion_Init();
     int length = snprintf(line, sizeof line, "BOOT IMU_CAL_V1 init=%d code=%u\nIERR,1,0,%u,%d\n", init_result,
         (unsigned)imu_cal_error_from_result(init_result), (unsigned)imu_cal_error_from_result(init_result), init_result);
     (void)send_formatted(true, line, sizeof line, length);
@@ -391,6 +450,10 @@ int main(void)
         imu_cal_protocol_update(&protocol, micros());
         if (motor_ready) {
             Motor_SpeedSetHeading(imu.yaw_continuous_deg, imu.gyro_dps[2], imu.euler_cache_us,
+                                  imu.attitude_losses, imu.ready && imu.calibrated &&
+                                  imu.attitude_valid && imu.euler_cache_valid &&
+                                  imu.calibration_state != IMU_CAL_SAMPLING);
+            MotorTest_SetImuState(&motor_protocol, imu.yaw_continuous_deg, imu.gyro_dps[2],
                                   imu.attitude_losses, imu.ready && imu.calibrated &&
                                   imu.attitude_valid && imu.euler_cache_valid &&
                                   imu.calibration_state != IMU_CAL_SAMPLING);

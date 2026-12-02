@@ -67,6 +67,12 @@ ApplicationWindow {
         context: Qt.WindowShortcut
         onActivated: window.currentPage = 3
     }
+    Shortcut {
+        objectName: "motionPageShortcut"
+        sequence: "Ctrl+5"
+        context: Qt.WindowShortcut
+        onActivated: window.currentPage = 4
+    }
 
     RowLayout {
         anchors.fill: parent
@@ -95,6 +101,9 @@ ApplicationWindow {
                 ImuPage { }
                 MotorPage { }
                 GrayscalePage { }
+                MotionPage {
+                    onNavigateToPage: function(index) { window.currentPage = index }
+                }
             }
 
             Rectangle {
@@ -132,8 +141,15 @@ ApplicationWindow {
                               : window.currentPage === 2
                               ? "MPID " + serialModel.motor.summary.received + " 帧 · 绘图 "
                                 + serialModel.motor.plotRate + " FPS"
-                              : "灰度 " + serialModel.grayscale.snapshot.rate + " Hz · 缺号 "
+                              : window.currentPage === 3
+                              ? "灰度 " + serialModel.grayscale.snapshot.rate + " Hz · 缺号 "
                                 + serialModel.grayscale.snapshot.missing
+                              : serialModel.motor.summary.motionStateText + " · 里程 "
+                                + (serialModel.motor.summary.odomDistMm === null ? "—"
+                                   : (serialModel.motor.summary.odomDistMm / 10).toFixed(1))
+                                + " cm · IMU Yaw "
+                                + (serialModel.motor.summary.odomYawDeg === null ? "—"
+                                   : Number(serialModel.motor.summary.odomYawDeg).toFixed(2)) + "°"
                         color: Theme.Theme.muted
                         font.family: AppFonts.mono
                         font.pointSize: 8

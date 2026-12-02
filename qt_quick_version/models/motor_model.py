@@ -41,6 +41,10 @@ STEP_ID_PHASES = ('', '低速基线阶段', '高 PWM 阶跃响应阶段')
 TURN_PROBE_STATES = ('空闲', '转向探测中', '方向已标定', '转向探测失败', '已中止')
 TURN_PROBE_FAILURES = ('', 'IMU 姿态失效或数据过期', '安全时间内转角不足 8°',
                        '上位机保活超时', '编码器故障', '被停止命令打断')
+MOTION_MODES = ('空闲', '定距直行', '定角转向')
+MOTION_STATES = ('待机', '执行中', '已完成', '失败', '已中止')
+MOTION_FAILURES = ('无', 'IMU 姿态不可用或已失锁', '运动任务超时', '上位机保活超时',
+                   '编码器反馈故障', '被停止命令打断', '速度环故障')
 
 
 def uint(value):
@@ -98,6 +102,8 @@ class MotorModel(QObject):
         self.probe_done_revision = 0
         self.turn_probe = None
         self.turn_probe_done_revision = 0
+        self.odometry = None
+        self.motion = None
         self.step_id = None
         self.step_id_models = None
         self.step_id_style_results = {}
@@ -283,6 +289,34 @@ class MotorModel(QObject):
                     if state == 2:
                         self._try_identify_step()
                     updated = True
+                elif raw.startswith(b'MODOM,'):
+                    fields = raw.split(b',')
+                    if len(fields) != 10 or fields[1] != b'1':
+                        raise ValueError('MODOM v1')
+                    time_us = uint(fields[2])
+                    values = list(map(int, fields[3:9]))
+                    valid = uint(fields[9])
+                    if (valid not in (0, 1) or
+                            any(not -(2**31) <= value < 2**31 for value in values)):
+                        raise ValueError('MODOM range')
+                    self.odometry = dict(
+                        timeUs=time_us, xMm=values[0], yMm=values[1], distMm=values[2],
+                        distAMm=values[3], distBMm=values[4], yawCdeg=values[5], valid=bool(valid),
+                    )
+                    updated = True
+                elif raw.startswith(b'MMOT,'):
+                    fields = raw.split(b',')
+                    if len(fields) != 8 or fields[1] != b'1':
+                        raise ValueError('MMOT v1')
+                    mode, state, reason = map(uint, fields[2:5])
+                    target, progress, error = map(int, fields[5:8])
+                    if (mode > 2 or state > 4 or reason > 6 or
+                            any(not -(2**31) <= value < 2**31
+                                for value in (target, progress, error))):
+                        raise ValueError('MMOT range')
+                    self.motion = dict(mode=mode, state=state, reason=reason,
+                                       target=target, progress=progress, error=error)
+                    updated = True
                 elif raw.startswith(b'BOOT IMU_CAL_V1'):
                     self.new_session = True
                     self.session_revision += 1
@@ -293,6 +327,8 @@ class MotorModel(QObject):
                     self.pending_headings.clear()
                     self.deadzone_probe = None
                     self.turn_probe = None
+                    self.odometry = None
+                    self.motion = None
                     self.probe_done_revision = 0
                     self.turn_probe_done_revision = 0
                     self.host_times.clear()
@@ -461,6 +497,17 @@ class MotorModel(QObject):
         turn_failure_text = (TURN_PROBE_FAILURES[turn_failure]
                              if 0 <= turn_failure < len(TURN_PROBE_FAILURES) else '未知失败原因')
         turn_delta_text = '—' if turn_delta is None else f'{turn_delta / 100:+.2f}°'
+        odometry = self.odometry or {}
+        motion = self.motion or {}
+        motion_mode = motion.get('mode', 0)
+        motion_state = motion.get('state', 0)
+        motion_reason = motion.get('reason', 0)
+
+        def motion_value_text(value):
+            if value is None:
+                return '—'
+            return f'{value / 10:+.1f} cm' if motion_mode == 1 else f'{value / 100:+.2f}°'
+
         data = dict(received=self.received, lost=self.lost, invalid=self.invalid,
                     boardDropped=str(self.stats[3]) if self.stats else '—', scale=self.scale,
                     headingMode=heading_mode,
@@ -471,6 +518,23 @@ class MotorModel(QObject):
                     headingSampleUs=self.heading['sampleUs'] if self.heading else None,
                     headingAdjustmentVisible=heading_adjustment_visible,
                     headingAdjustmentText=heading_adjustment_text,
+                    odomValid=bool(odometry.get('valid', False)),
+                    odomXMm=odometry.get('xMm'), odomYMm=odometry.get('yMm'),
+                    odomDistMm=odometry.get('distMm'), odomDistAMm=odometry.get('distAMm'),
+                    odomDistBMm=odometry.get('distBMm'),
+                    odomYawDeg=(odometry['yawCdeg'] / 100.0 if odometry else None),
+                    motionActive=motion_state == 1,
+                    motionMode=motion_mode,
+                    motionModeText=(MOTION_MODES[motion_mode]
+                                    if 0 <= motion_mode < len(MOTION_MODES) else '未知任务'),
+                    motionState=motion_state,
+                    motionStateText=(MOTION_STATES[motion_state]
+                                     if 0 <= motion_state < len(MOTION_STATES) else '未知状态'),
+                    motionReasonText=(MOTION_FAILURES[motion_reason]
+                                      if 0 <= motion_reason < len(MOTION_FAILURES) else '未知原因'),
+                    motionTargetText=motion_value_text(motion.get('target')),
+                    motionProgressText=motion_value_text(motion.get('progress')),
+                    motionErrorText=motion_value_text(motion.get('error')),
                     probeState=probe_state,
                     probeStateText=(DZ_PROBE_STATES[probe_state]
                                     if 0 <= probe_state < len(DZ_PROBE_STATES) else '等待死区标定'),

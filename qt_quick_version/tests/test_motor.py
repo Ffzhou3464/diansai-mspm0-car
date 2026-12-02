@@ -53,6 +53,33 @@ def test_heading_frames_expose_lost_stop_reason():
     assert motor.summary['headingTrimCrpm'] == 45
 
 
+def test_motion_telemetry_parses_and_boot_clears_motion_state():
+    motor = MotorModel()
+    motor.feed(b'MODOM,1,123000,1000,-250,1250,1300,1200,9050,1\n'
+               b'MMOT,1,2,1,0,-9000,-4500,-4500\n')
+
+    summary = motor.summary
+    assert summary['odomValid']
+    assert summary['odomXMm'] == 1000
+    assert summary['odomYMm'] == -250
+    assert summary['odomDistMm'] == 1250
+    assert summary['odomDistAMm'] == 1300
+    assert summary['odomDistBMm'] == 1200
+    assert summary['odomYawDeg'] == 90.5
+    assert summary['motionActive']
+    assert summary['motionMode'] == 2
+    assert summary['motionStateText'] == '执行中'
+    assert summary['motionTargetText'] == '-90.00°'
+    assert summary['motionProgressText'] == '-45.00°'
+    assert summary['motionErrorText'] == '-45.00°'
+
+    motor.feed(b'BOOT IMU_CAL_V1 init=1\n')
+    assert not motor.summary['odomValid']
+    assert motor.summary['odomDistMm'] is None
+    assert not motor.summary['motionActive']
+    assert motor.summary['motionStateText'] == '待机'
+
+
 def test_dual_wheel_and_heading_plot_modes_align_to_motor_time():
     motor = MotorModel()
     motor.feed(b'MHD,1,1,10000,9000,1,125,50\n')
