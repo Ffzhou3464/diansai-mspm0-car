@@ -47,6 +47,22 @@ Item {
         turnRpmInput.focus = false
     }
 
+    function startTrack(speedCms, kp, kd, lostMs, stopJunctions) {
+        serialModel.motorControl.startLineTrack(Number(speedCms), Number(kp), Number(kd),
+                                                trackActiveHigh.checked, trackInvertSteer.checked,
+                                                Number(lostMs), Number(stopJunctions))
+    }
+
+    function submitTrack() {
+        page.startTrack(trackSpeedInput.text, trackKpInput.text, trackKdInput.text,
+                        trackLostInput.text, trackJunctionInput.text)
+        trackSpeedInput.focus = false
+        trackKpInput.focus = false
+        trackKdInput.focus = false
+        trackLostInput.focus = false
+        trackJunctionInput.focus = false
+    }
+
     Shortcut {
         objectName: "motionEmergencyStopShortcut"
         sequence: "Space"
@@ -54,6 +70,9 @@ Item {
         enabled: page.visible && serialModel.connected
                  && !moveDistanceInput.activeFocus && !moveSpeedInput.activeFocus
                  && !turnAngleInput.activeFocus && !turnRpmInput.activeFocus
+                 && !trackSpeedInput.activeFocus && !trackKpInput.activeFocus
+                 && !trackKdInput.activeFocus && !trackLostInput.activeFocus
+                 && !trackJunctionInput.activeFocus
         onActivated: serialModel.motorControl.stop()
     }
 
@@ -411,34 +430,185 @@ Item {
 
             Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 76
+                Layout.alignment: Qt.AlignTop
+                implicitHeight: trackColumn.implicitHeight + 28
                 radius: Theme.Theme.radiusCard
-                color: Theme.Theme.raised
+                color: Theme.Theme.surface
                 border.color: Theme.Theme.border
-                RowLayout {
+                ColumnLayout {
+                    id: trackColumn
                     anchors.fill: parent
                     anchors.margins: 14
-                    spacing: 10
-                    ColumnLayout {
+                    spacing: 9
+
+                    RowLayout {
                         Layout.fillWidth: true
                         Text {
-                            text: "灰度循迹闭环 · 第二阶段"
+                            text: "灰度循迹闭环 · TRACK"
                             color: Theme.Theme.text
                             font.family: AppFonts.ui
-                            font.pointSize: 10
+                            font.pointSize: 12
                             font.weight: Font.DemiBold
                         }
-                        Text {
-                            text: "接入 8 路 100 Hz 灰度 PD 循迹、丢线记忆与路口计数。"
-                            color: Theme.Theme.secondary
+                        StatusBadge {
+                            label: page.summary.motionActive && page.summary.motionMode === 3
+                                   ? "循迹运行中"
+                                   : page.grayscale.status === "live" ? "灰度有效" : "等待灰度帧"
+                            tone: page.summary.motionActive && page.summary.motionMode === 3
+                                  ? Theme.Theme.warning
+                                  : page.grayscale.status === "live" ? Theme.Theme.success
+                                  : Theme.Theme.secondary
+                            active: (page.summary.motionActive && page.summary.motionMode === 3)
+                                    || page.grayscale.status === "live"
+                        }
+                        Item { Layout.fillWidth: true }
+                        ThemedButton {
+                            objectName: "openGrayscalePageButton"
+                            text: "查看灰度探头"
+                            onClicked: page.navigateToPage(3)
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 7
+                        Text { text: "速度"; color: Theme.Theme.secondary; font.family: AppFonts.ui; font.pointSize: 9 }
+                        ThemedTextField {
+                            id: trackSpeedInput
+                            objectName: "trackSpeedInput"
+                            Layout.preferredWidth: 70
+                            text: "30"
+                            placeholderText: "10～100"
+                            validator: IntValidator { bottom: 10; top: 100 }
+                            onAccepted: page.submitTrack()
+                        }
+                        Text { text: "cm/s  Kp"; color: Theme.Theme.secondary; font.family: AppFonts.ui; font.pointSize: 9 }
+                        ThemedTextField {
+                            id: trackKpInput
+                            objectName: "trackKpInput"
+                            Layout.preferredWidth: 72
+                            text: "18.0"
+                            placeholderText: "0～50"
+                            validator: DoubleValidator { bottom: 0; top: 50; decimals: 2 }
+                            onAccepted: page.submitTrack()
+                        }
+                        Text { text: "Kd"; color: Theme.Theme.secondary; font.family: AppFonts.ui; font.pointSize: 9 }
+                        ThemedTextField {
+                            id: trackKdInput
+                            objectName: "trackKdInput"
+                            Layout.preferredWidth: 72
+                            text: "1.2"
+                            placeholderText: "0～20"
+                            validator: DoubleValidator { bottom: 0; top: 20; decimals: 2 }
+                            onAccepted: page.submitTrack()
+                        }
+                        Text { text: "丢线超时"; color: Theme.Theme.secondary; font.family: AppFonts.ui; font.pointSize: 9 }
+                        ThemedTextField {
+                            id: trackLostInput
+                            objectName: "trackLostInput"
+                            Layout.preferredWidth: 76
+                            text: "600"
+                            placeholderText: "100～3000"
+                            validator: IntValidator { bottom: 100; top: 3000 }
+                            onAccepted: page.submitTrack()
+                        }
+                        Text { text: "ms  停路口"; color: Theme.Theme.secondary; font.family: AppFonts.ui; font.pointSize: 9 }
+                        ThemedTextField {
+                            id: trackJunctionInput
+                            objectName: "trackJunctionInput"
+                            Layout.preferredWidth: 58
+                            text: "0"
+                            placeholderText: "0～20"
+                            validator: IntValidator { bottom: 0; top: 20 }
+                            onAccepted: page.submitTrack()
+                        }
+                        Text { text: "个"; color: Theme.Theme.secondary; font.family: AppFonts.ui; font.pointSize: 9 }
+                        ThemedButton {
+                            objectName: "startLineTrackButton"
+                            text: "启动循迹"
+                            highlighted: true
+                            enabled: page.controls.canRunMotion && page.grayscale.status === "live"
+                            onClicked: page.submitTrack()
+                            ToolTip.visible: hovered && !enabled
+                            ToolTip.text: !page.controls.canRunMotion
+                                           ? "需要电机待机且编码器反馈就绪"
+                                           : "等待有效的灰度帧"
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+                        CheckBox {
+                            id: trackActiveHigh
+                            objectName: "trackActiveHighCheckBox"
+                            text: "高电平=黑线"
+                            checked: serialModel.grayscale.activeHigh
+                            onToggled: serialModel.grayscale.setActiveHigh(checked)
                             font.family: AppFonts.ui
                             font.pointSize: 9
                         }
+                        CheckBox {
+                            id: trackInvertSteer
+                            objectName: "trackInvertSteerCheckBox"
+                            text: "反向转向"
+                            checked: false
+                            font.family: AppFonts.ui
+                            font.pointSize: 9
+                        }
+                        Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 22; color: Theme.Theme.border }
+                        ThemedButton {
+                            objectName: "trackSlowPresetButton"
+                            text: "慢速调试 25 cm/s"
+                            enabled: page.controls.canRunMotion && page.grayscale.status === "live"
+                            onClicked: page.startTrack(25, trackKpInput.text, trackKdInput.text,
+                                                       trackLostInput.text, 0)
+                        }
+                        ThemedButton {
+                            objectName: "trackOneJunctionButton"
+                            text: "运行至 1 路口"
+                            enabled: page.controls.canRunMotion && page.grayscale.status === "live"
+                            onClicked: page.startTrack(trackSpeedInput.text, trackKpInput.text,
+                                                       trackKdInput.text, trackLostInput.text, 1)
+                        }
+                        ThemedButton {
+                            objectName: "trackTwoJunctionButton"
+                            text: "运行至 2 路口"
+                            enabled: page.controls.canRunMotion && page.grayscale.status === "live"
+                            onClicked: page.startTrack(trackSpeedInput.text, trackKpInput.text,
+                                                       trackKdInput.text, trackLostInput.text, 2)
+                        }
+                        Item { Layout.fillWidth: true }
                     }
-                    ThemedButton {
-                        objectName: "openGrayscalePageButton"
-                        text: "检查灰度探头"
-                        onClicked: page.navigateToPage(3)
+
+                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.Theme.border }
+                    Text {
+                        objectName: "lineTrackTelemetryText"
+                        Layout.fillWidth: true
+                        text: "线位 " + page.summary.trackPosText + " · 纠偏 "
+                              + page.summary.trackDiffText + " · 丢线 "
+                              + (page.summary.trackLostMs === null ? "—" : page.summary.trackLostMs + " ms")
+                              + " · 路口 " + (page.summary.trackJunctions === null
+                                                ? "—" : page.summary.trackJunctions)
+                              + " · 命中 " + (page.summary.trackActiveCount === null
+                                              ? "—" : page.summary.trackActiveCount + "/8")
+                        color: page.summary.motionState === 3 && page.summary.motionMode === 3
+                               ? Theme.Theme.error : Theme.Theme.secondary
+                        font.family: AppFonts.mono
+                        font.pointSize: 9
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: page.summary.motionMode === 3
+                        text: page.summary.motionStateText + " · " + page.summary.motionReasonText
+                              + " · 目标 " + page.summary.motionTargetText
+                              + " · 进度 " + page.summary.motionProgressText
+                              + " · 误差 " + page.summary.motionErrorText
+                        color: page.summary.motionState === 3 ? Theme.Theme.error : Theme.Theme.accent
+                        font.family: AppFonts.mono
+                        font.pointSize: 9
+                        elide: Text.ElideRight
                     }
                 }
             }

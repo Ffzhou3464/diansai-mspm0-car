@@ -1,0 +1,94 @@
+#ifdef LINE_TRACK_HOST_TEST
+#include "../line_track.h"
+
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+
+static LineTrackState make_track(float kp, float kd, float limit, uint32_t lost_ms)
+{
+    LineTrackState state;
+    const LineTrackConfig config = {
+        .kp_rpm_per_unit = kp,
+        .kd_rpm_s_per_unit = kd,
+        .max_diff_rpm = limit,
+        .lost_timeout_ms = lost_ms,
+    };
+    assert(LineTrack_Init(&state, &config));
+    return state;
+}
+
+static LineTrackResult update(LineTrackState *state, uint8_t bits, bool active_high)
+{
+    LineTrackResult result;
+    assert(LineTrack_Update(state, bits, active_high, 0.01f, &result));
+    return result;
+}
+
+static void test_active_high_low_weighted_position(void)
+{
+    LineTrackState high = make_track(1.0f, 0.0f, 100.0f, 600U);
+    LineTrackResult result = update(&high, 0x05U, true);
+    assert(result.active_mask == 0x05U && result.active_count == 2U);
+    assert(result.position_valid && fabsf(result.position + 2.5f) < 0.001f);
+
+    LineTrackState low = make_track(1.0f, 0.0f, 100.0f, 600U);
+    result = update(&low, 0xFAU, false);
+    assert(result.active_mask == 0x05U && result.active_count == 2U);
+    assert(result.position_valid && fabsf(result.position + 2.5f) < 0.001f);
+
+    result = update(&high, 0x80U, true);
+    assert(result.active_count == 1U && fabsf(result.position - 3.5f) < 0.001f);
+    assert(result.diff_rpm > 0.0f);
+    result = update(&low, 0x7FU, false);
+    assert(result.active_count == 1U && fabsf(result.position - 3.5f) < 0.001f);
+    assert(result.diff_rpm > 0.0f);
+}
+
+static void test_lost_line_memory_timeout_and_reacquire(void)
+{
+    LineTrackState state = make_track(1.0f, 1.0f, 100.0f, 100U);
+    LineTrackResult result = update(&state, 0x40U, true);
+    assert(result.position > 0.0f);
+    result = update(&state, 0U, true);
+    assert(result.active_count == 0U && result.diff_rpm > 0.0f && result.lost_ms == 10U);
+    for (unsigned i = 0U; i < 8U; ++i) result = update(&state, 0U, true);
+    assert(!result.lost_timeout && result.diff_rpm > 0.0f);
+    result = update(&state, 0U, true);
+    assert(result.lost_timeout && result.lost_ms == 100U);
+
+    result = update(&state, 0x10U, true);
+    assert(result.lost_ms == 0U && result.active_count == 1U);
+    assert(fabsf(result.diff_rpm - 0.5f) < 0.001f);
+}
+
+static void test_junction_debounce_straight_and_single_count(void)
+{
+    LineTrackState state = make_track(5.0f, 1.0f, 40.0f, 500U);
+    LineTrackResult result = update(&state, 0x3FU, true);
+    assert(result.active_count == 6U && result.junction_count == 0U);
+    assert(fabsf(result.diff_rpm) < 0.001f);
+    result = update(&state, 0x3FU, true);
+    assert(result.junction_count == 0U);
+    result = update(&state, 0x3FU, true);
+    assert(result.in_junction && result.junction_count == 1U);
+    for (unsigned i = 0U; i < 20U; ++i) result = update(&state, 0x3FU, true);
+    assert(result.junction_count == 1U && fabsf(result.diff_rpm) < 0.001f);
+
+    for (unsigned i = 0U; i < 4U; ++i) {
+        result = update(&state, 0x3CU, true);
+        assert(result.in_junction);
+    }
+    result = update(&state, 0x3CU, true);
+    assert(!result.in_junction && result.junction_count == 1U);
+}
+
+int main(void)
+{
+    test_active_high_low_weighted_position();
+    test_lost_line_memory_timeout_and_reacquire();
+    test_junction_debounce_straight_and_single_count();
+    puts("line track host tests passed");
+    return 0;
+}
+#endif

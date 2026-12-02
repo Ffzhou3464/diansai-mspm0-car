@@ -215,6 +215,8 @@ bool Motor_SpeedSetTargetsMps(float target_a_mps, float target_b_mps);
 /* Supply the latest IMU data before serving commands and the speed loop. */
 void Motor_SpeedSetHeading(float yaw_deg, float gz_dps, uint32_t sample_us,
                            uint32_t attitude_losses, bool valid);
+/* Temporarily disable automatic straight-line heading lock for line tracking. */
+void Motor_SpeedSetHeadingHoldEnabled(bool allow_heading_hold);
 
 /* 由明确的上位机启动命令触发。要求有近期有效的编码器样本。 */
 bool Motor_SpeedStart(uint32_t now_us);

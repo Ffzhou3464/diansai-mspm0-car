@@ -29,6 +29,7 @@ Item {
         return lines.filter(line => !line.startsWith("IMU,")
                                    && !line.startsWith("MPID,")
                                    && !line.startsWith("MODOM,")
+                                   && !line.startsWith("MTRK,")
                                    && !line.startsWith("GRAY "))
                      .map(line => line + "\n").join("")
     }

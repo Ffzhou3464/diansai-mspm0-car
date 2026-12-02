@@ -155,6 +155,27 @@ static void test_reverse_hold_and_running_relock(void)
     assert(sample.heading_mode == MOTOR_HEADING_LOST);
 }
 
+static void test_heading_hold_can_be_disabled_and_stop_restores_it(void)
+{
+    start_run(20.0f, 30.0f, 0.0f, 1);
+    Motor_SpeedSetHeadingHoldEnabled(false);
+    assert(Motor_SpeedSetTargets(20.0f, 20.0f));
+    MotorSpeedSample sample = update(5.0f, true, 1);
+    assert(sample.heading_mode == MOTOR_HEADING_OFF);
+    assert(sample.heading_trim_rpm == 0.0f);
+
+    Motor_SpeedStop();
+    now_us += ENCODER_SPEED_PERIOD_US;
+    Motor_SpeedSetHeading(5.0f, 0.0f, now_us, 7U, true);
+    assert(Motor_SpeedSetTargets(20.0f, 20.0f));
+    MotorSpeedSample idle_sample;
+    assert(Motor_SpeedUpdate(now_us, &idle_sample));
+    assert(Motor_SpeedStart(now_us));
+    last_keepalive_us = now_us;
+    sample = update(6.0f, true, 1);
+    assert(sample.heading_mode == MOTOR_HEADING_HOLD);
+}
+
 int main(void)
 {
     assert(Motor_Init(NULL));
@@ -162,6 +183,7 @@ int main(void)
     test_startup_trim_and_reference_limits();
     test_integral_and_conditional_anti_windup();
     test_reverse_hold_and_running_relock();
+    test_heading_hold_can_be_disabled_and_stop_restores_it();
     puts("motor heading tests passed");
     return 0;
 }

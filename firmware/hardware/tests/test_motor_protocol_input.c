@@ -16,6 +16,7 @@ static MotorSpeedConfig test_config;
 static char last_reply[192];
 static bool encoder_invert_a, encoder_invert_b;
 static bool allow_speed_start;
+static bool heading_hold_enabled = true;
 
 typedef struct {
     uint32_t words[2][MOTOR_STORE_WORDS];
@@ -211,6 +212,12 @@ void Motor_SpeedStop(void)
     test_state.running = false;
     test_state.duty_a = 0;
     test_state.duty_b = 0;
+    heading_hold_enabled = true;
+}
+
+void Motor_SpeedSetHeadingHoldEnabled(bool enabled)
+{
+    heading_hold_enabled = enabled;
 }
 
 static void receive_line(MotorTestProtocol *protocol, const char *line, uint32_t now_us, bool imu_busy)
@@ -343,7 +350,22 @@ int main(void)
     assert(test_state.target_a_rpm == 0.0f && test_state.target_b_rpm == 0.0f);
     assert(strstr(last_reply, "MCTL,1,7,STOP,OK,") == last_reply);
 
-    puts("motor protocol tests passed: empty lines, motion commands, probe actions, polarity persistence, running guards and STOP");
+    Motion_Init();
+    test_state = (MotorSpeedState){.feedback_ready = true,
+                                   .encoder_status = ENCODER_SPEED_READY};
+    Motion_SetGrayInput(0x18U, 50000U, true);
+    MotorTest_Init(&protocol, capture_line, NULL, false, false, &store);
+    receive_line(&protocol, "MCTL,1,1,TRACK,30,1800,120,1,600,2\n", 51000U, false);
+    assert(Motion_IsRunning() && test_state.running && !heading_hold_enabled);
+    assert(strstr(last_reply, "MCTL,1,1,TRACK,OK,1,1,1,0,") == last_reply);
+    receive_line(&protocol, "MCTL,1,2,TARGET,100,100\n", 52000U, false);
+    assert(strstr(last_reply, "MCTL,1,2,TARGET,ERR,7") == last_reply);
+    receive_line(&protocol, "MCTL,1,3,STOP\n", 53000U, false);
+    assert(!Motion_IsRunning() && !test_state.running && heading_hold_enabled);
+    assert(test_state.target_a_rpm == 0.0f && test_state.target_b_rpm == 0.0f);
+    assert(strstr(last_reply, "MCTL,1,3,STOP,OK,") == last_reply);
+
+    puts("motor protocol tests passed: empty lines, motion and TRACK commands, probe actions, polarity persistence, running guards and STOP");
     return 0;
 }
 #endif

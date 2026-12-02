@@ -41,10 +41,11 @@ STEP_ID_PHASES = ('', '低速基线阶段', '高 PWM 阶跃响应阶段')
 TURN_PROBE_STATES = ('空闲', '转向探测中', '方向已标定', '转向探测失败', '已中止')
 TURN_PROBE_FAILURES = ('', 'IMU 姿态失效或数据过期', '安全时间内转角不足 8°',
                        '上位机保活超时', '编码器故障', '被停止命令打断')
-MOTION_MODES = ('空闲', '定距直行', '定角转向')
+MOTION_MODES = ('空闲', '定距直行', '定角转向', '灰度循迹')
 MOTION_STATES = ('待机', '执行中', '已完成', '失败', '已中止')
 MOTION_FAILURES = ('无', 'IMU 姿态不可用或已失锁', '运动任务超时', '上位机保活超时',
-                   '编码器反馈故障', '被停止命令打断', '速度环故障')
+                   '编码器反馈故障', '被停止命令打断', '速度环故障', '循迹丢线超时',
+                   '灰度传感器不可用或数据过期')
 
 
 def uint(value):
@@ -104,6 +105,7 @@ class MotorModel(QObject):
         self.turn_probe_done_revision = 0
         self.odometry = None
         self.motion = None
+        self.track = None
         self.step_id = None
         self.step_id_models = None
         self.step_id_style_results = {}
@@ -310,12 +312,27 @@ class MotorModel(QObject):
                         raise ValueError('MMOT v1')
                     mode, state, reason = map(uint, fields[2:5])
                     target, progress, error = map(int, fields[5:8])
-                    if (mode > 2 or state > 4 or reason > 6 or
+                    if (mode > 3 or state > 4 or reason > 8 or
                             any(not -(2**31) <= value < 2**31
                                 for value in (target, progress, error))):
                         raise ValueError('MMOT range')
                     self.motion = dict(mode=mode, state=state, reason=reason,
                                        target=target, progress=progress, error=error)
+                    updated = True
+                elif raw.startswith(b'MTRK,'):
+                    fields = raw.split(b',')
+                    if len(fields) != 8 or fields[1] != b'1':
+                        raise ValueError('MTRK v1')
+                    bits_mask, active_count = map(uint, fields[2:4])
+                    position_c, diff_crpm = map(int, fields[4:6])
+                    lost_ms, junctions = map(uint, fields[6:8])
+                    if (bits_mask > 0xFF or active_count > 8 or
+                            not -(2**31) <= position_c < 2**31 or
+                            not -(2**31) <= diff_crpm < 2**31):
+                        raise ValueError('MTRK range')
+                    self.track = dict(bitsMask=bits_mask, activeCount=active_count,
+                                      positionC=position_c, diffCrpm=diff_crpm,
+                                      lostMs=lost_ms, junctions=junctions)
                     updated = True
                 elif raw.startswith(b'BOOT IMU_CAL_V1'):
                     self.new_session = True
@@ -329,6 +346,7 @@ class MotorModel(QObject):
                     self.turn_probe = None
                     self.odometry = None
                     self.motion = None
+                    self.track = None
                     self.probe_done_revision = 0
                     self.turn_probe_done_revision = 0
                     self.host_times.clear()
@@ -502,11 +520,28 @@ class MotorModel(QObject):
         motion_mode = motion.get('mode', 0)
         motion_state = motion.get('state', 0)
         motion_reason = motion.get('reason', 0)
+        track = self.track or {}
+        track_active_count = track.get('activeCount')
+        track_position = track.get('positionC')
+        if track_active_count is None:
+            track_pos_text = '等待灰度遥测'
+        elif track_active_count == 0:
+            track_pos_text = f'丢线 · 记忆 {track_position / 100:+.2f}'
+        elif track_active_count >= 6:
+            track_pos_text = f'路口 · {track_position / 100:+.2f}'
+        else:
+            direction = '偏左' if track_position < -50 else '偏右' if track_position > 50 else '居中'
+            track_pos_text = f'{track_position / 100:+.2f} · {direction}'
+        track_diff = track.get('diffCrpm')
 
         def motion_value_text(value):
             if value is None:
                 return '—'
-            return f'{value / 10:+.1f} cm' if motion_mode == 1 else f'{value / 100:+.2f}°'
+            if motion_mode == 1:
+                return f'{value / 10:+.1f} cm'
+            if motion_mode == 3:
+                return f'{value} 路口'
+            return f'{value / 100:+.2f}°'
 
         data = dict(received=self.received, lost=self.lost, invalid=self.invalid,
                     boardDropped=str(self.stats[3]) if self.stats else '—', scale=self.scale,
@@ -535,6 +570,12 @@ class MotorModel(QObject):
                     motionTargetText=motion_value_text(motion.get('target')),
                     motionProgressText=motion_value_text(motion.get('progress')),
                     motionErrorText=motion_value_text(motion.get('error')),
+                    trackBitsMask=track.get('bitsMask'),
+                    trackPosText=track_pos_text,
+                    trackDiffText='—' if track_diff is None else f'{track_diff / 100:+.2f} RPM',
+                    trackLostMs=track.get('lostMs'),
+                    trackJunctions=track.get('junctions'),
+                    trackActiveCount=track_active_count,
                     probeState=probe_state,
                     probeStateText=(DZ_PROBE_STATES[probe_state]
                                     if 0 <= probe_state < len(DZ_PROBE_STATES) else '等待死区标定'),

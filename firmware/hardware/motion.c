@@ -1,4 +1,5 @@
 #include "motion.h"
+#include "line_track.h"
 
 #include <math.h>
 #include <limits.h>
@@ -13,6 +14,8 @@
 
 static MotionOdometry odometry;
 static MotionTaskInfo task;
+static MotionTrackInfo track_info;
+static LineTrackState line_track;
 static float previous_yaw_deg;
 static bool previous_yaw_valid;
 static uint32_t started_us, timeout_us, settle_started_us;
@@ -21,6 +24,12 @@ static float move_max_speed_cms, move_max_rpm, move_start_distance_mm;
 static float turn_target_yaw_deg, turn_max_rpm, turn_start_yaw_deg;
 static uint32_t turn_start_losses;
 static bool turn_heading_invert;
+static uint32_t track_stop_junctions;
+static uint8_t latest_gray_bits;
+static uint32_t latest_gray_us;
+static bool latest_gray_available;
+static float track_base_rpm, track_rpm_limit, track_steer_sign;
+static bool track_active_high;
 
 static int32_t rounded_i32(float value)
 {
@@ -39,6 +48,7 @@ static void finish(MotionTaskState state, MotionFailure reason)
     if (task.state != MOTION_STATE_RUNNING) return;
     Motor_SpeedStop();
     set_targets_zero();
+    Motor_SpeedSetHeadingHoldEnabled(true);
     task.state = state;
     task.reason = reason;
     settling = false;
@@ -56,10 +66,18 @@ void Motion_Init(void)
 {
     memset(&odometry, 0, sizeof odometry);
     memset(&task, 0, sizeof task);
+    memset(&track_info, 0, sizeof track_info);
+    memset(&line_track, 0, sizeof line_track);
     previous_yaw_deg = 0.0f;
     previous_yaw_valid = false;
     started_us = timeout_us = settle_started_us = 0U;
     move_start_distance_mm = 0.0f;
+    track_stop_junctions = 0U;
+    latest_gray_bits = 0U;
+    latest_gray_us = 0U;
+    latest_gray_available = false;
+    track_base_rpm = track_rpm_limit = track_steer_sign = 0.0f;
+    track_active_high = true;
     settling = false;
 }
 
@@ -88,6 +106,13 @@ bool Motion_ReadTask(MotionTaskInfo *result)
 {
     if (!result) return false;
     *result = task;
+    return true;
+}
+
+bool Motion_ReadTrack(MotionTrackInfo *result)
+{
+    if (!result) return false;
+    *result = track_info;
     return true;
 }
 
@@ -167,6 +192,61 @@ bool Motion_StartTurn(int32_t delta_cdeg, uint32_t max_rpm, uint32_t now_us,
     return true;
 }
 
+bool Motion_StartTrack(uint32_t speed_cms, uint32_t kp_c, uint32_t kd_c, uint32_t flags,
+                       uint32_t lost_ms, uint32_t stop_junctions, uint32_t now_us)
+{
+    MotorSpeedState state;
+    MotorSpeedConfig config;
+    if (speed_cms < 10U || speed_cms > 100U || kp_c > 5000U || kd_c > 2000U ||
+        (flags & ~3U) != 0U || lost_ms < 100U || lost_ms > 3000U ||
+        stop_junctions > 20U || Motion_IsRunning() ||
+        !latest_gray_available || now_us - latest_gray_us > 50000U ||
+        !Motor_SpeedReadState(now_us, &state) || !Motor_SpeedReadConfig(&config) ||
+        state.running || !state.feedback_ready ||
+        state.encoder_status != ENCODER_SPEED_READY) {
+        return false;
+    }
+
+    const float circumference_cm = MOTION_PI * ((float)ENCODER_WHEEL_DIAMETER_MM / 10.0f);
+    float base_rpm = (float)speed_cms * 60.0f / circumference_cm;
+    if (base_rpm > config.pid.rpm_limit) base_rpm = config.pid.rpm_limit;
+    const LineTrackConfig track_config = {
+        .kp_rpm_per_unit = (float)kp_c / 100.0f,
+        .kd_rpm_s_per_unit = (float)kd_c / 100.0f,
+        .max_diff_rpm = fmaxf(25.0f, base_rpm * 0.85f),
+        .lost_timeout_ms = lost_ms,
+    };
+    if (!(base_rpm > 0.0f) || !LineTrack_Init(&line_track, &track_config)) return false;
+
+    Motor_SpeedSetHeadingHoldEnabled(false);
+    if (!Motor_SpeedSetTargets(base_rpm, base_rpm) || !Motor_SpeedStart(now_us)) {
+        Motor_SpeedStop();
+        set_targets_zero();
+        Motor_SpeedSetHeadingHoldEnabled(true);
+        return false;
+    }
+
+    track_info = (MotionTrackInfo){0};
+    track_base_rpm = base_rpm;
+    track_rpm_limit = config.pid.rpm_limit;
+    track_steer_sign = ((config.heading_invert ^ ((flags & 2U) != 0U)) ? -1.0f : 1.0f);
+    track_active_high = (flags & 1U) != 0U;
+    track_stop_junctions = stop_junctions;
+    settling = false;
+    timeout_us = 0U;
+    started_us = now_us;
+    task = (MotionTaskInfo){.mode = MOTION_MODE_TRACK, .state = MOTION_STATE_RUNNING,
+                            .target = (int32_t)stop_junctions};
+    return true;
+}
+
+void Motion_SetGrayInput(uint8_t gray_bits, uint32_t sample_us, bool available)
+{
+    latest_gray_bits = gray_bits;
+    latest_gray_us = sample_us;
+    latest_gray_available = available;
+}
+
 static void integrate_odometry(const MotorSpeedSample *sample, float yaw_deg, bool imu_valid)
 {
     if (sample->encoder_status != ENCODER_SPEED_READY) return;
@@ -210,8 +290,6 @@ static void update_distance(const MotorSpeedSample *sample, uint32_t now_us)
         (void)Motor_SpeedSetTargets(0.0f, 0.0f);
         if (now_us - settle_started_us >= MOVE_SETTLE_US) {
             finish(MOTION_STATE_DONE, MOTION_REASON_NONE);
-            task.progress = task.target;
-            task.error = 0;
         }
         return;
     }
@@ -235,7 +313,7 @@ static void update_distance(const MotorSpeedSample *sample, uint32_t now_us)
         }
         return;
     }
-    float speed_cms = sqrtf(2.0f * 450.0f * abs_remaining);
+    float speed_cms = sqrtf(2.0f * 450.0f * abs_remaining) / 10.0f;
     if (speed_cms > move_max_speed_cms) speed_cms = move_max_speed_cms;
     if (abs_remaining <= MOVE_CLOSE_MM) {
         speed_cms = 4.0f + (speed_cms - 4.0f) * abs_remaining / MOVE_CLOSE_MM;
@@ -276,8 +354,6 @@ static void update_turn(const MotorSpeedSample *sample, float yaw_deg, float gz_
             (void)Motor_SpeedSetTargets(0.0f, 0.0f);
         } else if (now_us - settle_started_us >= TURN_SETTLE_US) {
             finish(MOTION_STATE_DONE, MOTION_REASON_NONE);
-            task.progress = task.target;
-            task.error = 0;
         }
         return;
     }
@@ -292,8 +368,56 @@ static void update_turn(const MotorSpeedSample *sample, float yaw_deg, float gz_
     (void)Motor_SpeedSetTargets(turn_sign * output, -turn_sign * output);
 }
 
+static void update_track(const MotorSpeedSample *sample, uint8_t gray_bits, bool gray_valid)
+{
+    if (!sample->running) {
+        finish(MOTION_STATE_FAILED, motor_failure(sample));
+        return;
+    }
+    if (!gray_valid) {
+        finish(MOTION_STATE_FAILED, MOTION_REASON_GRAY_UNAVAILABLE);
+        return;
+    }
+    LineTrackResult result;
+    if (!LineTrack_Update(&line_track, gray_bits, track_active_high,
+                          (float)sample->speed.interval_us * 0.000001f, &result)) {
+        finish(MOTION_STATE_FAILED, MOTION_REASON_ENCODER_FAULT);
+        return;
+    }
+    track_info = (MotionTrackInfo){
+        .active_mask = result.active_mask,
+        .active_count = result.active_count,
+        .position = result.position,
+        .diff_rpm = result.diff_rpm,
+        .lost_ms = result.lost_ms,
+        .junction_count = result.junction_count,
+        .position_valid = result.position_valid,
+        .in_junction = result.in_junction,
+    };
+    task.progress = result.junction_count > (uint32_t)INT32_MAX
+        ? INT32_MAX : (int32_t)result.junction_count;
+    task.error = track_stop_junctions == 0U ? 0 :
+        (int32_t)track_stop_junctions - task.progress;
+
+    if (result.lost_timeout) {
+        finish(MOTION_STATE_FAILED, MOTION_REASON_LINE_LOST);
+        return;
+    }
+    if (track_stop_junctions != 0U && result.junction_count >= track_stop_junctions) {
+        finish(MOTION_STATE_DONE, MOTION_REASON_NONE);
+        return;
+    }
+
+    float target_a = track_base_rpm + track_steer_sign * result.diff_rpm;
+    float target_b = track_base_rpm - track_steer_sign * result.diff_rpm;
+    target_a = fminf(track_rpm_limit, fmaxf(-track_rpm_limit, target_a));
+    target_b = fminf(track_rpm_limit, fmaxf(-track_rpm_limit, target_b));
+    (void)Motor_SpeedSetTargets(target_a, target_b);
+}
+
 void Motion_OnSample(const MotorSpeedSample *sample, float current_yaw_deg, float gz_dps,
-                     uint32_t attitude_losses, bool imu_valid)
+                     uint32_t attitude_losses, bool imu_valid,
+                     uint8_t gray_bits, bool gray_valid)
 {
     if (!sample) return;
     const uint32_t now_us = sample->speed.time_us;
@@ -303,6 +427,8 @@ void Motion_OnSample(const MotorSpeedSample *sample, float current_yaw_deg, floa
         update_distance(sample, now_us);
     } else if (task.mode == MOTION_MODE_TURN) {
         update_turn(sample, current_yaw_deg, gz_dps, attitude_losses, imu_valid, now_us);
+    } else if (task.mode == MOTION_MODE_TRACK) {
+        update_track(sample, gray_bits, gray_valid);
     }
 }
 
@@ -310,8 +436,13 @@ void Motion_Check(uint32_t now_us, float current_yaw_deg, uint32_t attitude_loss
                   bool imu_valid)
 {
     if (!Motion_IsRunning()) return;
-    if (now_us - started_us >= timeout_us) {
+    if (task.mode != MOTION_MODE_TRACK && now_us - started_us >= timeout_us) {
         finish(MOTION_STATE_FAILED, MOTION_REASON_TIMEOUT);
+        return;
+    }
+    if (task.mode == MOTION_MODE_TRACK &&
+        (!latest_gray_available || now_us - latest_gray_us > 50000U)) {
+        finish(MOTION_STATE_FAILED, MOTION_REASON_GRAY_UNAVAILABLE);
         return;
     }
     if (task.mode == MOTION_MODE_TURN &&

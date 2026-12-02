@@ -16,13 +16,13 @@ typedef enum {
 
 typedef enum {
     UNKNOWN, STATUS, GETPID, SETPID, TARGET, START, STOP, PING, GETENC, SETENC, GETDZ, SETDZ, SAVE, GETSTORE,
-    GETSPEED, PROBEDZ, STEPID, PROBETURN, ODOMRESET, MOVE, TURN,
+    GETSPEED, PROBEDZ, STEPID, PROBETURN, ODOMRESET, MOVE, TURN, TRACK,
 } MotorTestAction;
 
 static const char *const actions[] = {
     "UNKNOWN", "STATUS", "GETPID", "SETPID", "TARGET", "START", "STOP", "PING", "GETENC", "SETENC",
     "GETDZ", "SETDZ", "SAVE", "GETSTORE", "GETSPEED", "PROBEDZ", "STEPID", "PROBETURN",
-    "ODOMRESET", "MOVE", "TURN",
+    "ODOMRESET", "MOVE", "TURN", "TRACK",
 };
 
 static bool number(const char *text, uint32_t *value)
@@ -351,6 +351,18 @@ static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction
         if (!p->imu_valid) return MCTL_FEEDBACK;
         if (!Motion_StartTurn(delta_cdeg, max_rpm, now_us, p->yaw_deg,
                               p->attitude_losses, p->imu_valid)) return MCTL_RANGE;
+    } else if (action == TRACK) {
+        uint32_t speed_cms, kp_c, kd_c, flags, lost_ms, stop_junctions;
+        if (imu_busy) return MCTL_IMU_BUSY;
+        if (state.running || Motion_IsRunning()) return MCTL_RUNNING;
+        if (!state.feedback_ready || state.encoder_status != ENCODER_SPEED_READY)
+            return MCTL_FEEDBACK;
+        if (!number(fields[4], &speed_cms) || !number(fields[5], &kp_c) ||
+            !number(fields[6], &kd_c) || !number(fields[7], &flags) ||
+            !number(fields[8], &lost_ms) || !number(fields[9], &stop_junctions))
+            return MCTL_BAD_FORMAT;
+        if (!Motion_StartTrack(speed_cms, kp_c, kd_c, flags, lost_ms,
+                               stop_junctions, now_us)) return MCTL_NOT_READY;
     } else if (action == GETPID || action == SETPID) {
         if (action == SETPID) {
             if (state.running || Motion_IsRunning()) return MCTL_RUNNING;
@@ -425,6 +437,7 @@ static void command(MotorTestProtocol *p, uint32_t now_us, bool imu_busy, bool r
     if (action == TARGET || action == STEPID || action == MOVE || action == TURN) expected = 6U;
     if (action == SETPID) expected = 10U;
     if (action == SETENC || action == SETDZ) expected = 8U;
+    if (action == TRACK) expected = 10U;
     bool valid_shape = !extra && count == expected;
     /* STOP remains effective even if its ID is stale or the reply queue is full. */
     if (action == STOP && valid_shape) {

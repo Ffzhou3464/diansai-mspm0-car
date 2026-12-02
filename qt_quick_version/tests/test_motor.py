@@ -80,6 +80,29 @@ def test_motion_telemetry_parses_and_boot_clears_motion_state():
     assert motor.summary['motionStateText'] == '待机'
 
 
+def test_track_telemetry_parses_line_state_and_boot_clears_track():
+    motor = MotorModel()
+    motor.feed(b'MTRK,1,24,2,-125,145,80,3\n'
+               b'MMOT,1,3,1,0,2,1,1\n')
+
+    summary = motor.summary
+    assert summary['motionMode'] == 3
+    assert summary['motionModeText'] == '灰度循迹'
+    assert summary['motionActive']
+    assert summary['motionTargetText'] == '2 路口'
+    assert summary['trackBitsMask'] == 24
+    assert summary['trackActiveCount'] == 2
+    assert summary['trackPosText'] == '-1.25 · 偏左'
+    assert summary['trackDiffText'] == '+1.45 RPM'
+    assert summary['trackLostMs'] == 80
+    assert summary['trackJunctions'] == 3
+
+    motor.feed(b'BOOT IMU_CAL_V1 init=0\n')
+    assert motor.summary['trackActiveCount'] is None
+    assert motor.summary['trackPosText'] == '等待灰度遥测'
+    assert motor.summary['motionStateText'] == '待机'
+
+
 def test_dual_wheel_and_heading_plot_modes_align_to_motor_time():
     motor = MotorModel()
     motor.feed(b'MHD,1,1,10000,9000,1,125,50\n')

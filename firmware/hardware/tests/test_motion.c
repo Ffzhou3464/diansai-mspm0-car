@@ -4,11 +4,15 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 static MotorSpeedConfig config;
 static MotorSpeedState motor_state;
 static float target_a, target_b;
 static float start_a, start_b;
+static bool heading_hold_enabled = true;
+static uint8_t test_gray_bits = 0x18U;
+static bool test_gray_valid = true;
 
 bool Motor_SpeedReadState(uint32_t now_us, MotorSpeedState *state)
 {
@@ -55,6 +59,12 @@ bool Motor_SpeedStart(uint32_t now_us)
 void Motor_SpeedStop(void)
 {
     motor_state.running = false;
+    heading_hold_enabled = true;
+}
+
+void Motor_SpeedSetHeadingHoldEnabled(bool enabled)
+{
+    heading_hold_enabled = enabled;
 }
 
 static void setup(void)
@@ -68,6 +78,9 @@ static void setup(void)
                                     .encoder_status = ENCODER_SPEED_READY};
     target_a = target_b = 0.0f;
     start_a = start_b = 0.0f;
+    heading_hold_enabled = true;
+    test_gray_bits = 0x18U;
+    test_gray_valid = true;
     Motion_Init();
 }
 
@@ -81,7 +94,7 @@ static void sample(uint32_t time_us, int32_t delta_a, int32_t delta_b,
         .running = motor_state.running,
         .fault = motor_state.fault,
     };
-    Motion_OnSample(&current, yaw, gz, losses, imu_valid);
+    Motion_OnSample(&current, yaw, gz, losses, imu_valid, test_gray_bits, test_gray_valid);
 }
 
 static void test_odometry_integrates_and_resets(void)
@@ -120,7 +133,7 @@ static void run_move(int32_t target)
     assert(start_a == start_b && start_a != 0.0f);
     assert((target > 0 && start_a > 0.0f) || (target < 0 && start_a < 0.0f));
     uint32_t now = 10000U;
-    const int32_t step = target > 0 ? 24 : -24;
+    const int32_t step = target > 0 ? 25 : -25;
     for (unsigned i = 0; i < 300U && Motion_IsRunning(); ++i, now += 10000U) {
         if (target_a == 0.0f) break;
         sample(now, step, step, 0.0f, 0.0f, 0U, true);
@@ -133,7 +146,9 @@ static void run_move(int32_t target)
     }
     MotionTaskInfo task;
     assert(Motion_ReadTask(&task));
-    assert(task.state == MOTION_STATE_DONE && task.error == 0);
+    assert(task.state == MOTION_STATE_DONE);
+    assert(task.error != 0 && abs(task.error) <= 12);
+    assert(abs(task.progress + task.error - task.target) <= 1);
     assert(!motor_state.running && target_a == 0.0f && target_b == 0.0f);
 }
 
@@ -156,12 +171,15 @@ static void run_turn(bool invert, int32_t target_cdeg)
     for (int step = 1; step <= 9; ++step, now += 10000U) {
         sample(now, 0, 0, target_deg * (float)step / 9.0f, 1.0f, 4U, true);
     }
+    const float stopped_yaw = target_deg - (target_cdeg > 0 ? 0.75f : -0.75f);
     for (unsigned i = 0; i < 16U && Motion_IsRunning(); ++i, now += 10000U) {
-        sample(now, 0, 0, target_deg, 0.0f, 4U, true);
+        sample(now, 0, 0, stopped_yaw, 0.0f, 4U, true);
     }
     MotionTaskInfo task;
     assert(Motion_ReadTask(&task));
-    assert(task.state == MOTION_STATE_DONE && task.error == 0);
+    assert(task.state == MOTION_STATE_DONE);
+    assert(abs(task.error) >= 70 && abs(task.error) <= 80);
+    assert(abs(task.progress + task.error - task.target) <= 1);
     assert(!motor_state.running && target_a == 0.0f && target_b == 0.0f);
 }
 
@@ -211,6 +229,111 @@ static void test_stop_and_timeout(void)
     assert(task.state == MOTION_STATE_FAILED && task.reason == MOTION_REASON_ENCODER_FAULT);
 }
 
+static void run_track_polarity(bool heading_invert, bool invert_steer)
+{
+    setup();
+    config.heading_invert = heading_invert;
+    Motion_SetGrayInput(0x18U, 0U, true);
+    const uint32_t flags = 1U | (invert_steer ? 2U : 0U);
+    assert(Motion_StartTrack(30U, 1000U, 0U, flags, 600U, 0U, 0U));
+    assert(!heading_hold_enabled);
+    assert(fabsf(start_a - start_b) < 0.001f);
+
+    test_gray_bits = 0x80U;
+    sample(10000U, 0, 0, 0.0f, 0.0f, 0U, false);
+    const float wheel_difference = target_a - target_b;
+    const bool flip = heading_invert ^ invert_steer;
+    assert((wheel_difference > 0.0f) == !flip);
+    assert(fabsf(wheel_difference) > 1.0f);
+
+    Motion_Abort(MOTION_REASON_STOPPED);
+    MotionTaskInfo task;
+    assert(Motion_ReadTask(&task));
+    assert(task.state == MOTION_STATE_ABORTED && task.reason == MOTION_REASON_STOPPED);
+    assert(heading_hold_enabled && !motor_state.running);
+    assert(target_a == 0.0f && target_b == 0.0f);
+}
+
+static void test_track_steering_and_heading_hold_gate(void)
+{
+    run_track_polarity(false, false);
+    run_track_polarity(false, true);
+    run_track_polarity(true, false);
+    run_track_polarity(true, true);
+}
+
+static void test_track_lost_line_memory_and_timeout(void)
+{
+    setup();
+    Motion_SetGrayInput(0x80U, 0U, true);
+    assert(Motion_StartTrack(30U, 1000U, 0U, 1U, 100U, 0U, 0U));
+    test_gray_bits = 0x80U;
+    sample(10000U, 0, 0, 0.0f, 0.0f, 0U, false);
+    const float remembered_difference = target_a - target_b;
+    assert(remembered_difference > 0.0f);
+
+    test_gray_bits = 0U;
+    for (uint32_t now = 20000U; now <= 110000U && Motion_IsRunning(); now += 10000U)
+        sample(now, 0, 0, 0.0f, 0.0f, 0U, false);
+    MotionTaskInfo task;
+    assert(Motion_ReadTask(&task));
+    assert(task.state == MOTION_STATE_FAILED && task.reason == MOTION_REASON_LINE_LOST);
+    assert(heading_hold_enabled && !motor_state.running);
+    assert(target_a == 0.0f && target_b == 0.0f);
+}
+
+static void test_track_junction_debounce_and_auto_stop(void)
+{
+    setup();
+    Motion_SetGrayInput(0x18U, 0U, true);
+    assert(Motion_StartTrack(30U, 1000U, 0U, 1U, 600U, 2U, 0U));
+    uint32_t now = 10000U;
+    test_gray_bits = 0x3FU;
+    for (unsigned i = 0; i < 6U; ++i, now += 10000U)
+        sample(now, 0, 0, 0.0f, 0.0f, 0U, false);
+    MotionTrackInfo track;
+    assert(Motion_ReadTrack(&track));
+    assert(track.active_count == 6U && track.junction_count == 1U && track.in_junction);
+    assert(fabsf(track.diff_rpm) < 0.001f);
+    assert(fabsf(target_a - target_b) < 0.001f);
+    assert(Motion_IsRunning());
+
+    test_gray_bits = 0x3CU;
+    for (unsigned i = 0; i < 5U; ++i, now += 10000U)
+        sample(now, 0, 0, 0.0f, 0.0f, 0U, false);
+    assert(Motion_ReadTrack(&track) && !track.in_junction);
+
+    test_gray_bits = 0x3FU;
+    for (unsigned i = 0; i < 3U && Motion_IsRunning(); ++i, now += 10000U)
+        sample(now, 0, 0, 0.0f, 0.0f, 0U, false);
+    MotionTaskInfo task;
+    assert(Motion_ReadTask(&task));
+    assert(task.state == MOTION_STATE_DONE && task.progress == 2 && task.error == 0);
+    assert(heading_hold_enabled && !motor_state.running);
+}
+
+static void test_track_requires_fresh_gray(void)
+{
+    setup();
+    assert(!Motion_StartTrack(30U, 1000U, 100U, 1U, 600U, 0U, 0U));
+    Motion_SetGrayInput(0x18U, 0U, true);
+    assert(!Motion_StartTrack(30U, 1000U, 100U, 1U, 600U, 0U, 50001U));
+}
+
+static void test_distance_braking_speed_units(void)
+{
+    setup();
+    assert(Motion_StartMove(1000, 100U, 0U));
+    sample(10000U, 4650, 4650, 0.0f, 0.0f, 0U, true);
+    const float remaining_mm = 1000.0f - 4650.0f *
+        (3.14159265358979323846f * 65.0f / 1000.0f);
+    const float expected_cms = sqrtf(2.0f * 450.0f * remaining_mm) / 10.0f;
+    const float actual_cms = target_a *
+        (3.14159265358979323846f * 6.5f) / 60.0f;
+    assert(fabsf(expected_cms - 21.2f) < 0.2f);
+    assert(fabsf(actual_cms - expected_cms) < 0.2f);
+}
+
 int main(void)
 {
     test_odometry_integrates_and_resets();
@@ -218,6 +341,11 @@ int main(void)
     test_turn_four_sign_combinations();
     test_turn_rejects_unavailable_imu_and_aborts_on_loss();
     test_stop_and_timeout();
+    test_track_steering_and_heading_hold_gate();
+    test_track_lost_line_memory_and_timeout();
+    test_track_junction_debounce_and_auto_stop();
+    test_track_requires_fresh_gray();
+    test_distance_braking_speed_units();
     puts("motion host tests passed");
     return 0;
 }

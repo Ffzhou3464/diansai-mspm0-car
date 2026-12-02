@@ -290,6 +290,23 @@ class MotorControlModel(QObject):
             return
         self.issue('TURN', (delta_cdeg, max_rpm))
 
+    @Slot(int, float, float, bool, bool, int, int)
+    def startLineTrack(self, speed_cms, kp, kd, active_high, invert_steer,
+                       lost_ms, stop_junctions):
+        if not self.view['canRunMotion']:
+            return
+        try:
+            if not 10 <= speed_cms <= 100 or not 100 <= lost_ms <= 3000 or \
+                    not 0 <= stop_junctions <= 20:
+                raise ValueError('track range')
+            kp_c = scaled(str(kp), 100, 0, 5000)
+            kd_c = scaled(str(kd), 100, 0, 2000)
+        except (DecimalException, ValueError):
+            self.bad_input()
+            return
+        flags = (1 if active_high else 0) | (2 if invert_steer else 0)
+        self.issue('TRACK', (speed_cms, kp_c, kd_c, flags, lost_ms, stop_junctions))
+
     @Slot()
     def resetOdometry(self):
         if self.view['canRunMotion']:
@@ -652,7 +669,8 @@ class MotorControlModel(QObject):
             if action == 'GETDZ' and code == 4:
                 self.deadzone = None
                 self.message = '板端尚未提供共享 PID / 死区接口'
-            if action in ('START', 'STOP', 'PROBEDZ', 'STEPID', 'PROBETURN'):
+            if action in ('START', 'STOP', 'PROBEDZ', 'STEPID', 'PROBETURN',
+                          'MOVE', 'TURN', 'TRACK'):
                 self.board = None
             self.changed.emit()
             return
@@ -694,7 +712,8 @@ class MotorControlModel(QObject):
             self.message = '停止回包未确认待机与零输出，请查询设备状态'
             self.changed.emit()
             return
-        if action in ('START', 'PROBEDZ', 'STEPID', 'PROBETURN', 'MOVE', 'TURN') and self.board['run']:
+        if action in ('START', 'PROBEDZ', 'STEPID', 'PROBETURN',
+                      'MOVE', 'TURN', 'TRACK') and self.board['run']:
             self.heartbeat = True
             self.start_ack_at = time.monotonic()
             self.next_ping = self.start_ack_at + .1
@@ -723,6 +742,9 @@ class MotorControlModel(QObject):
         elif action in ('MOVE', 'TURN'):
             self.message = ('运动任务已启动 · 保活已开启' if self.board['run'] else
                             '运动任务回包未确认驱动已使能，请查询设备状态')
+        elif action == 'TRACK':
+            self.message = ('灰度循迹已启动 · 保活已开启' if self.board['run'] else
+                            '循迹回包未确认驱动已使能，请查询设备状态')
         elif action == 'PROBETURN':
             self.message = '航向极性探测进行中 · 保活已开启'
         elif action == 'STOP':

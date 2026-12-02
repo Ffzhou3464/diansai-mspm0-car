@@ -10,6 +10,7 @@ def test_serial_terminal_filters_only_display_lines_and_keeps_high_rate_options(
     assert 'line.startsWith("IMU,")' in serial
     assert 'line.startsWith("MPID,")' in serial
     assert 'line.startsWith("MODOM,")' in serial
+    assert 'line.startsWith("MTRK,")' in serial
     assert 'line.startsWith("GRAY ")' in serial
     assert "page.pendingText += page.filterDisplayChunk(text)" in serial
     assert "const cut = Math.max(0, plain.length - 80000)" in serial
@@ -206,11 +207,25 @@ def test_motion_page_and_navigation_bindings_exist():
     assert "serialModel.motor.summary.motionActive" in sidebar
     for name in ("motionEmergencyStopButton", "odometryResetButton", "attitudeResetButton",
                  "moveDistanceInput", "moveSpeedInput", "turnAngleInput", "turnRpmInput",
-                 "openGrayscalePageButton"):
+                 "openGrayscalePageButton", "trackSpeedInput", "trackKpInput", "trackKdInput",
+                 "trackLostInput", "trackJunctionInput", "startLineTrackButton",
+                 "trackActiveHighCheckBox", "trackInvertSteerCheckBox",
+                 "lineTrackTelemetryText"):
         assert f'objectName: "{name}"' in motion
     assert 'sequence: "Space"' in motion
     assert "serialModel.motorControl.startMoveDistance" in motion
     assert "serialModel.motorControl.startTurnAngle" in motion
+    assert "serialModel.motorControl.startLineTrack" in motion
+    assert "page.grayscale.status === \"live\"" in motion
+    assert "serialModel.grayscale.activeHigh" in motion
+    assert "trackLostInput.activeFocus" in motion
+    assert "trackJunctionInput.activeFocus" in motion
+    assert 'text: "慢速调试 25 cm/s"' in motion
+    assert 'text: "运行至 1 路口"' in motion
+    assert 'text: "运行至 2 路口"' in motion
+    assert "page.summary.trackPosText" in motion
+    assert "page.summary.trackDiffText" in motion
+    assert "page.summary.motionReasonText" in motion
     assert "summary.motionErrorText" in motion
 
 

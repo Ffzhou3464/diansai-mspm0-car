@@ -125,6 +125,44 @@ def test_turn_command_encodes_centidegrees_and_starts_heartbeat(tmp_path):
     assert motor.view['heartbeat'] and worker._motor_ping
 
 
+def test_line_track_command_encodes_options_and_keeps_heartbeat_until_motion_ends(tmp_path):
+    worker, motor = ready_link(tmp_path)
+    motor.board['enc'] = 1
+    sent = []
+    worker._send_bytes = sent.append
+
+    motor.startLineTrack(30, 18.0, 1.2, True, True, 600, 2)
+    worker._send_motor_request()
+    assert sent[-1].endswith(b',TRACK,30,1800,120,3,600,2\n')
+    reply(motor, 'TRACK', 'OK,1,1,1,0,2000,2000,0,0,500')
+    assert motor.view['heartbeat'] and worker._motor_ping
+
+    motor.start_ack_at = time.monotonic() - .2
+    motor.observe({'run': 0, 'enc': 1, 'fault': 0}, motion_active=True)
+    assert motor.view['heartbeat'] and worker._motor_ping
+    assert not motor.view['canTarget'] and not motor.view['canTune']
+
+    motor.observe({'run': 0, 'enc': 1, 'fault': 0}, motion_active=False)
+    assert not motor.view['heartbeat'] and not worker._motor_ping
+
+
+def test_line_track_requires_ready_encoder_and_rejects_bad_ranges(tmp_path):
+    worker, motor = ready_link(tmp_path)
+    previous_command = worker._motor_command
+    motor.startLineTrack(30, 18.0, 1.2, True, False, 600, 0)
+    assert motor.pending is None
+    assert worker._motor_command == previous_command
+
+    motor.board['enc'] = 1
+    motor.startLineTrack(101, 18.0, 1.2, True, False, 600, 0)
+    assert motor.pending is None
+    assert worker._motor_command == previous_command
+
+    motor.startLineTrack(30, 18.0, 1.2, False, False, 600, 1)
+    assert motor.pending is not None and motor.pending[1] == 'TRACK'
+    assert worker._motor_command[0].endswith(b',TRACK,30,1800,120,0,600,1\n')
+
+
 def test_sync_encoder_and_store_reads_sequentially(tmp_path):
     worker, motor = ready_link(tmp_path)
     assert motor.syncEncoderAndStore()

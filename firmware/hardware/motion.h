@@ -7,6 +7,7 @@ typedef enum {
     MOTION_MODE_IDLE = 0,
     MOTION_MODE_DISTANCE = 1,
     MOTION_MODE_TURN = 2,
+    MOTION_MODE_TRACK = 3,
 } MotionMode;
 
 typedef enum {
@@ -25,6 +26,8 @@ typedef enum {
     MOTION_REASON_ENCODER_FAULT = 4,
     MOTION_REASON_STOPPED = 5,
     MOTION_REASON_MOTOR_FAULT = 6,
+    MOTION_REASON_LINE_LOST = 7,
+    MOTION_REASON_GRAY_UNAVAILABLE = 8,
 } MotionFailure;
 
 typedef struct {
@@ -45,16 +48,32 @@ typedef struct {
     int32_t error;
 } MotionTaskInfo;
 
+typedef struct {
+    uint8_t active_mask;
+    uint8_t active_count;
+    float position;
+    float diff_rpm;
+    uint32_t lost_ms;
+    uint32_t junction_count;
+    bool position_valid;
+    bool in_junction;
+} MotionTrackInfo;
+
 void Motion_Init(void);
 bool Motion_ResetOdometry(float current_yaw_deg, bool yaw_valid);
 bool Motion_ReadOdometry(MotionOdometry *odometry);
 bool Motion_ReadTask(MotionTaskInfo *task);
+bool Motion_ReadTrack(MotionTrackInfo *track);
 
 bool Motion_StartMove(int32_t distance_mm, uint32_t max_speed_cms, uint32_t now_us);
 bool Motion_StartTurn(int32_t delta_cdeg, uint32_t max_rpm, uint32_t now_us,
                       float current_yaw_deg, uint32_t attitude_losses, bool imu_valid);
+bool Motion_StartTrack(uint32_t speed_cms, uint32_t kp_c, uint32_t kd_c, uint32_t flags,
+                       uint32_t lost_ms, uint32_t stop_junctions, uint32_t now_us);
+void Motion_SetGrayInput(uint8_t gray_bits, uint32_t sample_us, bool available);
 void Motion_OnSample(const MotorSpeedSample *sample, float current_yaw_deg, float gz_dps,
-                     uint32_t attitude_losses, bool imu_valid);
+                     uint32_t attitude_losses, bool imu_valid,
+                     uint8_t gray_bits, bool gray_valid);
 void Motion_Check(uint32_t now_us, float current_yaw_deg, uint32_t attitude_losses,
                   bool imu_valid);
 bool Motion_IsRunning(void);

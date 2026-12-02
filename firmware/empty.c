@@ -52,6 +52,9 @@ static void motion_telemetry_service(uint32_t now, char *line, uint16_t capacity
 {
     static MotionTaskInfo reported_task;
     static uint32_t last_task_us, last_odom_us, reported_odom_revision;
+    static MotionTaskState reported_track_state;
+    static uint32_t reported_track_junctions, last_track_us;
+    static bool have_track_report;
     MotionTaskInfo task;
     MotionOdometry odometry;
     if (Motion_ReadTask(&task) && Motion_ReadOdometry(&odometry)) {
@@ -79,6 +82,34 @@ static void motion_telemetry_service(uint32_t now, char *line, uint16_t capacity
             if (send_formatted(false, line, capacity, n) == 0) {
                 reported_odom_revision = odometry.revision;
                 last_odom_us = now;
+            }
+        }
+
+        MotionTrackInfo track;
+        if (Motion_ReadTrack(&track)) {
+            const bool is_track = task.mode == MOTION_MODE_TRACK;
+            const bool track_state_changed = is_track &&
+                (!have_track_report || task.state != reported_track_state);
+            const bool junction_changed = is_track &&
+                track.junction_count != reported_track_junctions;
+            const bool terminal = is_track && task.state != MOTION_STATE_RUNNING &&
+                (!have_track_report || reported_track_state == MOTION_STATE_RUNNING);
+            const bool periodic = is_track && task.state == MOTION_STATE_RUNNING &&
+                now - last_track_us >= 100000U;
+            if (track_state_changed || junction_changed || terminal || periodic) {
+                if (tx.low_count < IMU_TX_LOW_SLOTS) {
+                    const int n = snprintf(line, capacity, "MTRK,1,%u,%u,%ld,%ld,%lu,%lu\n",
+                        (unsigned)track.active_mask, (unsigned)track.active_count,
+                        scaled_motion(track.position, 100.0f),
+                        scaled_motion(track.diff_rpm, 100.0f),
+                        (unsigned long)track.lost_ms, (unsigned long)track.junction_count);
+                    if (send_formatted(false, line, capacity, n) == 0) {
+                        reported_track_state = task.state;
+                        reported_track_junctions = track.junction_count;
+                        last_track_us = now;
+                        have_track_report = true;
+                    }
+                }
             }
         }
     }
@@ -176,8 +207,9 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
     const bool imu_valid = imu.ready && imu.calibrated && imu.attitude_valid &&
                            imu.euler_cache_valid &&
                            imu.calibration_state != IMU_CAL_SAMPLING;
+    const bool gray_valid = latest_gray_valid && (uint32_t)(now - latest_gray_us) <= 50000U;
     Motion_OnSample(&sample, imu.yaw_continuous_deg, imu.gyro_dps[2],
-                    imu.attitude_losses, imu_valid);
+                    imu.attitude_losses, imu_valid, latest_gray_bits, gray_valid);
     motion_telemetry_service(now, line, capacity);
     MotorDeadzoneProbeInfo probe;
     const bool have_probe = Motor_DeadzoneProbeRead(&probe);
@@ -477,6 +509,7 @@ int main(void)
             latest_gray_us = gray_now;
             latest_gray_valid = true;
         }
+        Motion_SetGrayInput(latest_gray_bits, latest_gray_us, latest_gray_valid);
         if (latest_gray_valid && (uint32_t)(now - last_gray_report) >= 50000U) {
             last_gray_report = now;
             if (tx.low_count < IMU_TX_LOW_SLOTS) {

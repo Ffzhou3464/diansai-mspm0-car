@@ -318,6 +318,7 @@ static uint32_t last_host_us;
 static MotorSpeedFault speed_fault;
 static MotorSpeedSample latest_speed;
 static bool speed_initialized, speed_running;
+static bool heading_hold_enabled = true;
 
 static struct {
     float yaw_deg, gz_dps;
@@ -444,6 +445,7 @@ bool Motor_SpeedInit(const MotorSpeedConfig *config, uint32_t now_us)
     speed_fault = MOTOR_SPEED_FAULT_NONE;
     heading_mode = MOTOR_HEADING_OFF;
     heading_integral = 0.0f;
+    heading_hold_enabled = true;
     deadzone_probe = (MotorDeadzoneProbeInfo){.state = MOTOR_DZ_PROBE_IDLE};
     deadzone_progress = 0;
     deadzone_zero_frames = deadzone_limit_periods = 0U;
@@ -716,7 +718,7 @@ static int target_direction(float target)
 
 static bool heading_can_hold(float a, float b)
 {
-    return a != 0.0f && a == b;
+    return heading_hold_enabled && a != 0.0f && a == b;
 }
 
 void Motor_SpeedSetHeading(float yaw_deg, float gz_dps, uint32_t sample_us,
@@ -727,6 +729,11 @@ void Motor_SpeedSetHeading(float yaw_deg, float gz_dps, uint32_t sample_us,
     heading.sample_us = sample_us;
     heading.attitude_losses = attitude_losses;
     heading.valid = valid;
+}
+
+void Motor_SpeedSetHeadingHoldEnabled(bool allow_heading_hold)
+{
+    heading_hold_enabled = allow_heading_hold;
 }
 
 static bool heading_is_fresh(uint32_t now_us)
@@ -844,6 +851,7 @@ void Motor_SpeedStop(void)
     pid_b = (SpeedPid){0};
     heading_integral = 0.0f;
     heading_mode = MOTOR_HEADING_OFF;
+    heading_hold_enabled = true;
 }
 
 static void speed_stop_with_fault(MotorSpeedFault fault)
