@@ -213,6 +213,7 @@ def test_motion_page_and_navigation_bindings_exist():
     sidebar = (QML / "components" / "SideBar.qml").read_text(encoding="utf-8")
     motion = (QML / "pages" / "MotionPage.qml").read_text(encoding="utf-8")
     motor = (QML / "pages" / "MotorPage.qml").read_text(encoding="utf-8")
+    dialog = (QML / "pages" / "MotorConfigDialog.qml").read_text(encoding="utf-8")
     assert 'objectName: "motionPageShortcut"' in main
     assert "MotionPage {" in main
     assert 'objectName: "motionNavigation"' in sidebar
@@ -236,7 +237,13 @@ def test_motion_page_and_navigation_bindings_exist():
     assert "page.controls.message" in motion
     assert 'validator: IntValidator { bottom: 3; top: 100 }' in motion
     assert 'text: "自适应 PID"' in motion
-    assert 'trackKp || "8.0"' in motion and 'trackKd || "0.8"' in motion
+    assert 'trackKp || "12.0"' in motion and 'trackKd || "1.0"' in motion
+    assert 'text: "JGA25 11线 (422)"' in dialog
+    assert 'text: "JGA25 13线 (499)"' in dialog
+    assert 'text: "MG370 32:1 (1664)"' in dialog
+    assert dialog.count('cprA.text = "422"') == 1 and dialog.count('cprB.text = "422"') == 1
+    assert dialog.count('cprA.text = "499"') == 1 and dialog.count('cprB.text = "499"') == 1
+    assert dialog.count('cprA.text = "1664"') == 1 and dialog.count('cprB.text = "1664"') == 1
     assert "calibrateEncoderByDistance" in motion
     assert "actualDistanceInput.activeFocus" in motion
     assert 'adaptive: trackAdaptive.checked' in motion

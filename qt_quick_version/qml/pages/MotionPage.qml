@@ -769,7 +769,7 @@ Item {
                             id: trackKpInput
                             objectName: "trackKpInput"
                             Layout.preferredWidth: 72
-                            text: String(serialModel.uiSettings.trackKp || "8.0")
+                            text: String(serialModel.uiSettings.trackKp || "12.0")
                             placeholderText: "0～50"
                             validator: DoubleValidator { bottom: 0; top: 50; decimals: 2 }
                             onTextEdited: serialModel.saveUiSetting("trackKp", text)
@@ -780,7 +780,7 @@ Item {
                             id: trackKdInput
                             objectName: "trackKdInput"
                             Layout.preferredWidth: 72
-                            text: String(serialModel.uiSettings.trackKd || "0.8")
+                            text: String(serialModel.uiSettings.trackKd || "1.0")
                             placeholderText: "0～20"
                             validator: DoubleValidator { bottom: 0; top: 20; decimals: 2 }
                             onTextEdited: serialModel.saveUiSetting("trackKd", text)

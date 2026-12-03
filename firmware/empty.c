@@ -31,11 +31,11 @@ static bool latest_gray_valid;
 
 static int send_formatted(bool high, const char *line, size_t capacity, int length);
 
-/* WHEELTEC MG370 Hall: 13 pulses per motor shaft turn, x4, 32:1 gearbox. */
-#define MG370_COUNTS_PER_REV (13U * 4U * 32U)
+/* JGA25-370 6V 620RPM (9.6:1): default output-shaft encoder count is 422 CPR. */
+#define DEFAULT_COUNTS_PER_REV 422U
 static const MotorSpeedConfig motor_speed_config = {
-    .encoder = {MG370_COUNTS_PER_REV, MG370_COUNTS_PER_REV, ENCODER_SPEED_FILTER_DEFAULT_US},
-    .pid = {.kp = 2.0f, .ki = 6.0f, .duty_limit = MOTOR_MAX_DUTY,
+    .encoder = {DEFAULT_COUNTS_PER_REV, DEFAULT_COUNTS_PER_REV, ENCODER_SPEED_FILTER_DEFAULT_US},
+    .pid = {.kp = 2.0f, .ki = 6.0f, .duty_limit = 700U,
             .rpm_limit = MOTOR_MAX_TARGET_CRPM / 100.0f},
     /* 台架起始值，正反转最小有效占空比分别实测后设定。 */
     .deadzone = {.a_forward = 50, .a_reverse = 50, .b_forward = 50, .b_reverse = 50},

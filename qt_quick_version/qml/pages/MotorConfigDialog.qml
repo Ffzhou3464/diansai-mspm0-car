@@ -618,6 +618,32 @@ Dialog {
                 }
                 RowLayout {
                     ThemedButton {
+                        text: "JGA25 11线 (422)"
+                        onClicked: {
+                            cprA.text = "422"
+                            cprB.text = "422"
+                            dialog.draftsDirty = true
+                        }
+                    }
+                    ThemedButton {
+                        text: "JGA25 13线 (499)"
+                        onClicked: {
+                            cprA.text = "499"
+                            cprB.text = "499"
+                            dialog.draftsDirty = true
+                        }
+                    }
+                    ThemedButton {
+                        text: "MG370 32:1 (1664)"
+                        onClicked: {
+                            cprA.text = "1664"
+                            cprB.text = "1664"
+                            dialog.draftsDirty = true
+                        }
+                    }
+                }
+                RowLayout {
+                    ThemedButton {
                         id: encoderApplyButton
                         text: persistOnApply.enabled && persistOnApply.checked ? "应用编码器并保存" : "应用编码器配置"
                         enabled: dialog.controls.canEdit && dialog.controls.encoder.length === 8

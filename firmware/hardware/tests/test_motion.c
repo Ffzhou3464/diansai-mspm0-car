@@ -379,7 +379,7 @@ static void test_track_low_speed_flags_and_adaptive_scaling(void)
     const float base_rpm = 15.0f * 60.0f /
         (3.14159265358979323846f * 6.5f);
     assert(fabsf((target_a + target_b) * 0.5f - base_rpm * 0.60f) < 0.02f);
-    assert(fabsf(fabsf(target_a - target_b) - 25.3512f) < 0.03f);
+    assert(fabsf(fabsf(target_a - target_b) - 32.96256f) < 0.03f);
 }
 
 static void test_track_full_active_times_out_and_stops(void)

@@ -125,7 +125,7 @@ bool LineTrack_Update(LineTrackState *state, uint8_t gray_bits, bool active_high
         float kp_eff = state->config.kp_rpm_per_unit;
         float kd_eff = state->config.kd_rpm_s_per_unit;
         if (state->config.adaptive) {
-            const float speed_ratio = clamp(state->config.speed_cms / 30.0f, 0.30f, 1.50f);
+            const float speed_ratio = clamp(state->config.speed_cms / 30.0f, 0.65f, 1.50f);
             const float norm_err = clamp(fabsf(position) / 3.5f, 0.0f, 1.0f);
             const int8_t position_sign = position > 0.0f ? 1 : position < 0.0f ? -1 : 0;
             const bool crossed = position_sign != 0 && state->adaptive_prev_sign != 0 &&

@@ -151,10 +151,10 @@ static void test_adaptive_gain_and_speed_scale(void)
 static void test_adaptive_speed_scheduling_and_gain_bounds(void)
 {
     LineTrackState slow = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
-    slow.config.speed_cms = 15.0f;
+    slow.config.speed_cms = 8.0f;
     LineTrackResult result = update(&slow, 0x01U, true);
     assert(fabsf(result.speed_scale - 0.60f) < 0.001f);
-    assert(fabsf(result.diff_rpm + 12.6756f) < 0.02f);
+    assert(fabsf(result.diff_rpm + 16.47828f) < 0.02f);
 
     LineTrackState invalid = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
     invalid.config.speed_cms = 2.0f;

@@ -41,3 +41,5 @@ def test_ui_settings_corrupt_profile_falls_back_to_defaults(tmp_path):
     settings = UiSettings(path)
 
     assert settings.values["turnRpm"] == "35"
+    assert settings.values["trackKp"] == "12.0"
+    assert settings.values["trackKd"] == "1.0"
