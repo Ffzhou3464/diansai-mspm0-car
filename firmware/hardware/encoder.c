@@ -249,7 +249,7 @@ static uint32_t previous_us;
 static float fast_rpm_1, fast_rpm_2;
 static bool speed_initialized;
 
-#define SPEED_WINDOW_SAMPLES 10U
+#define SPEED_WINDOW_SAMPLES 4U
 
 typedef struct {
     uint32_t time_us;
@@ -325,7 +325,7 @@ EncoderSpeedStatus Encoder_SpeedUpdate(uint32_t now_us, EncoderSpeedSample *samp
         return ENCODER_SPEED_READY;
     }
 
-    /* The window spans ten samples. Keep it primed at rest to avoid amplifying the first edge. */
+    /* Keep the short low-speed window primed at rest to avoid amplifying the first edge. */
     SpeedPoint oldest = speed_window[window_size == SPEED_WINDOW_SAMPLES ? window_next : 0U];
     uint32_t window_us = now_us - oldest.time_us;
     if (window_us < SPEED_WINDOW_SAMPLES * ENCODER_SPEED_PERIOD_US) {

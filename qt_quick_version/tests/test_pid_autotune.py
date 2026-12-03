@@ -82,6 +82,10 @@ def test_imc_styles_are_monotonic_and_shared_gain_is_conservative():
         assert result['ki'] == round(min(result['ki_a'], result['ki_b']), 3)
         assert result['kd'] == 0.0
         assert '差异超过 25%' in result['warning']
+    assert results['balanced']['lambda_a'] == pytest.approx(max(1.2 * model_a.tau, 3.0 * model_a.L))
+    assert results['balanced']['lambda_b'] == pytest.approx(max(1.2 * model_b.tau, 3.0 * model_b.L))
+    assert results['conservative']['lambda_a'] == pytest.approx(max(1.6 * model_a.tau, 3.5 * model_a.L))
+    assert results['conservative']['lambda_b'] == pytest.approx(max(1.6 * model_b.tau, 3.5 * model_b.L))
 
     capped = compute_imc_pi(
         FopdtModel('a', 0.001, 5.0, 1.0, 0, 1, 100, 260),

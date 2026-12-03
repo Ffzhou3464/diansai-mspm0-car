@@ -133,13 +133,13 @@ bool LineTrack_Update(LineTrackState *state, uint8_t gray_bits, bool active_high
                 fabsf(state->previous_position) >= 0.5f;
             if (crossed) {
                 state->oscillation_level = clamp(state->oscillation_level + 0.35f, 0.0f, 1.0f);
-                state->adaptive_gain = fmaxf(0.50f, state->adaptive_gain - 0.12f);
+                state->adaptive_gain = fmaxf(0.65f, state->adaptive_gain - 0.12f);
             } else {
                 state->oscillation_level = fmaxf(0.0f,
                     state->oscillation_level - dt_s / 0.40f);
             }
             if (!crossed && state->oscillation_level < 0.20f && fabsf(position) >= 1.2f) {
-                state->adaptive_gain = fminf(1.60f,
+                state->adaptive_gain = fminf(1.35f,
                     state->adaptive_gain + 0.60f * dt_s);
             } else if (fabsf(position) < 0.5f) {
                 if (state->adaptive_gain > 1.0f) {
@@ -151,10 +151,10 @@ bool LineTrack_Update(LineTrackState *state, uint8_t gray_bits, bool active_high
                 }
             }
             if (position_sign != 0) state->adaptive_prev_sign = position_sign;
-            kp_eff *= speed_ratio * state->adaptive_gain * (1.0f + 0.8f * norm_err * norm_err);
+            kp_eff *= speed_ratio * state->adaptive_gain * (1.0f + 0.4f * norm_err * norm_err);
             kd_eff *= sqrtf(speed_ratio) * (1.0f + 0.50f * state->oscillation_level);
             if (fabsf(position) < 0.25f) d_pos *= 0.5f;
-            speed_scale = 1.0f - 0.40f * norm_err;
+            speed_scale = 1.0f - 0.25f * norm_err;
         }
         diff_rpm = kp_eff * position + kd_eff * d_pos;
         state->previous_position = position;

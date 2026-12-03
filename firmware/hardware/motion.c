@@ -589,14 +589,14 @@ static void update_turn(const MotorSpeedSample *sample, float yaw_deg, float gz_
         turn_min_rpm = fmaxf(6.0f, turn_min_rpm - 2.0f * dt_s);
     }
     const float envelope = fminf(turn_max_rpm,
-        (0.40f * turn_adaptive_scale) * sqrtf(2.0f * 260.0f * abs_error));
+        (0.28f * turn_adaptive_scale) * sqrtf(2.0f * 260.0f * abs_error));
     const float kd_turn = 0.14f + 0.10f * (1.0f - turn_adaptive_scale) / 0.30f;
     float output = copysignf(envelope, error_deg) - kd_turn * gz_dps;
     if (output > turn_max_rpm) output = turn_max_rpm;
     if (output < -turn_max_rpm) output = -turn_max_rpm;
     if (abs_error > 1.5f && fabsf(gz_dps) < 5.0f) {
         if (fabsf(gz_dps) < 3.0f) {
-            const float max_min_rpm = fminf(14.0f, turn_max_rpm);
+            const float max_min_rpm = fminf(10.0f, turn_max_rpm);
             turn_min_rpm = fminf(max_min_rpm, turn_min_rpm + 6.0f * dt_s);
         }
         if (fabsf(output) < turn_min_rpm) {
@@ -654,6 +654,10 @@ static void update_track(const MotorSpeedSample *sample, uint8_t gray_bits, bool
     float target_b = effective_base - track_steer_sign * result.diff_rpm;
     target_a = fminf(track_rpm_limit, fmaxf(-track_rpm_limit, target_a));
     target_b = fminf(track_rpm_limit, fmaxf(-track_rpm_limit, target_b));
+    if (result.active_count > 0U) {
+        target_a = fmaxf(0.0f, target_a);
+        target_b = fmaxf(0.0f, target_b);
+    }
     (void)Motor_SpeedSetTargets(target_a, target_b);
 }
 

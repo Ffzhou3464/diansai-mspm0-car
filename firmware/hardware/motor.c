@@ -294,12 +294,12 @@ void Motor_Stop(void)
 #define PWM_RISE_PERMILLE_PER_S 800.0f
 #define PWM_FALL_PERMILLE_PER_S 600.0f
 #define HEADING_MAX_AGE_US 30000U
-#define HEADING_KP_RPM_PER_DEG 0.80f
-#define HEADING_KI_RPM_PER_DEG_S 0.25f
+#define HEADING_KP_RPM_PER_DEG 0.38f
+#define HEADING_KI_RPM_PER_DEG_S 0.10f
 #define HEADING_KD_RPM_PER_DPS 0.12f
-#define HEADING_MAX_TRIM_RPM 12.0f
+#define HEADING_MAX_TRIM_RPM 6.0f
 #define HEADING_MAX_TRIM_RATIO 0.35f
-#define HEADING_INTEGRAL_LIMIT_RPM 4.0f
+#define HEADING_INTEGRAL_LIMIT_RPM 2.5f
 
 typedef struct {
     float reference_rpm;
@@ -991,25 +991,32 @@ static bool speed_pid_step(SpeedPid *pid, float trim_rpm, float measured, float 
         pd -= config.kd * ((measured - pid->last_measurement) / seconds);
     }
     float increment = config.ki * error * seconds;
-    if (fabsf(measured) < 2.0f && fabsf(effective_reference) >= 5.0f) {
-        increment *= 1.6f;
-    }
     if (!isfinite(pd) || !isfinite(increment)) {
         return false;
     }
 
-    float minimum = direction > 0 ? (float)forward_min : (float)reverse_min;
-    /* PID can trim below the calibrated starting duty without switching it off at zero error. */
-    float output = minimum + pd + pid->integral;
+    const float minimum = direction > 0 ? (float)forward_min : (float)reverse_min;
+    const float run_bias = 0.65f * minimum;
+    float static_assist = 0.0f;
+    if (fabsf(measured) < 2.0f && fabsf(effective_reference) >= 3.0f) {
+        const float start_fraction = limit_float((fabsf(effective_reference) - 3.0f) / 2.0f,
+                                                 0.0f, 1.0f);
+        static_assist = (minimum - run_bias) * start_fraction;
+    }
+    /* Static friction assistance is only applied while stopped; moving uses the lower run bias. */
+    const float output_floor = fminf(pwm_ceiling,
+        fmaxf(pwm_floor, 0.40f * minimum));
+    float output = run_bias + static_assist + pd + pid->integral;
     if (increment > 0.0f) {
         increment = limit_float(increment, 0.0f, limit_float(pwm_ceiling - output, 0.0f, limit));
     } else {
-        increment = limit_float(increment, -limit_float(output - pwm_floor, 0.0f, limit), 0.0f);
+        increment = limit_float(increment, -limit_float(output - output_floor, 0.0f, limit), 0.0f);
     }
     pid->integral = limit_float(pid->integral + increment, -limit, limit);
     pid->last_measurement = measured;
     pid->has_measurement = true;
-    pid->pwm = limit_float(minimum + pd + pid->integral, pwm_floor, pwm_ceiling);
+    pid->pwm = limit_float(run_bias + static_assist + pd + pid->integral,
+                           output_floor, pwm_ceiling);
     pid->duty = direction * (int32_t)(pid->pwm + 0.5f);
     return true;
 }
@@ -1277,7 +1284,7 @@ bool Motor_SpeedUpdate(uint32_t now_us, MotorSpeedSample *sample)
                     heading_osc_level = fmaxf(0.0f, heading_osc_level - seconds / 0.40f);
                 }
                 if (!crossed && heading_osc_level < 0.20f && fabsf(heading_error) >= 1.5f) {
-                    heading_adaptive_gain = fminf(1.80f,
+                    heading_adaptive_gain = fminf(1.35f,
                         heading_adaptive_gain + 0.60f * seconds);
                 } else if (fabsf(heading_error) < 0.5f && !crossed) {
                     if (heading_adaptive_gain > 1.0f) {

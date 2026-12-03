@@ -26,6 +26,10 @@ EncoderSpeedStatus Encoder_SpeedUpdate(uint32_t now_us, EncoderSpeedSample *samp
             .interval_us = now_us - encoder_time_us,
             .delta_1 = encoder_delta,
             .delta_2 = encoder_delta,
+            .rpm_1 = (float)encoder_delta * 6.0f,
+            .rpm_2 = (float)encoder_delta * 6.0f,
+            .filtered_rpm_1 = (float)encoder_delta * 6.0f,
+            .filtered_rpm_2 = (float)encoder_delta * 6.0f,
         };
         encoder_time_us = now_us;
     }
@@ -100,7 +104,7 @@ static void test_startup_trim_and_reference_limits(void)
     assert(sample.heading_mode == MOTOR_HEADING_HOLD);
     assert(sample.reference_a_rpm > 0.0f && sample.reference_b_rpm > 0.0f);
     assert(sample.heading_trim_rpm > 0.0f);
-    assert(sample.duty_a > sample.duty_b && sample.duty_b > 0);
+    assert(sample.duty_a >= sample.duty_b && sample.duty_b >= 0);
     assert(sample.reference_a_rpm + sample.heading_trim_rpm >
            sample.reference_b_rpm - sample.heading_trim_rpm);
 
@@ -137,7 +141,7 @@ static void test_heading_adaptation_reduces_crossing_and_recenters(void)
     MotorSpeedSample sample = {0};
     for (unsigned i = 0; i < 160U; ++i) sample = update(2.0f, true, 1);
     const float sustained_trim = sample.heading_trim_rpm;
-    assert(sustained_trim > 2.5f);
+    assert(sustained_trim > 0.5f);
 
     sample = update(-2.0f, true, 1);
     assert(sample.heading_trim_rpm < 0.0f);
@@ -147,12 +151,13 @@ static void test_heading_adaptation_reduces_crossing_and_recenters(void)
     assert(fabsf(sample.heading_trim_rpm) < 0.85f);
 }
 
-static void test_startup_integral_boost_and_zero_target_braking(void)
+static void test_startup_static_assist_run_bias_and_zero_target_braking(void)
 {
     Motor_SpeedStop();
     MotorSpeedConfig startup_config = config;
     startup_config.pid.kp = 0.001f;
-    startup_config.pid.ki = 5.0f;
+    startup_config.pid.ki = 0.0f;
+    startup_config.deadzone = (MotorDeadzone){100U, 100U, 120U, 120U};
     now_us += ENCODER_SPEED_PERIOD_US;
     encoder_status = ENCODER_SPEED_READY;
     encoder_delta = 0;
@@ -164,8 +169,29 @@ static void test_startup_integral_boost_and_zero_target_braking(void)
     assert(Motor_SpeedSetTargets(5.0f, 5.0f));
     assert(Motor_SpeedStart(now_us));
     last_keepalive_us = now_us;
-    for (unsigned i = 0; i < 35U; ++i) sample = update(0.0f, true, 0);
-    assert(sample.running && sample.duty_a >= 12 && sample.duty_b >= 12);
+    for (unsigned i = 0; i < 25U; ++i) sample = update(0.0f, true, 0);
+    assert(sample.running && sample.duty_a == 100 && sample.duty_b == 120);
+
+    /* Once encoder motion is present, the full static-friction boost is removed. */
+    for (unsigned i = 0; i < 20U; ++i) sample = update(0.0f, true, 1);
+    assert(sample.duty_a >= 65 && sample.duty_a < 100);
+    assert(sample.duty_b >= 78 && sample.duty_b < 120);
+
+    /* A negative PID correction cannot pull either running wheel below 40% of breakaway duty. */
+    Motor_SpeedStop();
+    MotorSpeedConfig overspeed_config = startup_config;
+    overspeed_config.pid.kp = 20.0f;
+    now_us += ENCODER_SPEED_PERIOD_US;
+    encoder_delta = 0;
+    assert(Motor_SpeedInit(&overspeed_config, now_us));
+    now_us += ENCODER_SPEED_PERIOD_US;
+    assert(Motor_SpeedUpdate(now_us, &sample));
+    Motor_SpeedSetHeading(0.0f, 0.0f, now_us, 7U, true);
+    assert(Motor_SpeedSetTargets(20.0f, 20.0f));
+    assert(Motor_SpeedStart(now_us));
+    last_keepalive_us = now_us;
+    for (unsigned i = 0; i < 12U; ++i) sample = update(0.0f, true, 17);
+    assert(sample.running && sample.duty_a >= 40 && sample.duty_b >= 48);
 
     motor_test_stop_calls = 0U;
     assert(Motor_SpeedSetTargets(0.0f, 0.0f));
@@ -178,7 +204,7 @@ static void test_startup_integral_boost_and_zero_target_braking(void)
 static void test_reverse_hold_and_running_relock(void)
 {
     start_run(-20.0f, -20.0f, 0.0f, -1);
-    MotorSpeedSample sample = update(5.0f, true, -1);
+    MotorSpeedSample sample = update(5.0f, true, 0);
     assert(sample.heading_mode == MOTOR_HEADING_HOLD);
     assert(sample.reference_a_rpm < 0.0f && sample.reference_b_rpm < 0.0f);
     assert(sample.reference_a_rpm + sample.heading_trim_rpm < 0.0f);
@@ -231,7 +257,7 @@ int main(void)
     test_heading_adaptation_reduces_crossing_and_recenters();
     test_reverse_hold_and_running_relock();
     test_heading_hold_can_be_disabled_and_stop_restores_it();
-    test_startup_integral_boost_and_zero_target_braking();
+    test_startup_static_assist_run_bias_and_zero_target_braking();
     puts("motor heading tests passed");
     return 0;
 }

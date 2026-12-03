@@ -128,11 +128,11 @@ static void test_adaptive_gain_and_speed_scale(void)
 {
     LineTrackState adaptive = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
     LineTrackResult result = update(&adaptive, 0x80U, true);
-    assert(result.position == 3.5f && fabsf(result.speed_scale - 0.60f) < 0.001f);
-    assert(fabsf(result.diff_rpm - 25.3512f) < 0.01f);
+    assert(result.position == 3.5f && fabsf(result.speed_scale - 0.75f) < 0.001f);
+    assert(fabsf(result.diff_rpm - 19.7176f) < 0.01f);
     result = update(&adaptive, 0x01U, true);
-    assert(result.position == -3.5f && fabsf(result.speed_scale - 0.60f) < 0.001f);
-    assert(fabsf(result.diff_rpm + 22.3272f) < 0.02f);
+    assert(result.position == -3.5f && fabsf(result.speed_scale - 0.75f) < 0.001f);
+    assert(fabsf(result.diff_rpm + 17.3656f) < 0.02f);
     result = update(&adaptive, 0x18U, true);
     assert(fabsf(result.position) < 0.001f && fabsf(result.speed_scale - 1.0f) < 0.001f);
     result = update(&adaptive, 0x3FU, true);
@@ -153,8 +153,13 @@ static void test_adaptive_speed_scheduling_and_gain_bounds(void)
     LineTrackState slow = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
     slow.config.speed_cms = 8.0f;
     LineTrackResult result = update(&slow, 0x01U, true);
-    assert(fabsf(result.speed_scale - 0.60f) < 0.001f);
-    assert(fabsf(result.diff_rpm + 16.47828f) < 0.02f);
+    assert(fabsf(result.speed_scale - 0.75f) < 0.001f);
+    assert(fabsf(result.diff_rpm + 12.81644f) < 0.02f);
+
+    for (unsigned i = 0U; i < 80U; ++i) {
+        result = update(&slow, (i & 1U) ? 0x01U : 0x80U, true);
+        assert(slow.adaptive_gain >= 0.65f && slow.adaptive_gain <= 1.35f);
+    }
 
     LineTrackState invalid = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
     invalid.config.speed_cms = 2.0f;

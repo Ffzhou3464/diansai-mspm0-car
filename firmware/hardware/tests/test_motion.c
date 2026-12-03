@@ -234,7 +234,7 @@ static void test_turn_damping_is_not_overridden_by_creep(void)
     assert(Motion_StartTurn(9000, 60U, 0U, 0.0f, 0U, true));
     sample(10000U, 0, 0, 88.0f, 20.0f, 0U, true);
     /* The square-root envelope is damped by gyro speed without a minimum-speed override. */
-    assert(fabsf(fabsf(target_a) - 10.096f) < 0.03f);
+    assert(fabsf(fabsf(target_a) - 6.23f) < 0.04f);
     assert(fabsf(target_a + target_b) < 0.001f);
 }
 
@@ -243,16 +243,16 @@ static void test_turn_overshoot_adaptation_friction_and_hysteresis(void)
     setup();
     assert(Motion_StartTurn(9000, 150U, 0U, 0.0f, 0U, true));
     sample(10000U, 0, 0, 92.0f, 0.0f, 0U, true);
-    assert(fabsf(fabsf(target_a) - 10.968f) < 0.03f);
+    assert(fabsf(fabsf(target_a) - 7.675f) < 0.04f);
 
     setup();
     assert(Motion_StartTurn(1000, 60U, 0U, 0.0f, 0U, true));
     uint32_t now = 10000U;
     for (unsigned i = 0; i < 200U; ++i, now += 10000U)
         sample(now, 0, 0, 8.4f, 0.0f, 0U, true);
-    assert(fabsf(fabsf(target_a) - 14.0f) < 0.02f);
+    assert(fabsf(fabsf(target_a) - 10.0f) < 0.02f);
     sample(now, 0, 0, 8.4f, 10.0f, 0U, true);
-    assert(fabsf(fabsf(target_a) - 10.13f) < 0.1f);
+    assert(fabsf(fabsf(target_a) - 6.67f) < 0.04f);
 
     sample(now + 10000U, 0, 0, 8.6f, 0.0f, 0U, true);
     assert(target_a == 0.0f && Motion_IsRunning());
@@ -349,7 +349,7 @@ static void test_track_prioritizes_differential_and_slows_when_lost(void)
     test_gray_bits = 0x80U;
     sample(10000U, 0, 0, 0.0f, 0.0f, 0U, false);
     assert(fabsf(target_a - 160.0f) < 0.01f);
-    assert(fabsf(target_b + 112.0f) < 0.1f);
+    assert(target_b == 0.0f);
 
     setup();
     Motion_SetGrayInput(0x10U, 0U, true);
@@ -378,8 +378,8 @@ static void test_track_low_speed_flags_and_adaptive_scaling(void)
     sample(10000U, 0, 0, 0.0f, 0.0f, 0U, false);
     const float base_rpm = 15.0f * 60.0f /
         (3.14159265358979323846f * 6.5f);
-    assert(fabsf((target_a + target_b) * 0.5f - base_rpm * 0.60f) < 0.02f);
-    assert(fabsf(fabsf(target_a - target_b) - 32.96256f) < 0.03f);
+    assert(fabsf((target_a + target_b) * 0.5f - base_rpm * 0.75f) < 0.02f);
+    assert(fabsf(fabsf(target_a - target_b) - 25.63288f) < 0.03f);
 }
 
 static void test_track_full_active_times_out_and_stops(void)
