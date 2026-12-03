@@ -16,7 +16,7 @@ def test_ui_settings_restores_known_values_and_ignores_unknown_or_wrong_types(tm
 
     assert settings.values["selectedPort"] == "COM7"
     assert settings.values["trackAdaptive"] is False
-    assert settings.values["trackSpeed"] == "30"
+    assert settings.values["trackSpeed"] == "25"
     assert "privateKey" not in settings.values
 
 
@@ -41,5 +41,11 @@ def test_ui_settings_corrupt_profile_falls_back_to_defaults(tmp_path):
     settings = UiSettings(path)
 
     assert settings.values["turnRpm"] == "35"
+    assert settings.values["moveDistance"] == "50"
+    assert settings.values["moveSpeed"] == "20"
+    assert settings.values["turnAngle"] == "90"
+    assert settings.values["trackSpeed"] == "25"
     assert settings.values["trackKp"] == "12.0"
     assert settings.values["trackKd"] == "1.0"
+    assert settings.values["trackAdaptive"] is True
+    assert settings.values["actualDistance"] == "100"

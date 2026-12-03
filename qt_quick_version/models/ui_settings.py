@@ -12,7 +12,7 @@ DEFAULTS: dict[str, Any] = {
     "moveSpeed": "20",
     "turnAngle": "90",
     "turnRpm": "35",
-    "trackSpeed": "30",
+    "trackSpeed": "25",
     "trackKp": "12.0",
     "trackKd": "1.0",
     "trackLostMs": "600",

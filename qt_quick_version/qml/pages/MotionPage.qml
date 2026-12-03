@@ -758,7 +758,7 @@ Item {
                             id: trackSpeedInput
                             objectName: "trackSpeedInput"
                             Layout.preferredWidth: 70
-                            text: String(serialModel.uiSettings.trackSpeed || "30")
+                            text: String(serialModel.uiSettings.trackSpeed || "25")
                             placeholderText: "3～100"
                             validator: IntValidator { bottom: 3; top: 100 }
                             onTextEdited: serialModel.saveUiSetting("trackSpeed", text)

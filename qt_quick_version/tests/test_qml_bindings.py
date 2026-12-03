@@ -237,6 +237,7 @@ def test_motion_page_and_navigation_bindings_exist():
     assert "page.controls.message" in motion
     assert 'validator: IntValidator { bottom: 3; top: 100 }' in motion
     assert 'text: "自适应 PID"' in motion
+    assert 'trackSpeed || "25"' in motion
     assert 'trackKp || "12.0"' in motion and 'trackKd || "1.0"' in motion
     assert 'text: "JGA25 11线 (422)"' in dialog
     assert 'text: "JGA25 13线 (499)"' in dialog
