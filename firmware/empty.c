@@ -35,7 +35,7 @@ static int send_formatted(bool high, const char *line, size_t capacity, int leng
 #define DEFAULT_COUNTS_PER_REV 422U
 static const MotorSpeedConfig motor_speed_config = {
     .encoder = {DEFAULT_COUNTS_PER_REV, DEFAULT_COUNTS_PER_REV, ENCODER_SPEED_FILTER_DEFAULT_US},
-    .pid = {.kp = 2.0f, .ki = 6.0f, .duty_limit = 700U,
+    .pid = {.kp = 0.8f, .ki = 4.5f, .duty_limit = 650U,
             .rpm_limit = MOTOR_MAX_TARGET_CRPM / 100.0f},
     /* 台架起始值，正反转最小有效占空比分别实测后设定。 */
     .deadzone = {.a_forward = 50, .a_reverse = 50, .b_forward = 50, .b_reverse = 50},

@@ -174,10 +174,10 @@ static void test_startup_static_assist_run_bias_and_zero_target_braking(void)
 
     /* Once encoder motion is present, the full static-friction boost is removed. */
     for (unsigned i = 0; i < 20U; ++i) sample = update(0.0f, true, 1);
-    assert(sample.duty_a >= 65 && sample.duty_a < 100);
-    assert(sample.duty_b >= 78 && sample.duty_b < 120);
+    assert(sample.duty_a >= 60 && sample.duty_a < 100);
+    assert(sample.duty_b >= 72 && sample.duty_b < 120);
 
-    /* A negative PID correction cannot pull either running wheel below 40% of breakaway duty. */
+    /* A negative PID correction cannot pull either running wheel below 45% of breakaway duty. */
     Motor_SpeedStop();
     MotorSpeedConfig overspeed_config = startup_config;
     overspeed_config.pid.kp = 20.0f;
@@ -191,7 +191,7 @@ static void test_startup_static_assist_run_bias_and_zero_target_braking(void)
     assert(Motor_SpeedStart(now_us));
     last_keepalive_us = now_us;
     for (unsigned i = 0; i < 12U; ++i) sample = update(0.0f, true, 17);
-    assert(sample.running && sample.duty_a >= 40 && sample.duty_b >= 48);
+    assert(sample.running && sample.duty_a >= 45 && sample.duty_b >= 54);
 
     motor_test_stop_calls = 0U;
     assert(Motor_SpeedSetTargets(0.0f, 0.0f));

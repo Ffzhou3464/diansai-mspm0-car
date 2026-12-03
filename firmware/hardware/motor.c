@@ -294,8 +294,8 @@ void Motor_Stop(void)
 #define PWM_RISE_PERMILLE_PER_S 800.0f
 #define PWM_FALL_PERMILLE_PER_S 600.0f
 #define HEADING_MAX_AGE_US 30000U
-#define HEADING_KP_RPM_PER_DEG 0.38f
-#define HEADING_KI_RPM_PER_DEG_S 0.10f
+#define HEADING_KP_RPM_PER_DEG 0.35f
+#define HEADING_KI_RPM_PER_DEG_S 0.08f
 #define HEADING_KD_RPM_PER_DPS 0.12f
 #define HEADING_MAX_TRIM_RPM 6.0f
 #define HEADING_MAX_TRIM_RATIO 0.35f
@@ -996,7 +996,7 @@ static bool speed_pid_step(SpeedPid *pid, float trim_rpm, float measured, float 
     }
 
     const float minimum = direction > 0 ? (float)forward_min : (float)reverse_min;
-    const float run_bias = 0.65f * minimum;
+    const float run_bias = 0.60f * minimum;
     float static_assist = 0.0f;
     if (fabsf(measured) < 2.0f && fabsf(effective_reference) >= 3.0f) {
         const float start_fraction = limit_float((fabsf(effective_reference) - 3.0f) / 2.0f,
@@ -1005,7 +1005,7 @@ static bool speed_pid_step(SpeedPid *pid, float trim_rpm, float measured, float 
     }
     /* Static friction assistance is only applied while stopped; moving uses the lower run bias. */
     const float output_floor = fminf(pwm_ceiling,
-        fmaxf(pwm_floor, 0.40f * minimum));
+        fmaxf(pwm_floor, 0.45f * minimum));
     float output = run_bias + static_assist + pd + pid->integral;
     if (increment > 0.0f) {
         increment = limit_float(increment, 0.0f, limit_float(pwm_ceiling - output, 0.0f, limit));
