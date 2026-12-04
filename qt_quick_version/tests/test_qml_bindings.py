@@ -237,8 +237,13 @@ def test_motion_page_and_navigation_bindings_exist():
     assert "page.controls.message" in motion
     assert 'validator: IntValidator { bottom: 3; top: 100 }' in motion
     assert 'text: "自适应 PID"' in motion
-    assert 'trackSpeed || "25"' in motion
+    assert 'trackSpeed || "5"' in motion
     assert 'trackKp || "12.0"' in motion and 'trackKd || "1.0"' in motion
+    assert 'moveDistance || "20"' in motion
+    assert 'moveSpeed || "5"' in motion
+    assert 'turnAngle || "90"' in motion
+    assert 'turnRpm || "18"' in motion
+    assert 'trackSpeed || "5"' in motion
     assert 'text: "JGA25 11线 (422)"' in dialog
     assert 'text: "JGA25 13线 (499)"' in dialog
     assert 'text: "MG370 32:1 (1664)"' in dialog
@@ -254,7 +259,7 @@ def test_motion_page_and_navigation_bindings_exist():
     assert 'page.summary.trackJunctions == null' in motion
     assert 'page.summary.trackActiveCount == null' in motion
     assert 'maxRpm: 35' in motion
-    assert 'turnRpm || "35"' in motion
+    assert 'turnRpm || "18"' in motion
     assert "page.grayscale.status === \"live\"" in motion
     assert "serialModel.grayscale.activeHigh" in motion
     assert "trackLostInput.activeFocus" in motion

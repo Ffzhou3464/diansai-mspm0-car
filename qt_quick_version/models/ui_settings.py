@@ -8,11 +8,11 @@ from typing import Any
 
 DEFAULTS: dict[str, Any] = {
     "selectedPort": "",
-    "moveDistance": "50",
-    "moveSpeed": "20",
+    "moveDistance": "20",
+    "moveSpeed": "5",
     "turnAngle": "90",
-    "turnRpm": "35",
-    "trackSpeed": "25",
+    "turnRpm": "18",
+    "trackSpeed": "5",
     "trackKp": "12.0",
     "trackKd": "1.0",
     "trackLostMs": "600",

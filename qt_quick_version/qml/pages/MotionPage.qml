@@ -521,7 +521,7 @@ Item {
                                 id: moveDistanceInput
                                 objectName: "moveDistanceInput"
                                 Layout.fillWidth: true
-                                text: String(serialModel.uiSettings.moveDistance || "50")
+                                text: String(serialModel.uiSettings.moveDistance || "20")
                                 placeholderText: "-500～500 cm"
                                 validator: DoubleValidator { bottom: -500; top: 500; decimals: 1 }
                                 onTextEdited: serialModel.saveUiSetting("moveDistance", text)
@@ -543,7 +543,7 @@ Item {
                                 id: moveSpeedInput
                                 objectName: "moveSpeedInput"
                                 Layout.preferredWidth: 82
-                                text: String(serialModel.uiSettings.moveSpeed || "20")
+                                text: String(serialModel.uiSettings.moveSpeed || "5")
                                 placeholderText: "5～120"
                                 validator: IntValidator { bottom: 5; top: 120 }
                                 onTextEdited: serialModel.saveUiSetting("moveSpeed", text)
@@ -650,7 +650,7 @@ Item {
                                 id: turnRpmInput
                                 objectName: "turnRpmInput"
                                 Layout.preferredWidth: 72
-                                text: String(serialModel.uiSettings.turnRpm || "35")
+                                text: String(serialModel.uiSettings.turnRpm || "18")
                                 placeholderText: "RPM"
                                 validator: IntValidator { bottom: 10; top: 150 }
                                 onTextEdited: serialModel.saveUiSetting("turnRpm", text)
@@ -758,7 +758,7 @@ Item {
                             id: trackSpeedInput
                             objectName: "trackSpeedInput"
                             Layout.preferredWidth: 70
-                            text: String(serialModel.uiSettings.trackSpeed || "25")
+                            text: String(serialModel.uiSettings.trackSpeed || "5")
                             placeholderText: "3～100"
                             validator: IntValidator { bottom: 3; top: 100 }
                             onTextEdited: serialModel.saveUiSetting("trackSpeed", text)
