@@ -66,6 +66,8 @@ void Motor_SpeedSetHeadingHoldEnabled(bool enabled)
 {
     heading_hold_enabled = enabled;
 }
+void Motor_SpeedSetSteerDiff(float diff_rpm) { target_a += diff_rpm; target_b -= diff_rpm; }
+
 
 static void setup(void)
 {

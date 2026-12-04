@@ -54,7 +54,7 @@ float Encoder_MpsToRpm(float mps);
 /* 基于 TIMG12 微秒时基，每 10 ms 取样，超过 50 ms 的采样间隙不作速度反馈。 */
 #define ENCODER_SPEED_PERIOD_US 10000U
 #define ENCODER_SPEED_MAX_GAP_US 50000U
-#define ENCODER_SPEED_FILTER_DEFAULT_US 25000U
+#define ENCODER_SPEED_FILTER_DEFAULT_US 10000U
 
 typedef struct {
     float counts_per_rev_1;

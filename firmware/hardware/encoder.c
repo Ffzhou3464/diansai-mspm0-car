@@ -23,7 +23,14 @@ typedef struct {
     uint8_t previous;
     volatile uint32_t count;
     volatile uint32_t invalid;
+    volatile uint32_t last_edge_tick;
+    volatile bool has_edge;
 } EncoderChannel;
+
+static inline uint32_t read_timer_ticks(void)
+{
+    return DL_TimerG_getTimerCount(TIMG12);
+}
 
 static EncoderChannel motor_1;
 static EncoderChannel motor_2;
@@ -149,7 +156,11 @@ static void update_channel(EncoderChannel *channel, PortMasks levels, PortMasks 
         return;
     }
     int32_t step = transition[old][next];
-    channel->count += (uint32_t)(channel->invert ? -step : step);
+    if (step != 0) {
+        channel->count += (uint32_t)(channel->invert ? -step : step);
+        channel->last_edge_tick = read_timer_ticks();
+        channel->has_edge = true;
+    }
 }
 
 void GROUP1_IRQHandler(void)
@@ -249,31 +260,106 @@ static uint32_t previous_us;
 static float fast_rpm_1, fast_rpm_2;
 static bool speed_initialized;
 
-#define SPEED_WINDOW_SAMPLES 4U
+#define MT_MIN_SPAN_US 500.0f
+#define MT_MAX_SPAN_US 200000.0f
+#define MT_STOP_TIMEOUT_US 100000.0f
 
 typedef struct {
-    uint32_t time_us;
-    int32_t count_1, count_2;
-} SpeedPoint;
+    uint32_t prev_edge_tick;
+    bool has_prev_edge;
+    float last_rpm;
+} MtChannelState;
 
-static SpeedPoint speed_window[SPEED_WINDOW_SAMPLES];
-static unsigned window_next, window_size;
+static MtChannelState mt_1, mt_2;
 
-static void reset_speed_window(const EncoderSnapshot *snapshot, uint32_t now_us)
+typedef struct {
+    EncoderSnapshot snapshot;
+    uint32_t edge_tick_1, edge_tick_2;
+    bool has_edge_1, has_edge_2;
+    uint32_t now_tick;
+} EncoderEdgeSnapshot;
+
+static bool read_edge_snapshot(EncoderEdgeSnapshot *out)
 {
-    speed_window[0] = (SpeedPoint){now_us, snapshot->count_1, snapshot->count_2};
-    window_next = 1U;
-    window_size = 1U;
+    if (!initialized || !out) {
+        return false;
+    }
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    uint32_t count_1 = motor_1.count;
+    uint32_t count_2 = motor_2.count;
+    uint32_t invalid_1 = motor_1.invalid;
+    uint32_t invalid_2 = motor_2.invalid;
+    uint32_t edge_tick_1 = motor_1.last_edge_tick;
+    uint32_t edge_tick_2 = motor_2.last_edge_tick;
+    bool has_edge_1 = motor_1.has_edge;
+    bool has_edge_2 = motor_2.has_edge;
+    uint32_t now_tick = read_timer_ticks();
+    __set_PRIMASK(primask);
+    *out = (EncoderEdgeSnapshot){
+        .snapshot = {signed_count(count_1), signed_count(count_2), invalid_1, invalid_2},
+        .edge_tick_1 = edge_tick_1,
+        .edge_tick_2 = edge_tick_2,
+        .has_edge_1 = has_edge_1,
+        .has_edge_2 = has_edge_2,
+        .now_tick = now_tick,
+    };
+    return true;
+}
+
+static void reset_speed_state(void)
+{
+    mt_1 = (MtChannelState){0};
+    mt_2 = (MtChannelState){0};
     fast_rpm_1 = 0.0f;
     fast_rpm_2 = 0.0f;
 }
 
-static float blend_speed(float slow, float fast, float counts_per_rev)
+static float compute_mt_rpm(int32_t delta, uint32_t elapsed_us, float counts_per_rev,
+                            uint32_t cur_edge_tick, bool has_edge, uint32_t now_tick,
+                            MtChannelState *mt)
 {
-    /* Blend by the expected number of edges per 10 ms sample. */
-    float edges = fabsf(fast) * counts_per_rev * (ENCODER_SPEED_PERIOD_US / 60000000.0f);
-    float weight = fminf(fmaxf((edges - 2.0f) / 4.0f, 0.0f), 1.0f);
-    return slow + weight * (fast - slow);
+    const float us_per_tick = 1000000.0f / (float)CPUCLK_FREQ;
+    float rpm = 0.0f;
+    if (delta != 0) {
+        bool used_mt = false;
+        if (has_edge && mt->has_prev_edge) {
+            /* TIMG12 为 32 位降计数器，无符号减法自动处理回绕。 */
+            const uint32_t dt_ticks = mt->prev_edge_tick - cur_edge_tick;
+            const float dt_us = (float)dt_ticks * us_per_tick;
+            if (dt_us >= MT_MIN_SPAN_US && dt_us <= MT_MAX_SPAN_US) {
+                rpm = ((float)delta / counts_per_rev) * (60000000.0f / dt_us);
+                used_mt = true;
+            }
+        }
+        if (!used_mt) {
+            (void)Encoder_GetRpm(delta, elapsed_us, counts_per_rev, &rpm);
+        }
+        if (has_edge) {
+            mt->prev_edge_tick = cur_edge_tick;
+            mt->has_prev_edge = true;
+        }
+        mt->last_rpm = rpm;
+        return rpm;
+    }
+
+    if (!mt->has_prev_edge) {
+        mt->last_rpm = 0.0f;
+        return 0.0f;
+    }
+    const uint32_t age_ticks = mt->prev_edge_tick - now_tick;
+    const float age_us = (float)age_ticks * us_per_tick;
+    if (age_us >= MT_STOP_TIMEOUT_US) {
+        mt->has_prev_edge = false;
+        mt->last_rpm = 0.0f;
+        return 0.0f;
+    }
+    if (age_us > 1000.0f) {
+        const float max_rpm = 60000000.0f / (counts_per_rev * age_us);
+        if (mt->last_rpm > max_rpm) mt->last_rpm = max_rpm;
+        else if (mt->last_rpm < -max_rpm) mt->last_rpm = -max_rpm;
+    }
+    return mt->last_rpm;
 }
 
 bool Encoder_SpeedInit(const EncoderSpeedConfig *config, uint32_t now_us)
@@ -285,7 +371,7 @@ bool Encoder_SpeedInit(const EncoderSpeedConfig *config, uint32_t now_us)
     }
     speed_config = *config;
     previous_us = now_us;
-    reset_speed_window(&previous_snapshot, now_us);
+    reset_speed_state();
     speed_initialized = true;
     return true;
 }
@@ -297,10 +383,11 @@ EncoderSpeedStatus Encoder_SpeedUpdate(uint32_t now_us, EncoderSpeedSample *samp
         return ENCODER_SPEED_WAIT;
     }
 
-    EncoderSnapshot current;
-    if (!Encoder_Read(&current)) {
+    EncoderEdgeSnapshot edge;
+    if (!read_edge_snapshot(&edge)) {
         return ENCODER_SPEED_WAIT;
     }
+    const EncoderSnapshot current = edge.snapshot;
     *sample = (EncoderSpeedSample){
         .time_us = now_us,
         .interval_us = elapsed,
@@ -313,7 +400,7 @@ EncoderSpeedStatus Encoder_SpeedUpdate(uint32_t now_us, EncoderSpeedSample *samp
     previous_snapshot = current;
     previous_us = now_us;
     if (elapsed > ENCODER_SPEED_MAX_GAP_US || invalid) {
-        reset_speed_window(&current, now_us);
+        reset_speed_state();
         return invalid ? ENCODER_SPEED_INVALID_TRANSITION : ENCODER_SPEED_GAP;
     }
 
@@ -325,27 +412,14 @@ EncoderSpeedStatus Encoder_SpeedUpdate(uint32_t now_us, EncoderSpeedSample *samp
         return ENCODER_SPEED_READY;
     }
 
-    /* Keep the short low-speed window primed at rest to avoid amplifying the first edge. */
-    SpeedPoint oldest = speed_window[window_size == SPEED_WINDOW_SAMPLES ? window_next : 0U];
-    uint32_t window_us = now_us - oldest.time_us;
-    if (window_us < SPEED_WINDOW_SAMPLES * ENCODER_SPEED_PERIOD_US) {
-        window_us = SPEED_WINDOW_SAMPLES * ENCODER_SPEED_PERIOD_US;
-    }
-    speed_window[window_next] = (SpeedPoint){now_us, current.count_1, current.count_2};
-    window_next = (window_next + 1U) % SPEED_WINDOW_SAMPLES;
-    if (window_size < SPEED_WINDOW_SAMPLES) {
-        ++window_size;
-    }
-
-    float alpha = (float)elapsed / ((float)speed_config.filter_time_us + (float)elapsed);
-    fast_rpm_1 += alpha * (sample->rpm_1 - fast_rpm_1);
-    fast_rpm_2 += alpha * (sample->rpm_2 - fast_rpm_2);
-    const float counts_per_rev_1 = speed_config.counts_per_rev_1;
-    const float counts_per_rev_2 = speed_config.counts_per_rev_2;
-    float slow_1 = 0.0f, slow_2 = 0.0f;
-    (void)Encoder_GetRpm(Encoder_CountDelta(current.count_1, oldest.count_1), window_us, counts_per_rev_1, &slow_1);
-    (void)Encoder_GetRpm(Encoder_CountDelta(current.count_2, oldest.count_2), window_us, counts_per_rev_2, &slow_2);
-    sample->filtered_rpm_1 = blend_speed(slow_1, fast_rpm_1, counts_per_rev_1);
-    sample->filtered_rpm_2 = blend_speed(slow_2, fast_rpm_2, counts_per_rev_2);
+    const float mt_rpm_1 = compute_mt_rpm(sample->delta_1, elapsed, speed_config.counts_per_rev_1,
+                                          edge.edge_tick_1, edge.has_edge_1, edge.now_tick, &mt_1);
+    const float mt_rpm_2 = compute_mt_rpm(sample->delta_2, elapsed, speed_config.counts_per_rev_2,
+                                          edge.edge_tick_2, edge.has_edge_2, edge.now_tick, &mt_2);
+    const float alpha = (float)elapsed / ((float)speed_config.filter_time_us + (float)elapsed);
+    fast_rpm_1 += alpha * (mt_rpm_1 - fast_rpm_1);
+    fast_rpm_2 += alpha * (mt_rpm_2 - fast_rpm_2);
+    sample->filtered_rpm_1 = fast_rpm_1;
+    sample->filtered_rpm_2 = fast_rpm_2;
     return ENCODER_SPEED_READY;
 }

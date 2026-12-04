@@ -169,13 +169,21 @@ static void test_startup_static_assist_run_bias_and_zero_target_braking(void)
     assert(Motor_SpeedSetTargets(5.0f, 5.0f));
     assert(Motor_SpeedStart(now_us));
     last_keepalive_us = now_us;
-    for (unsigned i = 0; i < 25U; ++i) sample = update(0.0f, true, 0);
-    assert(sample.running && sample.duty_a == 100 && sample.duty_b == 120);
+    /* First 40 ms stalled gets transient static-friction assist, then cleanly withdraws. */
+    int32_t peak_a = 0, peak_b = 0;
+    for (unsigned i = 0; i < 25U; ++i) {
+        sample = update(0.0f, true, 0);
+        if (sample.duty_a > peak_a) peak_a = sample.duty_a;
+        if (sample.duty_b > peak_b) peak_b = sample.duty_b;
+    }
+    assert(sample.running && peak_a >= 100 && peak_b >= 120);
+    assert(sample.duty_a >= 55 && sample.duty_a < peak_a);
+    assert(sample.duty_b >= 66 && sample.duty_b < peak_b);
 
-    /* Once encoder motion is present, the full static-friction boost is removed. */
+    /* Once encoder motion is present, running bias + linear feedforward stays smooth. */
     for (unsigned i = 0; i < 20U; ++i) sample = update(0.0f, true, 1);
-    assert(sample.duty_a >= 60 && sample.duty_a < 100);
-    assert(sample.duty_b >= 72 && sample.duty_b < 120);
+    assert(sample.duty_a >= 55 && sample.duty_a < 100);
+    assert(sample.duty_b >= 66 && sample.duty_b < 120);
 
     /* A negative PID correction cannot pull either running wheel below 45% of breakaway duty. */
     Motor_SpeedStop();
@@ -248,6 +256,30 @@ static void test_heading_hold_can_be_disabled_and_stop_restores_it(void)
     assert(sample.heading_mode == MOTOR_HEADING_HOLD);
 }
 
+
+static void test_steer_diff_bypass_and_low_speed_reverse(void)
+{
+    start_run(30.0f, 30.0f, 0.0f, 1);
+    Motor_SpeedSetHeadingHoldEnabled(false);
+    MotorSpeedSample base_sample = update(0.0f, true, 2);
+    for (unsigned i = 0; i < 10U; ++i) base_sample = update(0.0f, true, 2);
+    Motor_SpeedSetSteerDiff(15.0f);
+    MotorSpeedSample diff_sample = update(0.0f, true, 2);
+    assert(diff_sample.running);
+    assert(diff_sample.duty_a > base_sample.duty_a);
+    assert(diff_sample.duty_b < base_sample.duty_b);
+
+    /* Low-speed reverse crosses zero continuously without freezing at zero. */
+    start_run(10.0f, 10.0f, 0.0f, 1);
+    Motor_SpeedSetHeadingHoldEnabled(false);
+    for (unsigned i = 0; i < 15U; ++i) (void)update(0.0f, true, 1);
+    assert(Motor_SpeedSetTargets(-10.0f, -10.0f));
+    MotorSpeedSample rev = {0};
+    for (unsigned i = 0; i < 25U; ++i) rev = update(0.0f, true, 0);
+    assert(rev.running && rev.reference_a_rpm < -5.0f && rev.duty_a < 0);
+    Motor_SpeedStop();
+}
+
 int main(void)
 {
     assert(Motor_Init(NULL));
@@ -258,6 +290,7 @@ int main(void)
     test_reverse_hold_and_running_relock();
     test_heading_hold_can_be_disabled_and_stop_restores_it();
     test_startup_static_assist_run_bias_and_zero_target_braking();
+    test_steer_diff_bypass_and_low_speed_reverse();
     puts("motor heading tests passed");
     return 0;
 }

@@ -5,6 +5,8 @@
 #define LINE_TRACK_JUNCTION_ENTER_MS 30.0f
 #define LINE_TRACK_JUNCTION_EXIT_MS 50.0f
 #define LINE_TRACK_MAX_DPOS 12.0f
+#define LINE_TRACK_D_FILTER_S 0.015f
+#define LINE_TRACK_GYRO_KD_RPM_PER_DPS 0.06f
 
 static float clamp(float value, float low, float high)
 {
@@ -38,6 +40,13 @@ bool LineTrack_Init(LineTrackState *state, const LineTrackConfig *config)
 
 bool LineTrack_Update(LineTrackState *state, uint8_t gray_bits, bool active_high, float dt_s,
                       LineTrackResult *result)
+{
+    return LineTrack_UpdateWithGyro(state, gray_bits, active_high, dt_s, 0.0f, false, result);
+}
+
+bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool active_high,
+                              float dt_s, float aligned_gz_dps, bool imu_valid,
+                              LineTrackResult *result)
 {
     /* 单帧同时产生线位、路口/丢线状态与差速；调用方负责新鲜度检查。 */
     if (!state || !result || !isfinite(dt_s) || dt_s <= 0.0f) return false;
@@ -117,11 +126,16 @@ bool LineTrack_Update(LineTrackState *state, uint8_t gray_bits, bool active_high
         state->derivative_valid = false;
         if (state->config.adaptive) speed_scale = 0.85f;
     } else {
-        float d_pos = 0.0f;
+        float raw_d_pos = 0.0f;
         if (state->derivative_valid && had_line) {
-            d_pos = clamp((position - state->previous_position) / dt_s,
-                          -LINE_TRACK_MAX_DPOS, LINE_TRACK_MAX_DPOS);
+            raw_d_pos = clamp((position - state->previous_position) / dt_s,
+                              -LINE_TRACK_MAX_DPOS, LINE_TRACK_MAX_DPOS);
+            const float alpha_d = dt_s / (LINE_TRACK_D_FILTER_S + dt_s);
+            state->filtered_d_pos += alpha_d * (raw_d_pos - state->filtered_d_pos);
+        } else {
+            state->filtered_d_pos = 0.0f;
         }
+        float d_pos = state->filtered_d_pos;
         float kp_eff = state->config.kp_rpm_per_unit;
         float kd_eff = state->config.kd_rpm_s_per_unit;
         if (state->config.adaptive) {
@@ -157,6 +171,9 @@ bool LineTrack_Update(LineTrackState *state, uint8_t gray_bits, bool active_high
             speed_scale = 1.0f - 0.25f * norm_err;
         }
         diff_rpm = kp_eff * position + kd_eff * d_pos;
+        if (imu_valid && isfinite(aligned_gz_dps)) {
+            diff_rpm -= LINE_TRACK_GYRO_KD_RPM_PER_DPS * aligned_gz_dps;
+        }
         state->previous_position = position;
         state->derivative_valid = true;
     }

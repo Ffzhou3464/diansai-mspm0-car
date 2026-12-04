@@ -219,6 +219,8 @@ void Motor_SpeedSetHeadingHoldEnabled(bool enabled)
 {
     heading_hold_enabled = enabled;
 }
+void Motor_SpeedSetSteerDiff(float diff_rpm) { (void)diff_rpm; }
+
 
 static void receive_line(MotorTestProtocol *protocol, const char *line, uint32_t now_us, bool imu_busy)
 {

@@ -33,6 +33,7 @@ typedef struct {
     LineTrackConfig config;
     LineTrackResult result;
     float previous_position;
+    float filtered_d_pos;
     float last_valid_position;
     float lost_elapsed_ms;
     float junction_enter_ms;
@@ -50,5 +51,8 @@ typedef struct {
 bool LineTrack_Init(LineTrackState *state, const LineTrackConfig *config);
 bool LineTrack_Update(LineTrackState *state, uint8_t gray_bits, bool active_high, float dt_s,
                       LineTrackResult *result);
+bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool active_high,
+                              float dt_s, float aligned_gz_dps, bool imu_valid,
+                              LineTrackResult *result);
 
 #endif

@@ -38,6 +38,7 @@ static uint32_t latest_gray_us;
 static bool latest_gray_available;
 static float track_base_rpm, track_rpm_limit, track_steer_sign;
 static bool track_active_high;
+static bool track_heading_invert;
 
 static int32_t rounded_i32(float value)
 {
@@ -310,6 +311,7 @@ bool Motion_StartTrack(uint32_t speed_cms, uint32_t kp_c, uint32_t kd_c, uint32_
     track_rpm_limit = config.pid.rpm_limit;
     track_steer_sign = ((config.heading_invert ^ ((flags & 2U) != 0U)) ? -1.0f : 1.0f);
     track_active_high = (flags & 1U) != 0U;
+    track_heading_invert = config.heading_invert;
     track_stop_junctions = stop_junctions;
     settling = false;
     timeout_us = 0U;
@@ -607,7 +609,8 @@ static void update_turn(const MotorSpeedSample *sample, float yaw_deg, float gz_
     (void)Motor_SpeedSetTargets(turn_sign * output, -turn_sign * output);
 }
 
-static void update_track(const MotorSpeedSample *sample, uint8_t gray_bits, bool gray_valid)
+static void update_track(const MotorSpeedSample *sample, float gz_dps, bool imu_valid,
+                         uint8_t gray_bits, bool gray_valid)
 {
     if (!sample->running) {
         finish(MOTION_STATE_FAILED, motor_failure(sample));
@@ -617,9 +620,12 @@ static void update_track(const MotorSpeedSample *sample, uint8_t gray_bits, bool
         finish(MOTION_STATE_FAILED, MOTION_REASON_GRAY_UNAVAILABLE);
         return;
     }
+    /* 将陀螺仪角速度对齐到正 diff_rpm 产生的转向方向，保证负反馈阻尼极性正确。 */
+    const float aligned_gz = -track_steer_sign * (track_heading_invert ? -1.0f : 1.0f) * gz_dps;
     LineTrackResult result;
-    if (!LineTrack_Update(&line_track, gray_bits, track_active_high,
-                          (float)sample->speed.interval_us * 0.000001f, &result)) {
+    if (!LineTrack_UpdateWithGyro(&line_track, gray_bits, track_active_high,
+                                  (float)sample->speed.interval_us * 0.000001f,
+                                  aligned_gz, imu_valid, &result)) {
         finish(MOTION_STATE_FAILED, MOTION_REASON_ENCODER_FAULT);
         return;
     }
@@ -658,7 +664,11 @@ static void update_track(const MotorSpeedSample *sample, uint8_t gray_bits, bool
         target_a = fmaxf(0.0f, target_a);
         target_b = fmaxf(0.0f, target_b);
     }
-    (void)Motor_SpeedSetTargets(target_a, target_b);
+    /* 拆分为共模基础速度与差模转向差速：基础速度走平滑斜坡，差速旁路斜坡直达参考端。 */
+    const float common_base = 0.5f * (target_a + target_b);
+    const float steer_diff = 0.5f * (target_a - target_b);
+    (void)Motor_SpeedSetTargets(common_base, common_base);
+    Motor_SpeedSetSteerDiff(steer_diff);
 }
 
 void Motion_OnSample(const MotorSpeedSample *sample, float current_yaw_deg, float gz_dps,
@@ -678,7 +688,7 @@ void Motion_OnSample(const MotorSpeedSample *sample, float current_yaw_deg, floa
         } else if (task.mode == MOTION_MODE_TURN) {
             update_turn(sample, current_yaw_deg, gz_dps, attitude_losses, imu_valid, now_us);
         } else if (task.mode == MOTION_MODE_TRACK) {
-            update_track(sample, gray_bits, gray_valid);
+            update_track(sample, gz_dps, imu_valid, gray_bits, gray_valid);
         } else if (task.mode == MOTION_MODE_WAIT && !sample->running) {
             finish(MOTION_STATE_FAILED, motor_failure(sample));
         }

@@ -168,6 +168,26 @@ static void test_adaptive_speed_scheduling_and_gain_bounds(void)
     assert(!LineTrack_Init(&rejected, &config));
 }
 
+
+static void test_gyro_damping_reduces_diff(void)
+{
+    LineTrackConfig cfg = {
+        .kp_rpm_per_unit = 12.0f,
+        .kd_rpm_s_per_unit = 1.0f,
+        .max_diff_rpm = 60.0f,
+        .speed_cms = 25.0f,
+        .lost_timeout_ms = 500U,
+        .adaptive = true,
+    };
+    LineTrackState st_no_gyro, st_with_gyro;
+    LineTrackResult r_no, r_yes;
+    assert(LineTrack_Init(&st_no_gyro, &cfg));
+    assert(LineTrack_Init(&st_with_gyro, &cfg));
+    assert(LineTrack_UpdateWithGyro(&st_no_gyro, 0x40U, true, 0.01f, 0.0f, false, &r_no));
+    assert(LineTrack_UpdateWithGyro(&st_with_gyro, 0x40U, true, 0.01f, 80.0f, true, &r_yes));
+    assert(r_yes.diff_rpm < r_no.diff_rpm);
+}
+
 int main(void)
 {
     test_active_high_low_weighted_position();
@@ -177,6 +197,7 @@ int main(void)
     test_eight_active_channels_times_out();
     test_adaptive_gain_and_speed_scale();
     test_adaptive_speed_scheduling_and_gain_bounds();
+    test_gyro_damping_reduces_diff();
     puts("line track host tests passed");
     return 0;
 }

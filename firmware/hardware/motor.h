@@ -212,6 +212,8 @@ bool Motor_SpeedSetEncoder(const EncoderSpeedConfig *config, bool invert_a, bool
 
 /* 更新目标值，不使能电机。运行中按斜坡调整速度环参考值，含正常零速目标。 */
 bool Motor_SpeedSetTargets(float target_a_rpm, float target_b_rpm);
+/* 巡线转向差速通道：直接叠加到参考端，旁路基础速度斜坡。 */
+void Motor_SpeedSetSteerDiff(float diff_rpm);
 /* 同一目标接口的轮缘线速度入口，单位 m/s，沿用板端 RPM 限速。 */
 bool Motor_SpeedSetTargetsMps(float target_a_mps, float target_b_mps);
 
