@@ -146,7 +146,64 @@ Dialog {
             ColumnLayout {
                 Layout.fillWidth: true
                 visible: dialog.controls.connected
-                spacing: 10
+                spacing: 8
+                SectionCard {
+                    Layout.fillWidth: true
+                    title: "一键电机标定（1.死区 → 2.转向 → 3.PID辨识 → 4.应用并保存）"
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            ThemedButton {
+                                text: "开始一键标定"
+                                highlighted: true
+                                enabled: dialog.controls.canEdit && serialModel.motorControl.wizardState !== "running"
+                                onClicked: serialModel.motorControl.startMotorCalibrationWizard(wizardPauseCheck.checked, 40, 160)
+                            }
+                            ThemedButton {
+                                text: "继续 STEPID"
+                                highlighted: true
+                                visible: serialModel.motorControl.wizardState === "paused"
+                                onClicked: serialModel.motorControl.continueCalibrationWizard()
+                            }
+                            ThemedButton {
+                                text: "取消"
+                                enabled: serialModel.motorControl.wizardState === "running" || serialModel.motorControl.wizardState === "paused"
+                                onClicked: serialModel.motorControl.cancelCalibrationWizard()
+                            }
+                            CheckBox {
+                                id: wizardPauseCheck
+                                text: "STEPID 前暂停（小场地）"
+                                checked: true
+                            }
+                            Item { Layout.fillWidth: true }
+                            ThemedButton {
+                                text: "一键应用全部并保存"
+                                highlighted: true
+                                enabled: dialog.controls.canEdit && serialModel.motor.summary.pidTuneReady
+                                onClicked: {
+                                    const values = serialModel.motor.summary.pidTuneRecommendation
+                                    const ffAVal = dialog.modelA.kv > 0 ? Math.min(8.0, Math.max(0.3, Number(dialog.modelA.kv))) : Number(ffA.text || 2.8)
+                                    const ffBVal = dialog.modelB.kv > 0 ? Math.min(8.0, Math.max(0.3, Number(dialog.modelB.kv))) : Number(ffB.text || 2.8)
+                                    serialModel.motorControl.applyAllAndSave(
+                                        Number(values.kp), Number(values.ki), Number(values.kd),
+                                        Number(dutyLimit.text || 600), Number(speedLimit.text || 40),
+                                        ffAVal, ffBVal
+                                    )
+                                }
+                            }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            visible: serialModel.motorControl.wizardMessage.length > 0
+                            text: "向导状态 [" + serialModel.motorControl.wizardState + " · " + serialModel.motorControl.wizardStep + "/4]：" + serialModel.motorControl.wizardMessage
+                            color: serialModel.motorControl.wizardState === "failed" ? Theme.Theme.warning : Theme.Theme.secondary
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                }
                 RowLayout {
                     Layout.fillWidth: true
                     visible: dialog.controls.canQuery && !dialog.controls.canEdit

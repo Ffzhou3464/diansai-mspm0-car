@@ -300,3 +300,11 @@ def test_msid_accepts_600_permille_and_conservative_ti_merge():
     expected_ki = expected_kp / max(res['ti_a'], res['ti_b'])
     assert res['kp'] == round(expected_kp, 3)
     assert res['ki'] == round(expected_ki, 3)
+
+
+def test_small_tau_simc_ki_stays_below_50():
+    m_a = FopdtModel('a', 0.3054, 0.032, 0.008, 20.0, 32.8, 100, 260)
+    m_b = FopdtModel('b', 0.3054, 0.032, 0.008, 20.0, 32.8, 100, 260)
+    for style in ('conservative', 'balanced'):
+        res = compute_imc_pi(m_a, m_b, style)
+        assert res['ki'] < 50.0

@@ -708,3 +708,40 @@ def test_encoder_cpr_status_highlights_flash_mismatch_and_minor_offset():
 
     text, level = describe_encoder_cpr([422, 422, 0, 0, 0, 0, 0, 0], [1, 1, 3, 1, 0, 1])
     assert level == 'mismatch' and '422' in text and '1768' in text and 'Flash 保留了旧参数' in text
+
+
+def test_calibration_wizard_flow_pause_continue_and_apply_all(tmp_path):
+    worker, motor = ready_link(tmp_path)
+    motor.startMotorCalibrationWizard(True, 40, 160)
+    assert motor.wizardState == 'running' and motor.wizardStep == 1
+    assert motor.pending is not None and motor.pending[1] == 'PROBEDZ'
+    reply(motor, 'PROBEDZ', 'OK')
+
+    motor.observe({'enc': 1, 'run': 0, 'fault': 0, 'deadzone_probe': {'state': 2, 'recommended': [80, 82, 84, 86]}})
+    assert motor.pending is not None and motor.pending[1] == 'SETDZ'
+    reply(motor, 'SETDZ', 'OK,80,82,84,86')
+    assert motor.wizardStep == 2
+    assert motor.pending is not None and motor.pending[1] == 'PROBETURN'
+    reply(motor, 'PROBETURN', 'OK')
+
+    motor.observe({'enc': 1, 'run': 0, 'fault': 0, 'turn_probe': {'state': 2}})
+    assert motor.wizardStep == 3 and motor.wizardState == 'paused'
+    motor.pending = None
+
+    motor.continueCalibrationWizard()
+    assert motor.wizardState == 'running'
+
+    motor.observe({'enc': 1, 'run': 0, 'fault': 0, 'step_id': {'state': 2}})
+    assert motor.wizardStep == 4 and motor.wizardState == 'done'
+
+    motor.applyAllAndSave(0.8, 25.0, 0.0, 600, 40.0, 3.27, 3.27)
+    assert motor.pending is not None and motor.pending[1] == 'SETPID'
+    reply(motor, 'SETPID', 'OK,A,800,25000,0,600,1175,B,800,25000,0,600,1175')
+    assert motor.pending is not None and motor.pending[1] == 'SETFF'
+    reply(motor, 'SETFF', 'OK,3270,3270')
+    assert motor.pending is not None and motor.pending[1] == 'SAVE'
+    reply(motor, 'SAVE', 'OK')
+
+    motor.startMotorCalibrationWizard(True, 40, 160)
+    motor.cancelCalibrationWizard()
+    assert motor.wizardState == 'idle' and motor.wizardStep == 0

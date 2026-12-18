@@ -289,11 +289,11 @@ def identify_fopdt(samples, step_t_us, low_duty, high_duty, channel):
 
 def _lambda(model, style):
     if style == 'conservative':
-        return max(4.0 * model.L, 0.5 * model.tau)
+        return max(0.12, 4.0 * model.L, 0.5 * model.tau)
     if style == 'balanced':
-        return max(2.0 * model.L, 0.25 * model.tau)
+        return max(0.08, 2.0 * model.L, 0.25 * model.tau)
     if style == 'aggressive':
-        return max(1.0 * model.L, 0.15 * model.tau)
+        return max(0.05, 1.0 * model.L, 0.15 * model.tau)
     raise ValueError(f'未知整定风格：{style}')
 
 

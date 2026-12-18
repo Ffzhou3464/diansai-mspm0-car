@@ -104,6 +104,12 @@ class MotorControlModel(QObject):
         self.target_revision = 0
         self.connection_revision = 0
         self.config_revision = 0
+        self.wizard_state = 'idle'
+        self.wizard_step = 0
+        self.wizard_message = ''
+        self._wizard_pause_before_step_id = True
+        self._wizard_base_delta = 40
+        self._wizard_step_delta = 160
 
     def key(self, field):
         return self.port.encode('utf8').hex() + '/' + field
@@ -484,6 +490,82 @@ class MotorControlModel(QObject):
         if self.view['canRunMotion']:
             self.issue('ODOMRESET')
 
+    @Property(str, notify=changed)
+    def wizardState(self):
+        return self.wizard_state
+
+    @Property(int, notify=changed)
+    def wizardStep(self):
+        return self.wizard_step
+
+    @Property(str, notify=changed)
+    def wizardMessage(self):
+        return self.wizard_message
+
+    @Slot(bool, int, int)
+    @Slot()
+    def startMotorCalibrationWizard(self, pause_before_step_id=True, base_delta=40, step_delta=160):
+        if not self.connected:
+            self.wizard_state = 'failed'
+            self.wizard_step = 0
+            self.wizard_message = '串口未连接，无法启动一键标定'
+            self.changed.emit()
+            return
+        self._wizard_pause_before_step_id = bool(pause_before_step_id)
+        self._wizard_base_delta = int(base_delta)
+        self._wizard_step_delta = int(step_delta)
+        self.wizard_state = 'running'
+        self.wizard_step = 1
+        self.wizard_message = '步骤 1/4：正在探测死区...'
+        self.flow.clear()
+        self.issue('PROBEDZ')
+        self.changed.emit()
+
+    @Slot()
+    def continueCalibrationWizard(self):
+        if self.wizard_state != 'paused' or self.wizard_step != 3:
+            return
+        self.wizard_state = 'running'
+        self.wizard_message = '步骤 3/4：正在执行阶跃辨识 (STEPID)...'
+        self.startStepId(self._wizard_base_delta, self._wizard_step_delta)
+        self.changed.emit()
+
+    @Slot()
+    def cancelCalibrationWizard(self):
+        if self.connected and self.wizard_state == 'running':
+            self.stop()
+        self.wizard_state = 'idle'
+        self.wizard_step = 0
+        self.wizard_message = '已取消一键标定'
+        self.changed.emit()
+
+    @Slot(float, float, float, int, float, float, float)
+    def applyAllAndSave(self, kp, ki, kd, duty_limit, speed_limit_cm_s, ff_a, ff_b):
+        if not self.connected:
+            self.bad_input('串口未连接')
+            return
+        try:
+            kp_i = int(round(float(kp) * 1000.0))
+            ki_i = int(round(float(ki) * 1000.0))
+            kd_i = int(round(float(kd) * 1000.0))
+            duty_i = int(duty_limit)
+            rpm_limit_i = int(round(float(speed_limit_cm_s) * 100.0 / (3.141592653589793 * 6.5) * 60.0 / 100.0 * 100.0))
+            ff_a_i = int(round(min(8.0, max(0.3, float(ff_a))) * 1000.0))
+            ff_b_i = int(round(min(8.0, max(0.3, float(ff_b))) * 1000.0))
+        except (TypeError, ValueError):
+            self.bad_input()
+            return
+        self.flow.clear()
+        self.flow.append(('SETFF', (ff_a_i, ff_b_i)))
+        self.flow.append(('SAVE', ()))
+        self.save_status = '正在应用 PID + 前馈并保存到 Flash...'
+        self.issue('SETPID', (kp_i, ki_i, kd_i, duty_i, max(100, rpm_limit_i)))
+        if self.wizard_step >= 3:
+            self.wizard_state = 'done'
+            self.wizard_step = 4
+            self.wizard_message = '标定参数已全部应用并保存到 Flash'
+        self.changed.emit()
+
     @Slot()
     def stop(self):
         if not self.connected:
@@ -492,6 +574,9 @@ class MotorControlModel(QObject):
         self.worker.set_motor_ping(False)
         self.flow.clear()
         self.restoring = False
+        if self.wizard_state in ('running', 'paused'):
+            self.wizard_state = 'failed'
+            self.wizard_message = f'已在步骤 {self.wizard_step}/4 中止'
         if self.pending and self.pending[1] == 'SAVE':
             self.save_status = '保存结果待查询'
         self.issue('STOP')
@@ -715,8 +800,53 @@ class MotorControlModel(QObject):
             if self.board['enc'] != enc or self.board['run'] != run:
                 self.board.update(enc=enc, run=run)
                 self.changed.emit()
+        if self.wizard_state == 'running' and telemetry:
+            self._advance_wizard_from_telemetry(telemetry)
         if motion_changed:
             self.changed.emit()
+
+    def _advance_wizard_from_telemetry(self, telemetry):
+        if self.wizard_step == 1:
+            dz = telemetry.get('deadzone_probe') if isinstance(telemetry, dict) else None
+            if dz:
+                if dz.get('state') == 2 and dz.get('recommended'):
+                    self.wizard_step = 2
+                    self.wizard_message = '步骤 2/4：正在下发推荐死区并探测左右转向...'
+                    self.flow.append(('PROBETURN', ()))
+                    self.issue('SETDZ', tuple(int(v) for v in dz['recommended']))
+                    self.changed.emit()
+                elif dz.get('state') == 3:
+                    self.wizard_state = 'failed'
+                    self.wizard_message = f"步骤 1/4 死区探测失败 (reason={dz.get('fail_reason', '?')})"
+                    self.changed.emit()
+        elif self.wizard_step == 2:
+            tp = telemetry.get('turn_probe') if isinstance(telemetry, dict) else None
+            if tp:
+                if tp.get('state') == 2:
+                    self.wizard_step = 3
+                    if self._wizard_pause_before_step_id:
+                        self.wizard_state = 'paused'
+                        self.wizard_message = '请确认前方空间或托起车轮后点击「继续 STEPID」'
+                    else:
+                        self.wizard_message = '步骤 3/4：正在执行阶跃辨识 (STEPID)...'
+                        self.startStepId(self._wizard_base_delta, self._wizard_step_delta)
+                    self.changed.emit()
+                elif tp.get('state') == 3:
+                    self.wizard_state = 'failed'
+                    self.wizard_message = f"步骤 2/4 转向探测失败 (reason={tp.get('fail_reason', '?')})"
+                    self.changed.emit()
+        elif self.wizard_step == 3:
+            sid = telemetry.get('step_id') if isinstance(telemetry, dict) else None
+            if sid:
+                if sid.get('state') == 2:
+                    self.wizard_step = 4
+                    self.wizard_state = 'done'
+                    self.wizard_message = '步骤 3/4 完成，请确认推荐参数后点击「一键应用全部并保存」'
+                    self.changed.emit()
+                elif sid.get('state') == 3:
+                    self.wizard_state = 'failed'
+                    self.wizard_message = f"步骤 3/4 STEPID 失败 (reason={sid.get('fail_reason', '?')})"
+                    self.changed.emit()
 
     def _stop_on_feedback_loss(self, now: float) -> bool:
         # 单向断流时继续 PING 会使板端看门狗失效。只对本机已启动的任务触发一次。
@@ -781,6 +911,9 @@ class MotorControlModel(QObject):
             if action != 'STATUS':
                 self.issue('STATUS')
                 self.message = f'{action} 超时，正在查询实际状态'
+            if self.wizard_state in ('running', 'paused'):
+                self.wizard_state = 'failed'
+                self.wizard_message = f'步骤 {self.wizard_step}/4 超时 ({action})'
             self.changed.emit()
 
     def confirm_store(self, values):
@@ -1022,6 +1155,10 @@ class MotorControlModel(QObject):
                 config['encoder'] = self.encoder[:4]
             elif action == 'SETDZ':
                 config['deadzone'] = self.deadzone
+                if self.wizard_state == 'running' and self.wizard_step == 1:
+                    self.wizard_step = 2
+                    self.wizard_message = '步骤 2/4：正在探测左右转向...'
+                    self.flow.append(('PROBETURN', ()))
             else:
                 config['targets'] = [self.board['a'], self.board['b']]
             self.save_config(config)

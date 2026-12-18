@@ -307,6 +307,12 @@ Item {
                         onClicked: serialModel.motorControl.decelerate()
                     }
                     ThemedButton {
+                        text: "一键标定"
+                        highlighted: true
+                        enabled: page.controls.connected
+                        onClicked: configDialog.open()
+                    }
+                    ThemedButton {
                         text: "停止驱动 (Space)"
                         danger: true
                         enabled: page.controls.connected
