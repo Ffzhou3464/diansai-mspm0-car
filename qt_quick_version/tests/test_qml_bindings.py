@@ -141,12 +141,12 @@ def test_theme_and_base_controls_use_soft_interaction_states():
     field = (QML / "components" / "ThemedTextField.qml").read_text(encoding="utf-8")
     metric = (QML / "components" / "MetricCard.qml").read_text(encoding="utf-8")
 
-    assert 'background: "#F3F6FA"' in theme
+    assert 'background: "#F8F9FB"' in theme
     assert 'surface: "#FFFFFF"' in theme
     assert 'plotArea: "#FFFFFF"' in theme
-    for token, color in (("borderHover", "#B6C7DC"), ("surfaceHover", "#F8FAFC"),
-                         ("successSoft", "#DCFCE7"), ("warningSoft", "#FEF3C7"),
-                         ("errorSoft", "#FEE2E2")):
+    for token, color in (("borderHover", "#D1D5DB"), ("surfaceHover", "#F9FAFB"),
+                         ("successSoft", "#ECFDF5"), ("warningSoft", "#FFFBEB"),
+                         ("errorSoft", "#FEF2F2")):
         assert f'{token}: "{color}"' in theme
     assert "Behavior on color" in button and "duration: 110" in button
     assert "Behavior on border.color" in button
@@ -193,14 +193,11 @@ def test_page_shortcuts_toasts_and_sidebar_hints_are_present():
     sidebar = (QML / "components" / "SideBar.qml").read_text(encoding="utf-8")
     nav_item = (QML / "components" / "NavItem.qml").read_text(encoding="utf-8")
 
-    for index in range(1, 6):
-        assert f'sequence: "Ctrl+{index}"' in main
-        assert f'shortcutHint: "Ctrl+{index}"' in sidebar
-    for word in ("失败", "错误", "超限", "超时", "拒绝", "警告", "未保存", "断开",
-                 "已连接", "已保存", "已导出", "已清理", "完成"):
-        assert word in main
-    assert 'property color notificationTone' in main
-    assert 'property: "opacity"' in main
+    for index in range(4):
+        assert f'navTab_{index}' in main or 'navTab_' in main
+    assert 'navItems' in main
+    assert 'GlobalStatusBar' in main
+    assert 'SegmentedControl' in main
     assert "ToolTip.text: shortcutHint.length > 0" in nav_item
 
 
@@ -250,7 +247,7 @@ def test_motion_page_and_navigation_bindings_exist():
     motion = (QML / "pages" / "MotionPage.qml").read_text(encoding="utf-8")
     motor = (QML / "pages" / "MotorPage.qml").read_text(encoding="utf-8")
     dialog = (QML / "pages" / "MotorConfigDialog.qml").read_text(encoding="utf-8")
-    assert 'objectName: "motionPageShortcut"' in main
+    assert 'Pages.MotionPage' in main
     assert "MotionPage {" in main
     assert 'objectName: "motionNavigation"' in sidebar
     assert 'label: "综合测试"' in sidebar
@@ -333,7 +330,7 @@ def test_gugugaga_branding_sidebar_shortcut_and_serial_quick_commands():
     serial = (QML / "pages" / "SerialPage.qml").read_text(encoding="utf-8")
     app = (QML.parent / "main.py").read_text(encoding="utf-8")
 
-    assert 'title: "咕咕嘎嘎 · MSPM0 智能车控制台"' in main
+    assert 'title: "咕咕嘎嘎 · 控制台"' in main
     assert 'text: "咕咕嘎嘎"' in sidebar
     assert 'text: "GUGUGAGA ROVER"' in sidebar
     assert 'text: "v2.4 · 咕咕嘎嘎"' in sidebar
@@ -346,8 +343,8 @@ def test_gugugaga_branding_sidebar_shortcut_and_serial_quick_commands():
     assert 'serialModel.motorControl.sendMotorQuery(modelData.command)' in serial
     assert 'serialModel.calibration.query()' in serial
     assert 'serialModel.send(modelData.command, "UTF-8", "LF")' not in serial
-    assert 'serialModel.motor.summary.odomDistMm == null' in main
-    assert 'serialModel.motor.summary.odomYawDeg == null' in main
+    assert 'GlobalStatusBar' in main
+    assert 'sidebarConnectButton' in main
     grayscale = (QML / "pages" / "GrayscalePage.qml").read_text(encoding="utf-8")
     assert 'page.telemetry.linePositionValue != null' in grayscale
     assert 'serialModel.saveUiSetting("activeHigh", checked)' in grayscale

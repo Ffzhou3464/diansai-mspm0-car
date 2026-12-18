@@ -1,255 +1,220 @@
 import QtQuick
-import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import QtQuick.Controls.Basic
 import "theme" as Theme
-import "components"
-import "pages"
+import "components" as Components
+import "pages" as Pages
 
 ApplicationWindow {
-    id: window
+    id: root
     visible: true
-    width: 1500
-    height: 980
-    minimumWidth: 1180
-    minimumHeight: 760
-    title: "咕咕嘎嘎 · MSPM0 智能车控制台"
+    width: 1180
+    height: 760
+    minimumWidth: 1024
+    minimumHeight: 680
+    title: "咕咕嘎嘎 · 控制台"
     color: Theme.Theme.background
-    palette.window: Theme.Theme.background
-    palette.windowText: Theme.Theme.text
-    palette.base: Theme.Theme.plotArea
-    palette.alternateBase: Theme.Theme.surface
-    palette.text: Theme.Theme.text
-    palette.button: Theme.Theme.raised
-    palette.buttonText: Theme.Theme.text
-    palette.highlight: Theme.Theme.accent
-    palette.highlightedText: "#FFFFFF"
-    palette.placeholderText: Theme.Theme.muted
-    property int currentPage: 0
-    readonly property color notificationTone: {
-        if (messageHasAny(["失败", "错误", "超限", "超时", "拒绝"]))
-            return Theme.Theme.error
-        if (messageHasAny(["警告", "未保存", "断开"]))
-            return Theme.Theme.warning
-        if (messageHasAny(["已连接", "已保存", "已导出", "已清理", "完成"]))
-            return Theme.Theme.success
-        return Theme.Theme.accent
-    }
 
-    function messageHasAny(words) {
-        for (let index = 0; index < words.length; ++index) {
-            if (toast.message.indexOf(words[index]) >= 0)
-                return true
-        }
-        return false
-    }
+    property int currentTab: 0
+    readonly property var navItems: ["电机与标定", "运动与循迹", "姿态与校准", "串口与传感"]
 
     Shortcut {
-        objectName: "serialPageShortcut"
-        sequence: "Ctrl+1"
-        context: Qt.WindowShortcut
-        onActivated: window.currentPage = 0
-    }
-    Shortcut {
-        objectName: "imuPageShortcut"
-        sequence: "Ctrl+2"
-        context: Qt.WindowShortcut
-        onActivated: window.currentPage = 1
-    }
-    Shortcut {
-        objectName: "motorPageShortcut"
-        sequence: "Ctrl+3"
-        context: Qt.WindowShortcut
-        onActivated: window.currentPage = 2
-    }
-    Shortcut {
-        objectName: "grayscalePageShortcut"
-        sequence: "Ctrl+4"
-        context: Qt.WindowShortcut
-        onActivated: window.currentPage = 3
-    }
-    Shortcut {
-        objectName: "motionPageShortcut"
-        sequence: "Ctrl+5"
-        context: Qt.WindowShortcut
-        onActivated: window.currentPage = 4
+        sequence: "Space"
+        enabled: serialModel.connected
+        onActivated: serialModel.motorControl.stop()
     }
 
     RowLayout {
         anchors.fill: parent
         spacing: 0
 
-        SideBar {
-            id: navigation
-            currentIndex: window.currentPage
-            onPageSelected: function(index) { window.currentPage = index }
+        // 左侧 176px 固定导航栏
+        Rectangle {
+            Layout.preferredWidth: 176
+            Layout.fillHeight: true
+            color: Theme.Theme.sidebar
+
+            Rectangle {
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                anchors.right: parent.right
+                width: 1
+                color: Theme.Theme.border
+            }
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 12
+                spacing: 12
+
+                // 品牌区
+                Text {
+                    text: "咕咕嘎嘎 · 控制台"
+                    color: Theme.Theme.text
+                    font.family: Theme.Theme.fontBody
+                    font.pixelSize: Theme.Theme.fontTitle
+                    font.weight: Font.Bold
+                    Layout.fillWidth: true
+                }
+
+                // 紧凑串口连接区
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    ComboBox {
+                        id: portBox
+                        objectName: "sidebarPortBox"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Theme.Theme.controlHeight
+                        model: serialModel.portOptions
+                        onActivated: serialModel.selectPort(currentText)
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        ComboBox {
+                            id: baudBox
+                            objectName: "sidebarBaudBox"
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Theme.Theme.controlHeight
+                            model: serialModel.baudOptions
+                            currentIndex: Math.max(0, serialModel.baudOptions.indexOf(String(serialModel.baudRate)))
+                            onActivated: serialModel.setBaudRate(Number(currentText))
+                        }
+                        Components.ActionButton {
+                            objectName: "sidebarRefreshButton"
+                            text: "刷新"
+                            variant: "secondary"
+                            implicitWidth: 48
+                            onClicked: serialModel.refreshPorts()
+                        }
+                    }
+
+                    Components.ActionButton {
+                        objectName: "sidebarConnectButton"
+                        Layout.fillWidth: true
+                        text: serialModel.connected ? "断开串口" : "连接串口"
+                        variant: serialModel.connected ? "secondary" : "primary"
+                        onClicked: {
+                            if (serialModel.connected) {
+                                serialModel.closePort()
+                            } else {
+                                serialModel.openPort(serialModel.selectedPort, serialModel.baudRate)
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    height: 1
+                    color: Theme.Theme.border
+                }
+
+                // 4 项主导航
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+
+                    Repeater {
+                        model: root.navItems
+                        delegate: Button {
+                            required property int index
+                            required property string modelData
+                            readonly property bool active: root.currentTab === index
+
+                            objectName: "navTab_" + index
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 34
+                            padding: 0
+                            hoverEnabled: true
+                            onClicked: root.currentTab = index
+
+                            contentItem: Text {
+                                text: modelData
+                                leftPadding: 10
+                                font.family: Theme.Theme.fontBody
+                                font.pixelSize: Theme.Theme.fontText
+                                font.weight: active ? Font.DemiBold : Font.Normal
+                                color: active ? Theme.Theme.text : Theme.Theme.secondary
+                                verticalAlignment: Text.AlignVCenter
+                            }
+
+                            background: Rectangle {
+                                radius: Theme.Theme.radiusSmall
+                                color: active ? Theme.Theme.surface
+                                              : (parent.hovered ? Theme.Theme.surfaceHover : "transparent")
+                                border.width: active ? 1 : 0
+                                border.color: Theme.Theme.border
+                            }
+                        }
+                    }
+                }
+
+                Item { Layout.fillHeight: true }
+            }
         }
 
+        // 右侧主体：固定 GlobalStatusBar + 页面容器
         ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 0
 
+            Components.GlobalStatusBar {
+                Layout.fillWidth: true
+                connected: serialModel.connected
+                portText: serialModel.connected ? serialModel.selectedPort : "未连接"
+                imuReady: serialModel.imu.ready
+                turnInverted: Boolean(serialModel.motorControl.view.headingInvert)
+                flashSaved: serialModel.motorControl.view.flashSyncStatus === "已同步"
+                grayscaleStatus: serialModel.grayscale.status
+                onEmergencyStop: serialModel.motorControl.stop()
+            }
+
             StackLayout {
+                id: pageStack
+                objectName: "mainPageStack"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.leftMargin: 22
-                Layout.rightMargin: 22
-                Layout.bottomMargin: 8
-                currentIndex: window.currentPage
+                currentIndex: root.currentTab
 
-                SerialPage { }
-                ImuPage { }
-                MotorPage { }
-                GrayscalePage { }
-                MotionPage {
-                    onNavigateToPage: function(index) { window.currentPage = index }
-                }
-            }
+                Pages.MotorPage { id: motorPage }
+                Pages.MotionPage { id: motionPage }
+                Pages.ImuPage { id: imuPage }
 
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 34
-                color: Theme.Theme.navigation
-                border.color: Theme.Theme.border
-                border.width: 1
-
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 22
-                    anchors.rightMargin: 22
-                    spacing: 16
-                    Text {
-                        text: serialModel.statusText
-                        color: serialModel.connected ? Theme.Theme.success : Theme.Theme.secondary
-                        font.family: AppFonts.ui
-                        font.pointSize: 8
-                        Layout.maximumWidth: 380
-                        elide: Text.ElideRight
+                // 第 4 页：串口与传感（分段切换 SerialPage / GrayscalePage）
+                ColumnLayout {
+                    spacing: 0
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: 42
+                        color: Theme.Theme.background
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: Theme.Theme.space
+                            anchors.rightMargin: Theme.Theme.space
+                            Components.SegmentedControl {
+                                id: sensorSegment
+                                objectName: "sensorSegmentControl"
+                                items: ["串口调试", "灰度传感"]
+                                currentIndex: 0
+                                equalWidth: false
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
                     }
-                    Text {
-                        text: "RX " + serialModel.rxBytes + " B"
-                        color: Theme.Theme.muted
-                        font.family: AppFonts.mono
-                        font.pointSize: 8
-                    }
-                    Text {
-                        text: window.currentPage === 0
-                              ? "TX " + serialModel.txBytes + " B · RX "
-                                + (serialModel.rxRate / 1024).toFixed(1) + " KB/s"
-                              : window.currentPage === 1
-                              ? "IMU " + imuModel.quality.received + " 帧 · " + imuModel.plotRateText
-                              : window.currentPage === 2
-                              ? "MPID " + serialModel.motor.summary.received + " 帧 · 绘图 "
-                                + serialModel.motor.plotRate + " FPS"
-                              : window.currentPage === 3
-                              ? "灰度 " + serialModel.grayscale.snapshot.rate + " Hz · 缺号 "
-                                + serialModel.grayscale.snapshot.missing
-                              : serialModel.motor.summary.motionStateText + " · 里程 "
-                                + (serialModel.motor.summary.odomDistMm == null ? "—"
-                                   : (serialModel.motor.summary.odomDistMm / 10).toFixed(1))
-                                + " cm · IMU Yaw "
-                                + (serialModel.motor.summary.odomYawDeg == null ? "—"
-                                   : Number(serialModel.motor.summary.odomYawDeg).toFixed(2)) + "°"
-                        color: Theme.Theme.muted
-                        font.family: AppFonts.mono
-                        font.pointSize: 8
-                        elide: Text.ElideRight
-                    }
-                    Item { Layout.fillWidth: true }
-                    Text {
-                        text: serialModel.lastError
-                        color: Theme.Theme.error
-                        font.family: AppFonts.ui
-                        font.pointSize: 8
-                        elide: Text.ElideRight
-                        Layout.maximumWidth: 500
+                    StackLayout {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        currentIndex: sensorSegment.currentIndex
+                        Pages.SerialPage { id: serialPage }
+                        Pages.GrayscalePage { id: grayscalePage }
                     }
                 }
             }
-        }
-    }
-
-    Popup {
-        id: toast
-        property string message: ""
-        x: Math.max(20, window.width - width - 28)
-        y: 18
-        width: Math.min(520, window.width - 40)
-        height: Math.min(84, Math.max(50, toastText.implicitHeight + 24))
-        padding: 12
-        modal: false
-        focus: false
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-        enter: Transition {
-            NumberAnimation {
-                property: "opacity"
-                from: 0
-                to: 1
-                duration: 120
-                easing.type: Easing.OutCubic
-            }
-        }
-        exit: Transition {
-            NumberAnimation {
-                property: "opacity"
-                from: 1
-                to: 0
-                duration: 100
-                easing.type: Easing.InCubic
-            }
-        }
-        background: Rectangle {
-            radius: 9
-            color: "#FFFFFF"
-            border.width: 1
-            border.color: Theme.Theme.border
-        }
-        contentItem: RowLayout {
-            spacing: 10
-            Rectangle {
-                Layout.preferredWidth: 4
-                Layout.fillHeight: true
-                Layout.topMargin: 3
-                Layout.bottomMargin: 3
-                radius: 2
-                color: window.notificationTone
-            }
-            Text {
-                id: toastText
-                Layout.fillWidth: true
-                text: toast.message
-                color: Theme.Theme.text
-                font.family: AppFonts.ui
-                font.pointSize: 9
-                verticalAlignment: Text.AlignVCenter
-                wrapMode: Text.WrapAnywhere
-                maximumLineCount: 2
-                elide: Text.ElideRight
-            }
-        }
-        Timer {
-            id: toastTimer
-            interval: 2800
-            onTriggered: toast.close()
-        }
-    }
-
-    Connections {
-        target: serialModel
-        function onNotification(message) {
-            toast.message = message
-            toast.open()
-            toastTimer.restart()
-        }
-    }
-
-    Timer {
-        interval: 250
-        repeat: true
-        running: true
-        onTriggered: {
-            imuModel.refreshStatus()
-            serialModel.motor.refreshPlotRate()
         }
     }
 }
