@@ -63,8 +63,10 @@ def run() -> int:
     app.setOrganizationName("TraceLine")
 
     ico_path = ROOT / "assets" / "app_icon.ico"
+    png_path = ROOT / "assets" / "app_icon.png"
     svg_path = ROOT / "assets" / "app_icon.svg"
-    app.setWindowIcon(QIcon(str(ico_path if ico_path.exists() else svg_path)))
+    icon_file = ico_path if ico_path.exists() else (png_path if png_path.exists() else svg_path)
+    app.setWindowIcon(QIcon(str(icon_file)))
 
     engine = QQmlApplicationEngine()
     fonts = AppFonts()
@@ -93,6 +95,7 @@ def run() -> int:
         return 2
 
     window = engine.rootObjects()[0]
+    app_runtime.attach_window(window)
     if args.page != "motor" or app_runtime.lastTab == 0:
         window.setProperty("currentTab", PAGES.index(args.page) if args.page != "motor" else app_runtime.lastTab)
     else:

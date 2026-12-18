@@ -1,6 +1,7 @@
 """Native desktop lifecycle, single-instance lock, crash logging, and window persistence."""
 from __future__ import annotations
 
+import ctypes
 import faulthandler
 import os
 import sys
@@ -64,6 +65,25 @@ def install_crash_handlers(log_dir: Path) -> Path:
     return crash_log
 
 
+def apply_windows_titlebar(window, dark_mode: bool) -> None:
+    """Sync Windows 11 DWM titlebar dark/light attributes with current theme."""
+    if sys.platform != "win32" or window is None:
+        return
+    try:
+        hwnd = int(window.winId())
+        if hwnd <= 0:
+            return
+        dwmapi = ctypes.windll.dwmapi
+        use_dark = ctypes.c_int(1 if dark_mode else 0)
+        caption = ctypes.c_int(0x001E1916 if dark_mode else 0x00EEE9E6)
+        text = ctypes.c_int(0x00F2ECE8 if dark_mode else 0x00221611)
+        dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(use_dark), ctypes.sizeof(use_dark))
+        dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption), ctypes.sizeof(caption))
+        dwmapi.DwmSetWindowAttribute(hwnd, 36, ctypes.byref(text), ctypes.sizeof(text))
+    except Exception:
+        pass
+
+
 class AppRuntime(QObject):
     """Expose desktop persistence, version info, and log folder actions to QML."""
 
@@ -73,6 +93,23 @@ class AppRuntime(QObject):
         super().__init__()
         self._log_dir = log_dir
         self._settings = settings or QSettings("TraceLine", "TraceLine")
+        self._window = None
+
+    def attach_window(self, window) -> None:
+        self._window = window
+        apply_windows_titlebar(window, self.darkMode)
+
+    @Property(bool, notify=changed)
+    def darkMode(self) -> bool:
+        val = self._settings.value("ui/darkMode", True)
+        return str(val).lower() == "true" if isinstance(val, str) else bool(val)
+
+    @Slot(bool)
+    def setDarkMode(self, dark: bool) -> None:
+        self._settings.setValue("ui/darkMode", bool(dark))
+        self._settings.sync()
+        apply_windows_titlebar(self._window, bool(dark))
+        self.changed.emit()
 
     @Property(str, constant=True)
     def appVersion(self) -> str:

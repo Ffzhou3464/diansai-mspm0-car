@@ -89,6 +89,28 @@ def test_phase5_main_qml_offscreen_brand_and_close_guard(tmp_path):
         app.processEvents()
         assert win.property("toastMessage") == "串口已连接"
 
+        # 验证深/浅色切换按钮与持久化
+        assert rt.darkMode is True
+        toggle = win.findChild(QObject, "themeToggleButton")
+        if toggle is None and hasattr(win, "contentItem") and win.contentItem() is not None:
+            def _find(obj, name):
+                if obj.objectName() == name:
+                    return obj
+                if hasattr(obj, "childItems"):
+                    for c in obj.childItems():
+                        r = _find(c, name)
+                        if r is not None:
+                            return r
+                return None
+            toggle = _find(win.contentItem(), "themeToggleButton")
+        assert toggle is not None
+        toggle.clicked.emit()
+        app.processEvents()
+        assert rt.darkMode is False
+        toggle.clicked.emit()
+        app.processEvents()
+        assert rt.darkMode is True
+
         bad = [m for m in messages if any(k in m for k in ("ReferenceError", "TypeError", "Cannot assign", "is not a type"))]
         assert not bad, f"QML runtime errors: {bad}"
     finally:

@@ -17,6 +17,17 @@ ApplicationWindow {
     minimumHeight: 680
     title: "TraceLine · 迹线"
     color: Theme.Theme.background
+    palette.window: Theme.Theme.background
+    palette.windowText: Theme.Theme.text
+    palette.base: Theme.Theme.surface
+    palette.text: Theme.Theme.text
+    palette.button: Theme.Theme.surface
+    palette.buttonText: Theme.Theme.text
+    palette.highlight: Theme.Theme.accent
+    palette.highlightedText: "#FFFFFF"
+    Component.onCompleted: {
+        if (typeof appRuntime !== "undefined" && appRuntime) Theme.Theme.darkMode = appRuntime.darkMode
+    }
 
     property int currentTab: 0
     property bool forceCloseApproved: false
@@ -39,17 +50,8 @@ ApplicationWindow {
         title: "安全退出确认"
         modal: true
         standardButtons: Dialog.Ok | Dialog.Cancel
-        onAccepted: {
-            serialModel.motorControl.stop()
-            root.forceCloseApproved = true
-            root.close()
-        }
-        contentItem: Text {
-            text: "电机正在运行或标定进行中，是否急停并退出 TraceLine？"
-            color: Theme.Theme.text
-            font.family: Theme.Theme.fontBody
-            font.pixelSize: Theme.Theme.fontText
-        }
+        onAccepted: { serialModel.motorControl.stop(); root.forceCloseApproved = true; root.close() }
+        contentItem: Text { text: "电机正在运行或标定进行中，是否急停并退出 TraceLine？"; color: Theme.Theme.text; font.family: Theme.Theme.fontBody; font.pixelSize: Theme.Theme.fontText }
     }
 
     Dialog {
@@ -62,11 +64,7 @@ ApplicationWindow {
             spacing: 8
             Text { text: "TraceLine · 迹线控制台  v" + (typeof appRuntime !== "undefined" && appRuntime ? appRuntime.appVersion : "1.0.0"); font.family: Theme.Theme.fontBody; font.pixelSize: Theme.Theme.fontSection; font.weight: Font.DemiBold; color: Theme.Theme.text }
             Text { text: "快捷键：Space / F12 急停 · Enter 确认当前参数"; font.family: Theme.Theme.fontBody; font.pixelSize: Theme.Theme.fontCaption; color: Theme.Theme.secondary }
-            Components.ActionButton {
-                text: "打开日志目录"
-                variant: "secondary"
-                onClicked: if (typeof appRuntime !== "undefined" && appRuntime) appRuntime.openLogDir()
-            }
+            Components.ActionButton { text: "打开日志目录"; variant: "secondary"; onClicked: if (typeof appRuntime !== "undefined" && appRuntime) appRuntime.openLogDir() }
         }
     }
 
@@ -75,12 +73,7 @@ ApplicationWindow {
         enabled: serialModel.connected && !(root.activeFocusItem instanceof TextInput)
         onActivated: serialModel.motorControl.stop()
     }
-
-    Shortcut {
-        sequence: "F12"
-        enabled: serialModel.connected
-        onActivated: serialModel.motorControl.stop()
-    }
+    Shortcut { sequence: "F12"; enabled: serialModel.connected; onActivated: serialModel.motorControl.stop() }
 
     RowLayout {
         anchors.fill: parent
@@ -200,6 +193,18 @@ ApplicationWindow {
                 }
 
                 Item { Layout.fillHeight: true }
+
+                Components.ActionButton {
+                    objectName: "themeToggleButton"
+                    Layout.fillWidth: true
+                    text: Theme.Theme.darkMode ? "深色外观" : "浅色外观"
+                    variant: "secondary"
+                    onClicked: {
+                        const next = !Theme.Theme.darkMode
+                        Theme.Theme.darkMode = next
+                        if (typeof appRuntime !== "undefined" && appRuntime) appRuntime.setDarkMode(next)
+                    }
+                }
 
                 Components.ActionButton {
                     objectName: "aboutButton"

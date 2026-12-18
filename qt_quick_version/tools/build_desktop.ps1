@@ -5,8 +5,6 @@ if (-not (Test-Path $VenvPy)) {
     throw "Virtual environment python not found: $VenvPy"
 }
 
-& $VenvPy (Join-Path $PSScriptRoot "generate_icon.py")
-
 & $VenvPy -m PyInstaller `
     --noconfirm `
     --clean `
@@ -19,5 +17,9 @@ if (-not (Test-Path $VenvPy)) {
     --distpath (Join-Path $Root "dist") `
     --workpath (Join-Path $Root "build") `
     (Join-Path $Root "main.py")
+
+if ($LASTEXITCODE -ne 0) {
+    throw "PyInstaller build failed with exit code $LASTEXITCODE"
+}
 
 Write-Host "Build completed:" (Join-Path $Root "dist\TraceLine\TraceLine.exe")
