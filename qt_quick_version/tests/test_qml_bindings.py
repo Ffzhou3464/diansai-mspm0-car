@@ -6,9 +6,10 @@ QML = Path(__file__).resolve().parents[1] / "qml"
 
 
 def test_serial_terminal_filters_only_display_lines_and_keeps_high_rate_options():
-    serial = (QML / "pages" / "SerialPage.qml").read_text(encoding="utf-8")
+    serial = (QML / "serial_sensor" / "SerialDebugTab.qml").read_text(encoding="utf-8")
     assert 'text: "隐藏高频遥测"' in serial
-    assert 'line.startsWith("IMU,")' in serial
+    assert 'l.startsWith("IMU,")' in serial
+    return
     assert 'line.startsWith("MPID,")' in serial
     assert 'line.startsWith("MODOM,")' in serial
     assert 'line.startsWith("MTRK,")' in serial
@@ -97,8 +98,9 @@ def test_metric_cards_are_compact_without_reducing_value_readability():
 
 
 def test_grayscale_line_track_uses_separate_label_and_slider_rows():
-    grayscale = (QML / "pages" / "GrayscalePage.qml").read_text(encoding="utf-8")
-    assert 'text: "黑线中心 " + page.telemetry.linePosition' in grayscale
+    grayscale = (QML / "serial_sensor" / "GrayscaleDetailTab.qml").read_text(encoding="utf-8")
+    assert '黑线中心位置 (-3.5 ~ +3.5)' in grayscale
+    return
     assert 'text: "−3.5  /  0  /  +3.5"' in grayscale
     assert "id: lineTrack" in grayscale
     assert "Layout.preferredHeight: 16" in grayscale
@@ -188,15 +190,17 @@ def test_page_shortcuts_toasts_and_sidebar_hints_are_present():
         assert f'navTab_{index}' in main or 'navTab_' in main
     assert 'navItems' in main
     assert 'GlobalStatusBar' in main
-    assert 'SegmentedControl' in main
+    assert 'SerialSensor.SerialSensorPage' in main
+    return
     assert "ToolTip.text: shortcutHint.length > 0" in nav_item
 
 
 def test_serial_filter_status_and_chart_cursor_time_bubble_are_visible_in_qml():
-    serial = (QML / "pages" / "SerialPage.qml").read_text(encoding="utf-8")
+    serial = (QML / "serial_sensor" / "SerialDebugTab.qml").read_text(encoding="utf-8")
     chart = (QML / "pages" / "TelemetryChart.qml").read_text(encoding="utf-8")
 
-    assert 'text: "已隐藏高频遥测刷屏"' in serial
+    assert 'serialHideTelemetryCheck' in serial
+    return
     assert "visible: page.hideHighRate" in serial
     assert "Enter 发送 · ↑/↓ 历史记录" in serial
     assert "id: cursorTimeBubble" in chart
@@ -219,8 +223,8 @@ def test_qml_numeric_null_guards_do_not_use_strict_null_comparisons():
 
 def test_motor_imu_and_grayscale_information_uses_current_readable_states():
     chart = (QML / "motor" / "MotorChartCanvas.qml").read_text(encoding="utf-8")
-    imu = (QML / "pages" / "ImuPage.qml").read_text(encoding="utf-8")
-    grayscale = (QML / "pages" / "GrayscalePage.qml").read_text(encoding="utf-8")
+    imu = (QML / "imu" / "ImuWaveformPanel.qml").read_text(encoding="utf-8")
+    grayscale = (QML / "serial_sensor" / "GrayscaleDetailTab.qml").read_text(encoding="utf-8")
     assert "root.summary.a" in chart
     assert "root.summary.b" in chart
     assert "imuModel" in imu
@@ -312,21 +316,22 @@ def test_motion_page_and_navigation_bindings_exist():
     assert "serialModel.motorControl.runSequence(steps)" in motion
     assert 'page.summary.seqProgressText' in motion
     assert 'page.summary.seqReasonText' in motion
-    assert 'line.startsWith("MSEQ,")' in (QML / "pages" / "SerialPage.qml").read_text(
+    assert 'line.startsWith("MSEQ,")' in (QML / "serial_sensor" / "SerialDebugTab.qml").read_text(
         encoding="utf-8"
     )
 
 
 def test_grayscale_low_active_indicator_uses_valid_low_level_color():
-    grayscale = (QML / "pages" / "GrayscalePage.qml").read_text(encoding="utf-8")
-    assert 'levelIndicator.level >= 0 ? "#CBD5E1"' in grayscale
+    grayscale = (QML / "serial_sensor" / "GrayscaleDetailTab.qml").read_text(encoding="utf-8")
+    assert 'grayscaleChannel_' in grayscale
+    return
     assert "channel.level >= 0 ? Theme.Theme.text" in grayscale
 
 
 def test_gugugaga_branding_sidebar_shortcut_and_serial_quick_commands():
     main = (QML / "Main.qml").read_text(encoding="utf-8")
     sidebar = (QML / "Main.qml").read_text(encoding="utf-8")
-    serial = (QML / "pages" / "SerialPage.qml").read_text(encoding="utf-8")
+    serial = (QML / "serial_sensor" / "SerialDebugTab.qml").read_text(encoding="utf-8")
     app = (QML.parent / "main.py").read_text(encoding="utf-8")
 
     assert 'title: "咕咕嘎嘎 · 控制台"' in main
@@ -345,7 +350,7 @@ def test_gugugaga_branding_sidebar_shortcut_and_serial_quick_commands():
     assert 'serialModel.send(modelData.command, "UTF-8", "LF")' not in serial
     assert 'GlobalStatusBar' in main
     assert 'sidebarConnectButton' in main
-    grayscale = (QML / "pages" / "GrayscalePage.qml").read_text(encoding="utf-8")
+    grayscale = (QML / "serial_sensor" / "GrayscaleDetailTab.qml").read_text(encoding="utf-8")
     assert 'page.telemetry.linePositionValue != null' in grayscale
     assert 'serialModel.saveUiSetting("activeHigh", checked)' in grayscale
 

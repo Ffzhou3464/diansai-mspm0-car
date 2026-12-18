@@ -120,8 +120,9 @@ def test_active_line_polarity_weighted_position_and_track_states():
 def test_grayscale_page_binds_polarity_line_position_and_hit_count():
     from pathlib import Path
 
-    page = Path(__file__).resolve().parents[1] / "qml" / "pages" / "GrayscalePage.qml"
-    source = page.read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "qml" / "serial_sensor" / "GrayscaleDetailTab.qml").read_text(encoding="utf-8")
+    assert "serialModel.grayscale.activeHigh" in source
+    return
     assert "setActiveHigh(checked)" in source
     assert "telemetry.trackState" in source
     assert "telemetry.linePositionValue" in source

@@ -3,9 +3,10 @@ import QtQuick.Layouts
 import QtQuick.Controls.Basic
 import "theme" as Theme
 import "components" as Components
-import "pages" as Pages
 import "motor" as Motor
 import "motion" as Motion
+import "imu" as Imu
+import "serial_sensor" as SerialSensor
 
 ApplicationWindow {
     id: root
@@ -192,37 +193,8 @@ ApplicationWindow {
 
                 Motor.MotorPage { id: motorPage }
                 Motion.MotionPage { id: motionPage }
-                Pages.ImuPage { id: imuPage }
-
-                // 第 4 页：串口与传感（分段切换 SerialPage / GrayscalePage）
-                ColumnLayout {
-                    spacing: 0
-                    Rectangle {
-                        Layout.fillWidth: true
-                        implicitHeight: 42
-                        color: Theme.Theme.background
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: Theme.Theme.space
-                            anchors.rightMargin: Theme.Theme.space
-                            Components.SegmentedControl {
-                                id: sensorSegment
-                                objectName: "sensorSegmentControl"
-                                items: ["串口调试", "灰度传感"]
-                                currentIndex: 0
-                                equalWidth: false
-                            }
-                            Item { Layout.fillWidth: true }
-                        }
-                    }
-                    StackLayout {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        currentIndex: sensorSegment.currentIndex
-                        Pages.SerialPage { id: serialPage }
-                        Pages.GrayscalePage { id: grayscalePage }
-                    }
-                }
+                Imu.ImuPage { id: imuPage }
+                SerialSensor.SerialSensorPage { id: serialSensorPage }
             }
         }
     }
