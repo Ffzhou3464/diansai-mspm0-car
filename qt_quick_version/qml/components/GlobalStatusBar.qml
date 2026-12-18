@@ -13,13 +13,13 @@ Rectangle {
 
     signal emergencyStop()
 
-    color: Theme.Theme.surface
-    implicitHeight: 40
+    color: Theme.Theme.sidebar
+    implicitHeight: 36
 
     Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.bottom: parent.bottom
+        anchors.top: parent.top
         height: 1
         color: Theme.Theme.border
     }

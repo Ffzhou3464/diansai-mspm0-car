@@ -75,38 +75,34 @@ ApplicationWindow {
     }
     Shortcut { sequence: "F12"; enabled: serialModel.connected; onActivated: serialModel.motorControl.stop() }
 
-    RowLayout {
+    ColumnLayout {
         anchors.fill: parent
         spacing: 0
 
-        Rectangle {
-            Layout.preferredWidth: 176
+        RowLayout {
+            Layout.fillWidth: true
             Layout.fillHeight: true
-            color: Theme.Theme.sidebar
+            spacing: 0
 
             Rectangle {
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                anchors.right: parent.right
-                width: 1
-                color: Theme.Theme.border
-            }
+                Layout.preferredWidth: 176
+                Layout.fillHeight: true
+                color: Theme.Theme.sidebar
 
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.margins: 12
-                spacing: 12
-
-                Text {
-                    text: "TraceLine · 迹线"
-                    color: Theme.Theme.text
-                    font.family: Theme.Theme.fontBody
-                    font.pixelSize: Theme.Theme.fontTitle
-                    font.weight: Font.Bold
-                    Layout.fillWidth: true
+                Rectangle {
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    anchors.right: parent.right
+                    width: 1
+                    color: Theme.Theme.border
                 }
 
                 ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    spacing: 12
+
+                    ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 6
 
@@ -216,22 +212,6 @@ ApplicationWindow {
             }
         }
 
-        ColumnLayout {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            spacing: 0
-
-            Components.GlobalStatusBar {
-                Layout.fillWidth: true
-                connected: serialModel.connected
-                portText: serialModel.connected ? serialModel.selectedPort : "未连接"
-                imuReady: imuModel.ready
-                turnInverted: Boolean(serialModel.motorControl.view.headingInvert)
-                flashSaved: serialModel.motorControl.view.flashSyncStatus === "已同步"
-                grayscaleStatus: serialModel.grayscale.status
-                onEmergencyStop: serialModel.motorControl.stop()
-            }
-
             StackLayout {
                 id: pageStack
                 objectName: "mainPageStack"
@@ -245,6 +225,17 @@ ApplicationWindow {
                 SerialSensor.SerialSensorPage { id: serialSensorPage }
             }
         }
+
+        Components.GlobalStatusBar {
+            Layout.fillWidth: true
+            connected: serialModel.connected
+            portText: serialModel.connected ? serialModel.selectedPort : "未连接"
+            imuReady: imuModel.ready
+            turnInverted: Boolean(serialModel.motorControl.view.headingInvert)
+            flashSaved: serialModel.motorControl.view.flashSyncStatus === "已同步"
+            grayscaleStatus: serialModel.grayscale.status
+            onEmergencyStop: serialModel.motorControl.stop()
+        }
     }
 
     // 右上角 Toast 轻提示条
@@ -254,7 +245,7 @@ ApplicationWindow {
         visible: root.toastMessage.length > 0
         anchors.top: parent.top
         anchors.right: parent.right
-        anchors.topMargin: 48
+        anchors.topMargin: 12
         anchors.rightMargin: 16
         width: Math.min(360, toastText.implicitWidth + 24)
         height: 32
