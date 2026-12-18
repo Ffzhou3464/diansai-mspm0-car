@@ -1,0 +1,185 @@
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Controls.Basic
+import "../theme" as Theme
+import "../components" as Components
+
+ColumnLayout {
+    id: root
+    property var summary: serialModel.motor.summary
+    property var controls: serialModel.motorControl.view
+    property string selectedStyle: "balanced"
+
+    spacing: Theme.Theme.spaceMd
+
+    // 4 步进度指示
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 4
+        Repeater {
+            model: ["1 死区", "2 转向", "3 辨识", "4 保存"]
+            delegate: Rectangle {
+                required property int index
+                required property string modelData
+                readonly property int stepNum: index + 1
+                readonly property bool active: serialModel.motorControl.wizardStep === stepNum
+                readonly property bool done: serialModel.motorControl.wizardStep > stepNum || serialModel.motorControl.wizardState === "done"
+
+                Layout.fillWidth: true
+                height: 24
+                radius: 4
+                color: active ? Theme.Theme.accentSoft : (done ? Theme.Theme.successSoft : Theme.Theme.raised)
+                border.width: 1
+                border.color: active ? Theme.Theme.accent : (done ? Theme.Theme.success : Theme.Theme.border)
+
+                Text {
+                    anchors.centerIn: parent
+                    text: modelData
+                    font.family: Theme.Theme.fontBody
+                    font.pixelSize: Theme.Theme.fontCaption
+                    font.weight: active ? Font.DemiBold : Font.Normal
+                    color: active ? Theme.Theme.accent : (done ? Theme.Theme.success : Theme.Theme.secondary)
+                }
+            }
+        }
+    }
+
+    // 小场地防撞开关
+    RowLayout {
+        Layout.fillWidth: true
+        Text {
+            text: "小场地防撞（STEPID 前暂停）"
+            color: Theme.Theme.secondary
+            font.family: Theme.Theme.fontBody
+            font.pixelSize: Theme.Theme.fontText
+            Layout.fillWidth: true
+        }
+        Switch {
+            id: pauseSwitch
+            objectName: "wizardPauseSwitch"
+            checked: true
+        }
+    }
+
+    // 动态主按钮 + 取消
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: Theme.Theme.spaceSm
+
+        Components.ActionButton {
+            objectName: "wizardPrimaryButton"
+            Layout.fillWidth: true
+            variant: "primary"
+            text: {
+                if (serialModel.motorControl.wizardState === "paused") return "继续辨识"
+                if (serialModel.motorControl.wizardState === "done" && root.summary.pidTuneReady) return "应用并保存"
+                return "开始标定"
+            }
+            enabled: root.controls.canEdit && serialModel.motorControl.wizardState !== "running"
+            onClicked: {
+                if (serialModel.motorControl.wizardState === "paused") {
+                    serialModel.motorControl.continueCalibrationWizard()
+                } else if (serialModel.motorControl.wizardState === "done" && root.summary.pidTuneReady) {
+                    const rec = root.summary.pidTuneRecommendation
+                    const mA = root.summary.stepIdModelA || {}
+                    const mB = root.summary.stepIdModelB || {}
+                    const ffA = mA.kv > 0 ? Math.min(8.0, Math.max(0.3, Number(mA.kv))) : 2.8
+                    const ffB = mB.kv > 0 ? Math.min(8.0, Math.max(0.3, Number(mB.kv))) : 2.8
+                    serialModel.motorControl.applyAllAndSave(
+                        Number(rec.kp), Number(rec.ki), Number(rec.kd),
+                        600, 40, ffA, ffB
+                    )
+                } else {
+                    serialModel.motorControl.startMotorCalibrationWizard(pauseSwitch.checked, 40, 160)
+                }
+            }
+        }
+
+        Components.ActionButton {
+            objectName: "wizardCancelButton"
+            text: "取消"
+            variant: "ghost"
+            enabled: serialModel.motorControl.wizardState === "running" || serialModel.motorControl.wizardState === "paused"
+            onClicked: serialModel.motorControl.cancelCalibrationWizard()
+        }
+    }
+
+    // 状态提示
+    Text {
+        Layout.fillWidth: true
+        visible: serialModel.motorControl.wizardMessage.length > 0
+        text: serialModel.motorControl.wizardMessage
+        color: serialModel.motorControl.wizardState === "failed" ? Theme.Theme.error : Theme.Theme.secondary
+        font.family: Theme.Theme.fontBody
+        font.pixelSize: Theme.Theme.fontCaption
+        wrapMode: Text.WordWrap
+    }
+
+    // 3 行精简拟合摘要
+    Rectangle {
+        Layout.fillWidth: true
+        implicitHeight: fitCol.implicitHeight + 16
+        color: Theme.Theme.raised
+        radius: Theme.Theme.radiusSmall
+        border.width: 1
+        border.color: Theme.Theme.border
+
+        ColumnLayout {
+            id: fitCol
+            anchors.fill: parent
+            anchors.margins: 8
+            spacing: 4
+            Text {
+                text: {
+                    const mA = root.summary.stepIdModelA
+                    return mA && mA.r2 !== undefined
+                        ? ("左轮 R²=" + Number(mA.r2).toFixed(3) + "  Kv=" + Number(mA.kv).toFixed(2))
+                        : "左轮：等待辨识"
+                }
+                color: Theme.Theme.text
+                font.family: Theme.Theme.fontMono
+                font.pixelSize: Theme.Theme.fontCaption
+            }
+            Text {
+                text: {
+                    const mB = root.summary.stepIdModelB
+                    return mB && mB.r2 !== undefined
+                        ? ("右轮 R²=" + Number(mB.r2).toFixed(3) + "  Kv=" + Number(mB.kv).toFixed(2))
+                        : "右轮：等待辨识"
+                }
+                color: Theme.Theme.text
+                font.family: Theme.Theme.fontMono
+                font.pixelSize: Theme.Theme.fontCaption
+            }
+            Text {
+                text: {
+                    const rec = root.summary.pidTuneRecommendation
+                    return root.summary.pidTuneReady && rec
+                        ? ("推荐 Kp=" + Number(rec.kp).toFixed(3) + "  Ki=" + Number(rec.ki).toFixed(3))
+                        : "推荐 PID：--"
+                }
+                color: Theme.Theme.accent
+                font.family: Theme.Theme.fontMono
+                font.pixelSize: Theme.Theme.fontCaption
+                font.weight: Font.DemiBold
+            }
+        }
+    }
+
+    // 风格切换
+    Components.SegmentedControl {
+        objectName: "wizardStyleSegment"
+        Layout.fillWidth: true
+        items: ["保守", "均衡", "灵敏"]
+        currentIndex: 1
+        onSelected: function(idx) {
+            const styles = ["conservative", "balanced", "aggressive"]
+            root.selectedStyle = styles[idx]
+            if (serialModel.motor.setPidTuneStyle) {
+                serialModel.motor.setPidTuneStyle(root.selectedStyle)
+            }
+        }
+    }
+
+    Item { Layout.fillHeight: true }
+}

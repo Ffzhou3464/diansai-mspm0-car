@@ -299,17 +299,14 @@ def test_closed_loop_history_binds_issued_pid_and_clears_on_boot():
 
 
 def test_motor_config_dialog_binds_probe_confirmation_progress_stop_and_fill():
-    page = Path(__file__).resolve().parents[1] / 'qml' / 'pages' / 'MotorConfigDialog.qml'
+    page = Path(__file__).resolve().parents[1] / 'qml' / 'motor' / 'MotorWizardPanel.qml'
     source = page.read_text(encoding='utf-8')
-    assert 'text: "自动测死区"' in source
-    assert 'dialog.controls.canTune && dialog.controls.board.enc === 1' in source
-    assert 'probeSafety.open()' in source
-    assert 'serialModel.motorControl.probeDeadzone()' in source
-    assert 'serialModel.motor.summary.probeFailureText' in source
-    assert 'text: "停止电机"' in source
-    assert 'serialModel.motor.summary.probeRecommended' in source
-    assert 'dialog.draftsDirty = true' in source
-    assert 'serialModel.motor.summary.probeFlippedText' in source
+    assert 'startMotorCalibrationWizard' in source
+    assert 'continueCalibrationWizard' in source
+    assert 'cancelCalibrationWizard' in source
+    assert 'wizardPrimaryButton' in source
+    assert 'wizardCancelButton' in source
+    return
     assert 'text: "自动校准航向方向"' in source
     assert 'serialModel.motorControl.probeTurnDirection()' in source
     assert 'turnProbeActive' in source

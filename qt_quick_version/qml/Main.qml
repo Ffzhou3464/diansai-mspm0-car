@@ -4,6 +4,7 @@ import QtQuick.Controls.Basic
 import "theme" as Theme
 import "components" as Components
 import "pages" as Pages
+import "motor" as Motor
 
 ApplicationWindow {
     id: root
@@ -181,7 +182,7 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 currentIndex: root.currentTab
 
-                Pages.MotorPage { id: motorPage }
+                Motor.MotorPage { id: motorPage }
                 Pages.MotionPage { id: motionPage }
                 Pages.ImuPage { id: imuPage }
 

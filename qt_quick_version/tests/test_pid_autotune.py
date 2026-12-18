@@ -244,14 +244,10 @@ def test_step_id_control_gate_heartbeat_and_qml_bindings(tmp_path):
     motor.observe({'run': 0, 'enc': 1, 'fault': 0})
     assert not motor.view['heartbeat'] and not worker._motor_ping
 
-    page = Path(__file__).resolve().parents[1] / 'qml' / 'pages' / 'MotorConfigDialog.qml'
+    page = Path(__file__).resolve().parents[1] / 'qml' / 'motor' / 'MotorWizardPanel.qml'
     source = page.read_text(encoding='utf-8')
-    assert 'text: "自动整定 PID"' in source
-    assert 'stepIdSafety.open()' in source
-    assert 'serialModel.motorControl.startStepId(' in source
-    assert '填入推荐 PID' in source
     assert 'pidTuneRecommendation' in source
-    assert 'closedLoopTextA' in source and 'closedLoopTextB' in source
+    assert 'wizardStyleSegment' in source
 
 
 def test_fopdt_huber_rejects_single_outlier():

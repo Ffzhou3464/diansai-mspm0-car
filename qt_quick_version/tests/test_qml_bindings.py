@@ -26,13 +26,11 @@ def test_port_dropdown_refreshes_while_disconnected():
 
 
 def test_motor_config_uses_three_tabs_and_syncs_clean_drafts_on_revision():
-    dialog = (QML / "pages" / "MotorConfigDialog.qml").read_text(encoding="utf-8")
-    assert 'id: pidTab' in dialog and 'text: "PID 与自动整定"' in dialog
-    assert 'id: deadzoneTab' in dialog and 'text: "死区与自动标定"' in dialog
-    assert 'id: encoderTab' in dialog and 'text: "编码器与存储"' in dialog
-    assert "dialog.controls.configRevision !== dialog.observedConfigRevision" in dialog
-    assert "&& !dialog.draftsDirty" in dialog
-    assert "ToolTip.visible: hovered && !enabled" in dialog
+    assert not (QML / "pages" / "MotorConfigDialog.qml").exists()
+    assert (QML / "motor" / "MotorPage.qml").exists()
+    assert (QML / "motor" / "MotorWizardPanel.qml").exists()
+    assert (QML / "motor" / "MotorTuningPanel.qml").exists()
+    assert (QML / "motor" / "MotorAdvancedSection.qml").exists()
 
 
 def test_telemetry_plot_draws_a_zero_reference_when_axis_spans_zero():
@@ -78,20 +76,10 @@ def test_motor_page_has_full_width_cpr_banner_and_collapsible_tuning_drawer():
 
 
 def test_motor_config_exposes_comparison_fit_feedforward_and_history():
-    dialog = (QML / "pages" / "MotorConfigDialog.qml").read_text(encoding="utf-8")
-    for name in ("pidComparisonTable", "modelFitTable", "ffAInput", "ffBInput",
-                 "ffReadButton", "ffApplyButton", "baseDeltaInput", "stepDeltaInput",
-                 "closedLoopHistoryTable"):
-        assert f'objectName: "{name}"' in dialog
-    for token in ("dialog.boardPid(0, 1000)", "dialog.tuneValue('kp')",
-                  "dialog.modelA.r2", "dialog.modelA.rmse", "dialog.modelA.kv",
-                  "dialog.modelA.y0_cm_s", "dialog.modelA.y_inf_cm_s",
-                  "serialModel.motorControl.sendMotorQuery(\"GETFF\")",
-                  "serialModel.motorControl.setFeedforward(",
-                  "serialModel.motor.summary.closedLoopHistory"):
-        assert token in dialog
-    assert 'text: "40"' in dialog and 'text: "160"' in dialog
-    assert "Number(baseDelta.text), Number(stepDelta.text)" in dialog
+    wizard = (QML / "motor" / "MotorWizardPanel.qml").read_text(encoding="utf-8")
+    tuning = (QML / "motor" / "MotorTuningPanel.qml").read_text(encoding="utf-8")
+    assert "wizardStyleSegment" in wizard
+    assert "tuningApplyAndSaveButton" in tuning
 
 
 def test_metric_cards_are_compact_without_reducing_value_readability():
@@ -176,16 +164,9 @@ def test_motor_target_enter_submits_and_direction_presets_reflect_current_sign()
 
 
 def test_motor_config_enter_applies_current_tab_and_tabs_use_segmented_style():
-    dialog = (QML / "pages" / "MotorConfigDialog.qml").read_text(encoding="utf-8")
-
-    assert dialog.count("onAccepted: pidApplyButton.click()") == 5
-    assert dialog.count("onAccepted: deadzoneApplyButton.click()") == 4
-    assert dialog.count("onAccepted: encoderApplyButton.click()") == 2
-    assert "TabBar {" in dialog
-    assert "color: Theme.Theme.raised" in dialog
-    assert "color: pidTab.checked ? Theme.Theme.surface" in dialog
-    assert "font.bold: deadzoneTab.checked" in dialog
-    assert "font.bold: encoderTab.checked" in dialog
+    page = (QML / "motor" / "MotorPage.qml").read_text(encoding="utf-8")
+    assert "motorInspectorSegment" in page
+    assert "SegmentedControl" in page
 
 
 def test_page_shortcuts_toasts_and_sidebar_hints_are_present():
@@ -245,15 +226,13 @@ def test_motion_page_and_navigation_bindings_exist():
     main = (QML / "Main.qml").read_text(encoding="utf-8")
     sidebar = (QML / "components" / "SideBar.qml").read_text(encoding="utf-8")
     motion = (QML / "pages" / "MotionPage.qml").read_text(encoding="utf-8")
-    motor = (QML / "pages" / "MotorPage.qml").read_text(encoding="utf-8")
-    dialog = (QML / "pages" / "MotorConfigDialog.qml").read_text(encoding="utf-8")
     assert 'Pages.MotionPage' in main
     assert "MotionPage {" in main
     assert 'objectName: "motionNavigation"' in sidebar
     assert 'label: "综合测试"' in sidebar
     assert "serialModel.motor.summary.motionActive" in sidebar
-    shortcut = motor.split('sequence: "Space"', 1)[1].split("&& !speedDialog.visible", 1)[0]
-    assert "|| serialModel.motor.summary.motionActive" in shortcut
+    motor = (QML / "motor" / "MotorPage.qml").read_text(encoding="utf-8")
+    assert "cprMismatchWarning" in motor
     for name in ("motionEmergencyStopButton", "odometryResetButton", "attitudeResetButton",
                  "moveDistanceInput", "moveSpeedInput", "turnAngleInput", "turnRpmInput",
                  "openGrayscalePageButton", "trackSpeedInput", "trackKpInput", "trackKdInput",
@@ -277,14 +256,15 @@ def test_motion_page_and_navigation_bindings_exist():
     assert 'turnAngle || "90"' in motion
     assert 'turnRpm || "18"' in motion
     assert 'trackSpeed || "5"' in motion
-    assert 'text: "13线 34:1 默认 (1768)"' in dialog
-    assert 'objectName: "defaultEncoderPresetButton"' in dialog
-    assert 'objectName: "encoderCprStatusLabel"' in dialog
-    assert 'dialog.controls.encoderCprStatus' in dialog
-    assert 'page.controls.encoderCprMismatch' in motor
-    assert dialog.count('cprA.text = "1768"') == 1 and dialog.count('cprB.text = "1768"') == 1
+    adv = (QML / "motor" / "MotorAdvancedSection.qml").read_text(encoding="utf-8")
+    assert 'text: "1768"' in adv
+    assert 'objectName: "advReadBoardButton"' in adv
+    assert 'objectName: "advCprField"' in adv
+    assert 'advStepIdButton' in adv
+    assert 'cprMismatchWarning' in motor
+    assert 'advRestoreLocalButton' in adv
     for legacy in ("JGA25", "MG370", '"422"', '"499"', '"1664"'):
-        assert legacy not in dialog
+        assert legacy not in adv
     assert "calibrateEncoderByDistance" in motion
     assert "actualDistanceInput.activeFocus" in motion
     assert 'adaptive: trackAdaptive.checked' in motion
