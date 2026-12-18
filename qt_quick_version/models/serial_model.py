@@ -63,6 +63,8 @@ class SerialModel(QObject):
         self._motor_control.odometryReset.connect(self._motor.invalidate_odometry)
         self._motor_control.stopConfirmed.connect(self._motor.confirm_stopped)
         self._motor_control.feedbackLost.connect(self.notification)
+        self._motor.stepDone.connect(self._motor_control.queueFeedforwardSync)
+        self._motor_control.stepIdIssued.connect(self._motor.note_step_id)
         self._worker.motorControlReceived.connect(self._motor_control.receive)
         self._calibration = CalibrationModel(self._worker)
         self._worker.controlReceived.connect(self._calibration.receive)

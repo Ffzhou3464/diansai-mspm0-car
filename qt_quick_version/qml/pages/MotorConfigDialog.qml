@@ -15,10 +15,16 @@ Dialog {
     property var offlineProfiles: visible && !controls.connected
                                   ? serialModel.motorControl.savedProfiles() : ({})
     property var offlineConfig: offlineProfiles[savedPort.currentText] || ({})
+    readonly property var modelA: serialModel.motor.summary.stepIdModels['a']
+                                  ? serialModel.motor.summary.stepIdModels['a'] : ({})
+    readonly property var modelB: serialModel.motor.summary.stepIdModels['b']
+                                  ? serialModel.motor.summary.stepIdModels['b'] : ({})
+    readonly property var recommendation: serialModel.motor.summary.pidTuneRecommendation
+                                          ? serialModel.motor.summary.pidTuneRecommendation : ({})
     title: "共享 PID、死区与编码器"
     modal: true
     anchors.centerIn: Overlay.overlay
-    width: 560
+    width: 640
     height: Math.min(fields.implicitHeight + topPadding + bottomPadding
                      + (header ? header.height : 0) + (footer ? footer.height : 0),
                      Overlay.overlay.height - 32)
@@ -27,6 +33,19 @@ Dialog {
         dialog.observedConfigRevision = dialog.controls.configRevision
         dialog.readPending = false
         dialog.syncDrafts()
+    }
+
+    function fmt(value, digits) {
+        return value == null ? "—" : Number(value).toFixed(digits)
+    }
+
+    function boardPid(index, scale) {
+        const pid = dialog.controls.pid || []
+        return pid.length ? fmt(pid[index] / scale, 3) : "—"
+    }
+
+    function tuneValue(key, digits) {
+        return fmt(dialog.recommendation[key], digits == null ? 3 : digits)
     }
 
     function syncDrafts() {
@@ -46,6 +65,9 @@ Dialog {
         cprB.text = encoder.length ? String(encoder[1]) : ""
         invertA.checked = encoder.length > 2 && encoder[2] === 1
         invertB.checked = encoder.length > 3 && encoder[3] === 1
+        const feedforward = dialog.controls.feedforward || []
+        ffA.text = feedforward.length ? String(feedforward[0]) : ""
+        ffB.text = feedforward.length ? String(feedforward[1]) : ""
         dialog.draftsDirty = false
     }
 
@@ -339,6 +361,133 @@ Dialog {
                             persistOnApply.enabled && persistOnApply.checked, true)
                     }
                 }
+                GridLayout {
+                    id: pidComparisonTable
+                    objectName: "pidComparisonTable"
+                    Layout.fillWidth: true
+                    columns: 3
+                    columnSpacing: 12
+                    rowSpacing: 4
+                    Label { Layout.fillWidth: true; text: "项目"; font.bold: true }
+                    Label { Layout.fillWidth: true; text: "当前板端"; font.bold: true }
+                    Label { Layout.fillWidth: true; text: "推荐 PID"; font.bold: true }
+                    Label { Layout.fillWidth: true; text: "Kp" }
+                    Label { Layout.fillWidth: true; text: dialog.boardPid(0, 1000) }
+                    Label { Layout.fillWidth: true; text: dialog.tuneValue('kp') }
+                    Label { Layout.fillWidth: true; text: "Ki" }
+                    Label { Layout.fillWidth: true; text: dialog.boardPid(1, 1000) }
+                    Label { Layout.fillWidth: true; text: dialog.tuneValue('ki') }
+                    Label { Layout.fillWidth: true; text: "Kd" }
+                    Label { Layout.fillWidth: true; text: dialog.boardPid(2, 1000) }
+                    Label { Layout.fillWidth: true; text: dialog.tuneValue('kd') }
+                    Label { Layout.fillWidth: true; text: "PWM 上限 ‰" }
+                    Label { Layout.fillWidth: true; text: dialog.controls.pid.length ? String(dialog.controls.pid[3]) : "—" }
+                    Label { Layout.fillWidth: true; text: "—" }
+                    Label { Layout.fillWidth: true; text: "速度上限 cm/s" }
+                    Label { Layout.fillWidth: true; text: dialog.controls.pid.length
+                            ? serialModel.motorControl.speedText(dialog.controls.pid[4]) : "—" }
+                    Label { Layout.fillWidth: true; text: "—" }
+                }
+                GridLayout {
+                    id: modelFitTable
+                    objectName: "modelFitTable"
+                    Layout.fillWidth: true
+                    columns: 3
+                    columnSpacing: 12
+                    rowSpacing: 4
+                    Label { Layout.fillWidth: true; text: "模型拟合"; font.bold: true }
+                    Label { Layout.fillWidth: true; text: "A 路"; font.bold: true }
+                    Label { Layout.fillWidth: true; text: "B 路"; font.bold: true }
+                    Label { Layout.fillWidth: true; text: "R²" }
+                    Label { Layout.fillWidth: true; text: dialog.fmt(dialog.modelA.r2, 3) }
+                    Label { Layout.fillWidth: true; text: dialog.fmt(dialog.modelB.r2, 3) }
+                    Label { Layout.fillWidth: true; text: "RMSE RPM" }
+                    Label { Layout.fillWidth: true; text: dialog.fmt(dialog.modelA.rmse, 2) }
+                    Label { Layout.fillWidth: true; text: dialog.fmt(dialog.modelB.rmse, 2) }
+                    Label { Layout.fillWidth: true; text: "Kv ‰/RPM" }
+                    Label { Layout.fillWidth: true; text: dialog.fmt(dialog.modelA.kv, 3) }
+                    Label { Layout.fillWidth: true; text: dialog.fmt(dialog.modelB.kv, 3) }
+                    Label { Layout.fillWidth: true; text: "实测覆盖 cm/s" }
+                    Label { Layout.fillWidth: true; text: dialog.fmt(dialog.modelA.y0_cm_s, 1)
+                            + " ~ " + dialog.fmt(dialog.modelA.y_inf_cm_s, 1) }
+                    Label { Layout.fillWidth: true; text: dialog.fmt(dialog.modelB.y0_cm_s, 1)
+                            + " ~ " + dialog.fmt(dialog.modelB.y_inf_cm_s, 1) }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    visible: dialog.modelA.fit_warning || dialog.modelA.coverage_warning
+                             || dialog.modelB.fit_warning || dialog.modelB.coverage_warning
+                    text: [dialog.modelA.fit_warning, dialog.modelA.coverage_warning,
+                           dialog.modelB.fit_warning, dialog.modelB.coverage_warning]
+                          .filter(value => value).join(" ")
+                    color: Theme.Theme.warning
+                    wrapMode: Text.WordWrap
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label { text: "前馈 Kv（×1000）" }
+                    ThemedTextField {
+                        id: ffA
+                        objectName: "ffAInput"
+                        Layout.preferredWidth: 78
+                        validator: IntValidator { bottom: 300; top: 8000 }
+                        onTextEdited: dialog.draftsDirty = true
+                        onAccepted: ffApplyButton.click()
+                    }
+                    ThemedTextField {
+                        id: ffB
+                        objectName: "ffBInput"
+                        Layout.preferredWidth: 78
+                        validator: IntValidator { bottom: 300; top: 8000 }
+                        onTextEdited: dialog.draftsDirty = true
+                        onAccepted: ffApplyButton.click()
+                    }
+                    ThemedButton {
+                        id: ffReadButton
+                        objectName: "ffReadButton"
+                        text: "GETFF"
+                        enabled: dialog.controls.canQuery
+                        onClicked: serialModel.motorControl.sendMotorQuery("GETFF")
+                    }
+                    ThemedButton {
+                        id: ffApplyButton
+                        objectName: "ffApplyButton"
+                        text: "SETFF"
+                        enabled: dialog.controls.canSetFf
+                        onClicked: serialModel.motorControl.setFeedforward(
+                            Number(ffA.text), Number(ffB.text))
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: dialog.controls.ffText
+                    color: Theme.Theme.secondary
+                    wrapMode: Text.WordWrap
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label { text: "base_delta / step_delta" }
+                    ThemedTextField {
+                        id: baseDelta
+                        objectName: "baseDeltaInput"
+                        Layout.preferredWidth: 64
+                        text: "40"
+                        validator: IntValidator { bottom: 10; top: 65535 }
+                    }
+                    ThemedTextField {
+                        id: stepDelta
+                        objectName: "stepDeltaInput"
+                        Layout.preferredWidth: 64
+                        text: "160"
+                        validator: IntValidator { bottom: 40; top: 65535 }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: "阶跃辨识参数；默认 40 / 160 ‰"
+                        color: Theme.Theme.secondary
+                        wrapMode: Text.WordWrap
+                    }
+                }
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 6
@@ -446,6 +595,38 @@ Dialog {
                               + "\nB：" + serialModel.motor.summary.closedLoopTextB
                         color: Theme.Theme.secondary
                         wrapMode: Text.WordWrap
+                    }
+                    ColumnLayout {
+                        id: closedLoopHistoryTable
+                        objectName: "closedLoopHistoryTable"
+                        Layout.fillWidth: true
+                        spacing: 2
+                        visible: serialModel.motor.summary.closedLoopHistory.length > 0
+                        Label {
+                            Layout.fillWidth: true
+                            text: "最近 5 次闭环评估（绑定下发阶跃时板端 PID）"
+                            font.bold: true
+                        }
+                        Repeater {
+                            model: serialModel.motor.summary.closedLoopHistory
+                            RowLayout {
+                                id: historyRow
+                                required property var modelData
+                                Layout.fillWidth: true
+                                Label { Layout.preferredWidth: 24; text: historyRow.modelData.channel }
+                                Label { Layout.preferredWidth: 62; text: historyRow.modelData.targetRpm + " RPM" }
+                                Label { Layout.preferredWidth: 88; text: historyRow.modelData.pidA }
+                                Label { Layout.preferredWidth: 52; text: historyRow.modelData.riseText }
+                                Label { Layout.preferredWidth: 52; text: historyRow.modelData.settlingText }
+                                Label {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    text: historyRow.modelData.diagnosis
+                                    elide: Text.ElideRight
+                                    font.pointSize: 7
+                                }
+                            }
+                        }
                     }
                 }
                     }
@@ -770,7 +951,8 @@ Dialog {
             text: "开始前请确认死区已经标定，车辆位于真实比赛地面，前方至少预留 1.5 m 直线空地。辨识中可点击「停止电机」或按空格急停。"
             wrapMode: Text.WordWrap
         }
-        onAccepted: serialModel.motorControl.startStepId()
+        onAccepted: serialModel.motorControl.startStepId(
+            Number(baseDelta.text), Number(stepDelta.text))
     }
 
     Dialog {

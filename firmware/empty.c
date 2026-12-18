@@ -152,6 +152,8 @@ static void load_motor_config(MotorSpeedConfig *speed, EncoderConfig *encoder)
     MotorStore_Init(&motor_store, MotorStore_Mspm0Port());
     *speed = motor_speed_config;
     *encoder = Encoder_BoardConfig;
+    /* 无有效记录（含 v1 平滑迁移后的默认值）时回到当前固件默认值。 */
+    (void)Motor_SpeedSetFeedforward(MOTOR_STORE_KV_DEFAULT_M, MOTOR_STORE_KV_DEFAULT_M);
     if (motor_store.slot < 0) return;
     const MotorStoreValues *v = &motor_store.saved;
     speed->pid = (MotorSpeedPidConfig){
@@ -165,6 +167,7 @@ static void load_motor_config(MotorSpeedConfig *speed, EncoderConfig *encoder)
     encoder->invert_1 = (v->invert_mask & 1U) != 0U;
     encoder->invert_2 = (v->invert_mask & 2U) != 0U;
     speed->heading_invert = (v->invert_mask & 4U) != 0U;
+    (void)Motor_SpeedSetFeedforward(v->kv_a_m, v->kv_b_m);
 }
 
 static void clock_init(void)

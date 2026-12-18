@@ -74,6 +74,7 @@ def parse_sample(fields):
 
 class MotorModel(QObject):
     changed = Signal()
+    stepDone = Signal()
     plotDataChanged = Signal()
     plotRateChanged = Signal()
     exportMessage = Signal(str)
@@ -122,6 +123,9 @@ class MotorModel(QObject):
         self._closed_loop_samples = {channel: deque(maxlen=2000) for channel in ('a', 'b')}
         self._closed_loop_targets = {'a': None, 'b': None}
         self.closed_loop_eval = {'a': None, 'b': None}
+        self.closed_loop_history = deque(maxlen=5)
+        self.step_pid_a = None
+        self.step_done_revision = 0
         self.host_times = deque(maxlen=201)
         self.scale = '默认 1768 CPR（13线 34:1 四倍频），待读取板端参数'
         self.stale = False
@@ -143,7 +147,14 @@ class MotorModel(QObject):
         self.stale = bool(self.rows)
         self.host_times.clear()
         self._odom_received_at = None
+        self.closed_loop_history.clear()
+        self.step_pid_a = None
         self.changed.emit()
+
+    @Slot('QVariantList')
+    def note_step_id(self, pid_a) -> None:
+        """记录下发阶跃时板端实际生效的共享 PID（仅 A 路共享值有意义）。"""
+        self.step_pid_a = list(pid_a) if pid_a else None
 
     @Slot(float)
     def confirm_stopped(self, received_at: float) -> None:
@@ -175,6 +186,9 @@ class MotorModel(QObject):
             self._closed_loop_samples[channel].clear()
             self._closed_loop_targets[channel] = None
             self.closed_loop_eval[channel] = None
+        self.closed_loop_history.clear()
+        self.step_pid_a = None
+        self.step_done_revision = 0
 
     def _try_identify_step(self):
         if (not self.step_id or self.step_id['state'] != 2 or self.step_id_analysis_final
@@ -345,6 +359,9 @@ class MotorModel(QObject):
                     )
                     if state == 2:
                         self._try_identify_step()
+                        if previous_state != 2:
+                            self.step_done_revision += 1
+                            self.stepDone.emit()
                     updated = True
                 elif raw.startswith(b'MODOM,'):
                     fields = raw.split(b',')
@@ -515,13 +532,31 @@ class MotorModel(QObject):
             samples.append(row)
             if target_changed or self.received % 10 == 0:
                 try:
-                    self.closed_loop_eval[channel] = evaluate_closed_loop_step(samples, target, channel)
+                    metrics = evaluate_closed_loop_step(samples, target, channel)
                 except ValueError:
-                    self.closed_loop_eval[channel] = None
+                    metrics = None
+                self.closed_loop_eval[channel] = metrics
+                self._record_closed_loop(channel, target, metrics)
         self._try_identify_step()
         pending_heading = self.pending_headings.pop(row['seq'], None)
         if pending_heading:
             self._record_heading(pending_heading, row)
+
+    def _record_closed_loop(self, channel, target, metrics):
+        if not metrics:
+            return
+        key = (channel, round(target, 3), metrics['sample_count'])
+        entry = dict(
+            key=key,
+            channel=channel.upper(),
+            targetRpm=target,
+            pidA=list(self.step_pid_a) if self.step_pid_a else [],
+            metrics=dict(metrics),
+        )
+        if self.closed_loop_history and self.closed_loop_history[-1]['key'] == key:
+            self.closed_loop_history[-1] = entry
+        else:
+            self.closed_loop_history.append(entry)
 
     def _record_heading(self, heading, row):
         previous = self.heading_history[-1] if self.heading_history else None
@@ -582,8 +617,13 @@ class MotorModel(QObject):
         step_phase_text = STEP_ID_PHASES[step_phase] if 0 <= step_phase < len(STEP_ID_PHASES) else ''
         model_text = ''
         if self.step_id_models:
-            model_text = '  ·  '.join(
-                f"{channel.upper()}：K {model['K']:.4f} RPM/‰ · τ {model['tau']:.3f} s · L {model['L']:.3f} s"
+            model_text = '\n'.join(
+                (f"{channel.upper()}：K {model['K']:.4f} RPM/‰ · Kv {model.get('kv', 0.0):.3f} "
+                 f"· τ {model['tau']:.3f} s · L {model['L']:.3f} s · R² {model.get('r2', 0.0):.3f} "
+                 f"· RMSE {model.get('rmse', 0.0):.2f} RPM · "
+                 f"实测 {model.get('y0_cm_s', 0.0):.1f}~{model.get('y_inf_cm_s', 0.0):.1f} cm/s")
+                + (f" · {model['fit_warning']}" if model.get('fit_warning') else '')
+                + (f" · {model['coverage_warning']}" if model.get('coverage_warning') else '')
                 for channel, model in self.step_id_models.items()
             )
         recommendation = self.step_id_style_results.get(self.pid_tune_style, {})
@@ -603,6 +643,24 @@ class MotorModel(QObject):
             return (f"上升 {rise:.3f} s · 超调 {metrics['overshoot_pct']:.1f}% · "
                     f"调节 {'未进入 ±5% 带' if settling is None else f'{settling:.3f} s'} · "
                     f"稳态误差 {'—' if error_rpm is None else f'{error_rpm:+.2f} RPM（{error_cm_s:+.2f} cm/s）'}")
+
+        def pid_a_text(values):
+            if not values or len(values) < 3:
+                return '未记录'
+            return '/'.join(f'{value / 1000:.2f}' for value in values[:3])
+
+        closed_loop_history = [
+            dict(
+                channel=entry['channel'],
+                targetRpm=entry['targetRpm'],
+                pidA=pid_a_text(entry['pidA']),
+                diagnosis=entry['metrics'].get('diagnosis', ''),
+                riseText=f"{entry['metrics']['rise_time_ex_ramp_s']:.3f} s",
+                settlingText=('—' if entry['metrics']['settling_time_ex_ramp_s'] is None
+                              else f"{entry['metrics']['settling_time_ex_ramp_s']:.3f} s"),
+            )
+            for entry in self.closed_loop_history
+        ]
 
         step_result_text = (
             f'辨识失败：{self.step_id_analysis_error}' if self.step_id_analysis_error else
@@ -750,7 +808,8 @@ class MotorModel(QObject):
                     closedLoopReadyA=self.closed_loop_eval['a'] is not None,
                     closedLoopReadyB=self.closed_loop_eval['b'] is not None,
                     closedLoopTextA=closed_loop_text('a'),
-                    closedLoopTextB=closed_loop_text('b'))
+                    closedLoopTextB=closed_loop_text('b'),
+                    closedLoopHistory=closed_loop_history)
         if not row:
             return dict(data, state='等待电机数据', encoder='—', fault='—', a='—', b='—',
                         targetA='—', targetB='—', dutyA='—', dutyB='—',

@@ -9,6 +9,7 @@ static int32_t delta_a, delta_b;
 static EncoderSpeedStatus encoder_status = ENCODER_SPEED_READY;
 static uint32_t now_us;
 static uint32_t last_keepalive_us;
+static float filtered_rpm_a, filtered_rpm_b;
 
 bool Encoder_SpeedInit(const EncoderSpeedConfig *config, uint32_t time_us)
 {
@@ -25,6 +26,8 @@ EncoderSpeedStatus Encoder_SpeedUpdate(uint32_t time_us, EncoderSpeedSample *sam
             .interval_us = time_us - encoder_time_us,
             .delta_1 = delta_a,
             .delta_2 = delta_b,
+            .filtered_rpm_1 = filtered_rpm_a,
+            .filtered_rpm_2 = filtered_rpm_b,
         };
         encoder_time_us = time_us;
     }
@@ -75,6 +78,7 @@ static void setup(void)
     Motor_SpeedStop();
     encoder_status = ENCODER_SPEED_READY;
     delta_a = delta_b = 0;
+    filtered_rpm_a = filtered_rpm_b = 0.0f;
     assert(Motor_SpeedInit(&config, now_us));
     MotorSpeedSample sample;
     now_us += ENCODER_SPEED_PERIOD_US;
@@ -138,7 +142,13 @@ static void test_pwm_limits_and_rejection(void)
     setup();
     assert(!Motor_StepIdStart(now_us, 9U, 160U));
     assert(!Motor_StepIdStart(now_us, 40U, 39U));
-    assert(!Motor_StepIdStart(now_us, 40U, 301U)); /* B high duty would be 401‰. */
+    assert(!Motor_StepIdStart(now_us, 40U, 500U)); /* B high duty 600‰ > duty_limit - 1 (599). */
+
+    config.pid.duty_limit = 1000U;
+    setup();
+    assert(Motor_StepIdStart(now_us, 40U, 500U)); /* 600‰ is the new absolute safe ceiling. */
+    assert(read_step().high_b == 600U);
+    Motor_SpeedStop();
 
     config.pid.duty_limit = 300U;
     setup();
@@ -200,14 +210,49 @@ static void test_travel_reverse_keepalive_encoder_and_stop(void)
     assert(!read_state().running && read_state().duty_a == 0 && read_state().duty_b == 0);
 }
 
+static void test_feedforward_update_threshold(void)
+{
+    uint16_t kv_a, kv_b;
+
+    /* ΔRPM 小于 5 时保持上一次前馈值。 */
+    setup();
+    assert(Motor_SpeedGetFeedforward(&kv_a, &kv_b));
+    assert(kv_a == 2800U && kv_b == 2800U);
+    start_step(40U, 160U);
+    filtered_rpm_a = filtered_rpm_b = 10.0f;
+    for (unsigned i = 0; i < 40U; ++i) (void)tick(0, 0);
+    assert(read_step().phase == 2U);
+    filtered_rpm_a = filtered_rpm_b = 14.5f;
+    for (unsigned i = 0; i < 80U; ++i) (void)tick(0, 0);
+    assert(read_step().state == MOTOR_STEP_ID_DONE);
+    assert(Motor_SpeedGetFeedforward(&kv_a, &kv_b));
+    assert(kv_a == 2800U && kv_b == 2800U);
+
+    /* ΔRPM 达到 5 时更新（160‰ / 6 RPM 超出上限，应限幅到 8.0）。 */
+    setup();
+    start_step(40U, 160U);
+    filtered_rpm_a = filtered_rpm_b = 10.0f;
+    for (unsigned i = 0; i < 40U; ++i) (void)tick(0, 0);
+    filtered_rpm_a = filtered_rpm_b = 16.0f;
+    for (unsigned i = 0; i < 80U; ++i) (void)tick(0, 0);
+    assert(read_step().state == MOTOR_STEP_ID_DONE);
+    assert(Motor_SpeedGetFeedforward(&kv_a, &kv_b));
+    assert(kv_a == 8000U && kv_b == 8000U);
+    assert(!Motor_SpeedSetFeedforward(299U, 2800U));
+    assert(!Motor_SpeedSetFeedforward(2800U, 8001U));
+    assert(Motor_SpeedSetFeedforward(300U, 8000U));
+    assert(Motor_SpeedGetFeedforward(&kv_a, &kv_b) && kv_a == 300U && kv_b == 8000U);
+}
+
 int main(void)
 {
     assert(Motor_Init(NULL));
     now_us = 1000U;
     test_two_step_timing_and_deadzone_offsets();
     test_pwm_limits_and_rejection();
+    test_feedforward_update_threshold();
     test_travel_reverse_keepalive_encoder_and_stop();
-    puts("motor step identification tests passed");
+    puts("motor step identification tests passed: timing, 600 permille ceiling, feedforward threshold and safety faults");
     return 0;
 }
 #endif

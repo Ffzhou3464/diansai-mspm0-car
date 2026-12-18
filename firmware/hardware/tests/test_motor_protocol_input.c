@@ -18,6 +18,7 @@ static bool encoder_invert_a, encoder_invert_b;
 static bool encoder_readable = true;
 static bool allow_speed_start;
 static bool heading_hold_enabled = true;
+static uint16_t test_kv_a_m = 2800U, test_kv_b_m = 2800U;
 
 typedef struct {
     uint32_t words[2][MOTOR_STORE_WORDS];
@@ -87,6 +88,23 @@ bool Motor_SpeedSetPid(const MotorSpeedPidConfig *config)
 {
     (void)config;
     return false;
+}
+
+bool Motor_SpeedGetFeedforward(uint16_t *kv_a_m, uint16_t *kv_b_m)
+{
+    if (!kv_a_m || !kv_b_m) return false;
+    *kv_a_m = test_kv_a_m;
+    *kv_b_m = test_kv_b_m;
+    return true;
+}
+
+bool Motor_SpeedSetFeedforward(uint16_t kv_a_m, uint16_t kv_b_m)
+{
+    if (test_state.running || kv_a_m < 300U || kv_a_m > 8000U ||
+        kv_b_m < 300U || kv_b_m > 8000U) return false;
+    test_kv_a_m = kv_a_m;
+    test_kv_b_m = kv_b_m;
+    return true;
 }
 
 bool Motor_SpeedSetDeadzone(const MotorDeadzone *deadzone)
@@ -339,6 +357,27 @@ int main(void)
     assert(strcmp(last_reply, "MCTL,1,3,GETENC,ERR,5\n") == 0);
     encoder_readable = true;
 
+    /* 前馈读写独立命令；GETSTORE 仍严格为 6 字段且随 Kv 变化反映未保存状态。 */
+    receive_line(&protocol, "MCTL,1,4,GETFF\n", 38500U, false);
+    assert(strcmp(last_reply, "MCTL,1,4,GETFF,OK,2800,2800\n") == 0);
+    receive_line(&protocol, "MCTL,1,5,SETFF,4000,6000\n", 38600U, false);
+    assert(strcmp(last_reply, "MCTL,1,5,SETFF,OK,4000,6000\n") == 0);
+    receive_line(&protocol, "MCTL,1,6,GETFF\n", 38700U, false);
+    assert(strcmp(last_reply, "MCTL,1,6,GETFF,OK,4000,6000\n") == 0);
+    receive_line(&protocol, "MCTL,1,7,SETFF,200,6000\n", 38800U, false);
+    assert(strcmp(last_reply, "MCTL,1,7,SETFF,ERR,6\n") == 0);
+    receive_line(&protocol, "MCTL,1,8,SETFF,x,6000\n", 38900U, false);
+    assert(strcmp(last_reply, "MCTL,1,8,SETFF,ERR,1\n") == 0);
+    receive_line(&protocol, "MCTL,1,9,GETSTORE\n", 39000U, false);
+    assert(strstr(last_reply, "MCTL,1,9,GETSTORE,OK,2,0,") == last_reply);
+    receive_line(&protocol, "MCTL,1,10,SAVE\n", 39100U, false);
+    assert(strstr(last_reply, "MCTL,1,10,SAVE,OK,") == last_reply);
+    assert(store.saved.kv_a_m == 4000U && store.saved.kv_b_m == 6000U);
+    receive_line(&protocol, "MCTL,1,11,GETSTORE\n", 39200U, false);
+    assert(strstr(last_reply, "MCTL,1,11,GETSTORE,OK,2,1,") == last_reply);
+    receive_line(&protocol, "MCTL,1,12,GETSTORE,OK,1,1,1,1,1\n", 39300U, false);
+    assert(strstr(last_reply, "MCTL,1,12,GETSTORE,ERR,1") == last_reply);
+
     Motion_Init();
     test_state = (MotorSpeedState){.feedback_ready = true,
                                    .encoder_status = ENCODER_SPEED_READY};
@@ -424,7 +463,7 @@ int main(void)
            sequence.reason == MOTION_REASON_STOPPED);
     assert(!test_state.running && strstr(last_reply, "MCTL,1,7,STOP,OK,") == last_reply);
 
-    puts("motor protocol tests passed: empty lines, TRACK range/readiness, motion and sequence commands, probe actions, polarity persistence, running guards and STOP");
+    puts("motor protocol tests passed: empty lines, TRACK range/readiness, motion and sequence commands, probe actions, GETFF/SETFF, polarity persistence, running guards and STOP");
     return 0;
 }
 #endif

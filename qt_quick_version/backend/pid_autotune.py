@@ -1,7 +1,7 @@
-"""Offline FOPDT identification, IMC PI tuning, and closed-loop step metrics."""
+"""Offline FOPDT identification, SIMC PI tuning, and closed-loop step metrics."""
 
-from dataclasses import dataclass
-from math import isfinite
+from dataclasses import dataclass, field
+from math import exp, isfinite, sqrt
 from statistics import fmean
 
 from backend.wheel_speed import rpm_to_cm_s
@@ -22,6 +22,13 @@ class FopdtModel:
     y_inf: float
     low_duty: int
     high_duty: int
+    kv: float = field(default=0.0)
+    r2: float = field(default=0.0)
+    rmse: float = field(default=0.0)
+    y0_cm_s: float = field(default=0.0)
+    y_inf_cm_s: float = field(default=0.0)
+    fit_warning: str = field(default='')
+    coverage_warning: str = field(default='')
 
 
 STYLE_NAMES = {
@@ -67,6 +74,97 @@ def _crossing_time(points, threshold):
     raise ValueError('采样没有越过所需响应阈值')
 
 
+def _solve3(matrix, vector):
+    """Solve a 3x3 linear system with partial pivoting (no external deps)."""
+    rows = [list(matrix[i]) + [vector[i]] for i in range(3)]
+    for column in range(3):
+        pivot = max(range(column, 3), key=lambda row: abs(rows[row][column]))
+        if abs(rows[pivot][column]) < 1e-18:
+            return None
+        rows[column], rows[pivot] = rows[pivot], rows[column]
+        divisor = rows[column][column]
+        for index in range(column, 4):
+            rows[column][index] /= divisor
+        for row in range(3):
+            if row == column:
+                continue
+            factor = rows[row][column]
+            for index in range(column, 4):
+                rows[row][index] -= factor * rows[column][index]
+    return [rows[row][3] for row in range(3)]
+
+
+def _fopdt_response(t, y0, K, tau, L, delta_u):
+    if t <= L:
+        return y0
+    return y0 + K * delta_u * (1.0 - exp(-min(60.0, (t - L) / tau)))
+
+
+def _fit_fopdt(points, y0, delta_u, initial_K, initial_tau, initial_L):
+    """Levenberg-Marquardt fit of (K, tau, L) over the whole step response."""
+    params = [max(initial_K, 1e-4), max(initial_tau, 0.02), max(initial_L, 0.0)]
+    damping = 1e-3
+
+    def sse(current):
+        total = 0.0
+        for t, value in points:
+            residual = _fopdt_response(t, y0, current[0], current[1], current[2], delta_u) - value
+            total += residual * residual
+        return total
+
+    best = sse(params)
+    steps = (1e-4, 1e-4, 1e-5)
+    for _ in range(80):
+        jacobian = []
+        residual = []
+        for t, value in points:
+            prediction = _fopdt_response(t, y0, params[0], params[1], params[2], delta_u)
+            residual.append(prediction - value)
+            row = []
+            for index in range(3):
+                upper = list(params)
+                lower = list(params)
+                upper[index] += steps[index]
+                lower[index] -= steps[index]
+                upper[1] = max(upper[1], 0.005)
+                lower[1] = max(lower[1], 0.005)
+                upper[2] = max(upper[2], 0.0)
+                lower[2] = max(lower[2], 0.0)
+                row.append((_fopdt_response(t, y0, *upper, delta_u)
+                            - _fopdt_response(t, y0, *lower, delta_u)) / (2 * steps[index]))
+            jacobian.append(row)
+        normal = [[0.0] * 3 for _ in range(3)]
+        gradient = [0.0] * 3
+        for row, error in zip(jacobian, residual):
+            for i in range(3):
+                gradient[i] -= row[i] * error
+                for j in range(3):
+                    normal[i][j] += row[i] * row[j]
+        for i in range(3):
+            normal[i][i] += damping * max(normal[i][i], 1e-6)
+        delta = _solve3(normal, gradient)
+        if delta is None:
+            break
+        candidate = [
+            params[0] + delta[0],
+            params[1] + delta[1],
+            params[2] + delta[2],
+        ]
+        if not (0.0 < candidate[0] < 10.0 and 0.01 <= candidate[1] <= 10.0
+                and 0.0 <= candidate[2] <= STEP_RESPONSE_END_S):
+            damping *= 10.0
+            continue
+        candidate_sse = sse(candidate)
+        if candidate_sse < best:
+            params, best = candidate, candidate_sse
+            damping = max(damping / 4.0, 1e-12)
+        else:
+            damping *= 10.0
+        if damping > 1e8:
+            break
+    return params, best
+
+
 def identify_fopdt(samples, step_t_us, low_duty, high_duty, channel):
     """Fit a first-order-plus-dead-time model from a recorded open-loop step.
 
@@ -75,7 +173,7 @@ def identify_fopdt(samples, step_t_us, low_duty, high_duty, channel):
     """
     channel = _channel_key(channel)
     low_duty, high_duty = int(low_duty), int(high_duty)
-    if not 0 <= low_duty < high_duty <= 400:
+    if not 0 <= low_duty < high_duty <= 600:
         raise ValueError('开环阶跃占空比范围无效')
     delta_u = high_duty - low_duty
     rpm_key = f'filtered_{channel}'
@@ -114,27 +212,55 @@ def identify_fopdt(samples, step_t_us, low_duty, high_duty, channel):
     response.sort(key=lambda point: point[0])
     t28 = _crossing_time(response, y0 + 0.283 * delta_y)
     t63 = _crossing_time(response, y0 + 0.632 * delta_y)
-    tau = max(0.02, 1.5 * (t63 - t28))
-    delay = max(0.01, t63 - tau)
+    initial_tau = max(0.02, 1.5 * (t63 - t28))
+    initial_L = max(0.01, t63 - initial_tau)
+
+    # 两点法提供初值，随后用全段阶跃点做 (K, tau, L) 非线性最小二乘。
+    fitted, error = _fit_fopdt(response, y0, delta_u,
+                               delta_y / delta_u, initial_tau, initial_L)
+    K, tau, delay = fitted
+    mean_y = fmean(value for _, value in response)
+    sst = sum((value - mean_y) ** 2 for _, value in response)
+    r2 = 1.0 - error / sst if sst > 0.0 else 0.0
+    rmse = sqrt(error / len(response))
+    y0_cm_s, y_inf_cm_s = rpm_to_cm_s(y0), rpm_to_cm_s(y_inf)
+    fit_warning = (f'FOPDT 拟合 R²={r2:.3f} < 0.90，阶跃数据可能含扰动或饱和，请复测'
+                   if r2 < 0.90 else '')
+    coverage_warning = ''
+    if y_inf_cm_s < 20.0 or y0_cm_s > 40.0:
+        coverage_warning = ('实测转速区间 '
+                            f'{min(y0_cm_s, y_inf_cm_s):.1f}~{max(y0_cm_s, y_inf_cm_s):.1f} cm/s '
+                            '未覆盖 20~40 cm/s 巡航工作段，建议在该工作段复测')
+    elif y0_cm_s > 20.0 or y_inf_cm_s < 40.0:
+        coverage_warning = ('实测转速区间 '
+                            f'{min(y0_cm_s, y_inf_cm_s):.1f}~{max(y0_cm_s, y_inf_cm_s):.1f} cm/s '
+                            '未完整覆盖 20~40 cm/s 巡航工作段')
     return FopdtModel(
         channel=channel,
-        K=delta_y / delta_u,
+        K=K,
         tau=tau,
         L=delay,
         y0=y0,
         y_inf=y_inf,
         low_duty=low_duty,
         high_duty=high_duty,
+        kv=1.0 / K,
+        r2=r2,
+        rmse=rmse,
+        y0_cm_s=y0_cm_s,
+        y_inf_cm_s=y_inf_cm_s,
+        fit_warning=fit_warning,
+        coverage_warning=coverage_warning,
     )
 
 
 def _lambda(model, style):
     if style == 'conservative':
-        return max(1.6 * model.tau, 3.5 * model.L)
+        return max(3.5 * model.L, 1.3 * model.tau)
     if style == 'balanced':
-        return max(1.2 * model.tau, 3.0 * model.L)
+        return max(2.5 * model.L, 0.8 * model.tau)
     if style == 'aggressive':
-        return max(0.5 * model.tau, 2.0 * model.L)
+        return max(1.5 * model.L, 0.45 * model.tau)
     raise ValueError(f'未知整定风格：{style}')
 
 
@@ -154,19 +280,30 @@ def compute_imc_pi(model_a, model_b, style='balanced'):
         lam = _lambda(model, style)
         denominator = model.K * (lam + model.L)
         kp = model.tau / denominator
-        ki = 1.0 / denominator
+        # SIMC: Ti = min(tau, 4(lambda + L))，避免积分时间超过过程时间常数。
+        ti = min(model.tau, 4.0 * (lam + model.L))
         values[f'lambda_{channel}'] = lam
+        values[f'ti_{channel}'] = ti
         values[f'kp_{channel}'] = kp
-        values[f'ki_{channel}'] = ki
+        values[f'ki_{channel}'] = kp / ti
 
     mean_gain = (model_a.K + model_b.K) / 2.0
     warning = ''
     if abs(model_a.K - model_b.K) / mean_gain > 0.25:
         warning = '左右轮增益差异超过 25%，请检查机械阻力、轮胎接触和编码器方向。'
+    raw_kp = min(values['kp_a'], values['kp_b'])
+    raw_ki = min(values['ki_a'], values['ki_b'])
+    limits = []
+    if raw_kp >= 20.0:
+        limits.append('Kp 已限幅至 20.0')
+    if raw_ki >= 50.0:
+        limits.append('Ki 已限幅至 50.0')
+    if limits:
+        warning = (warning + ' ' if warning else '') + '；'.join(limits) + '。'
     values.update(
         style=style,
-        kp=_bounded(min(values['kp_a'], values['kp_b']), 0.001, 20.0),
-        ki=_bounded(min(values['ki_a'], values['ki_b']), 0.0, 50.0),
+        kp=_bounded(raw_kp, 0.001, 20.0),
+        ki=_bounded(raw_ki, 0.0, 50.0),
         kd=0.0,
         warning=warning,
     )
@@ -237,6 +374,9 @@ def evaluate_closed_loop_step(samples, target_rpm, channel):
     delta = target_rpm - y_before
     if abs(delta) < 0.1:
         raise ValueError('闭环阶跃幅度过小')
+    # 固件斜坡的保守下限：升速 120 RPM/s、降速 180 RPM/s。
+    accelerating = abs(target_rpm) > abs(y_before)
+    ramp_time_s = abs(delta) / (120.0 if accelerating else 180.0)
     response = [(0.0, 0.0)]
     post = []
     for timestamp, target, value, _ in rows[target_step_index:]:
@@ -262,14 +402,30 @@ def evaluate_closed_loop_step(samples, target_rpm, channel):
         steady_error = target_rpm - fmean(steady_values)
     else:
         steady_error = None
+    rise_time = max(0.0, t90 - t10)
+    net_rise = max(0.0, rise_time - ramp_time_s)
+    net_settling = None if settling is None else max(0.0, settling - ramp_time_s)
+    steady_cm_s = rpm_to_cm_s(steady_error) if steady_error is not None else None
+    diagnosis = (
+        f"{'升速' if accelerating else '降速'} {abs(delta):.1f} RPM · "
+        f"固件斜坡下限 {ramp_time_s:.3f} s · 净上升 {net_rise:.3f} s · "
+        f"净调节 {'未进入 ±5% 带' if net_settling is None else f'{net_settling:.3f} s'} · "
+        f"超调 {overshoot:.1f}% · 稳态误差 "
+        f"{'—' if steady_cm_s is None else f'{steady_cm_s:+.2f} cm/s'}"
+    )
     return {
         'channel': channel,
         'target_rpm': target_rpm,
-        'rise_time_s': max(0.0, t90 - t10),
+        'rise_time_s': rise_time,
         'overshoot_pct': overshoot,
         'settling_time_s': settling,
         'steady_error_rpm': steady_error,
-        'steady_error_cm_s': rpm_to_cm_s(steady_error) if steady_error is not None else None,
+        'steady_error_cm_s': steady_cm_s,
         'sample_count': len(post),
         'start_rpm': y_start,
+        'ramp_time_s': ramp_time_s,
+        'ramp_direction': 'up' if accelerating else 'down',
+        'rise_time_ex_ramp_s': net_rise,
+        'settling_time_ex_ramp_s': net_settling,
+        'diagnosis': diagnosis,
     }

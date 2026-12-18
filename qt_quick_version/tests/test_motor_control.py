@@ -27,6 +27,47 @@ def ready_link(tmp_path):
     return worker, model
 
 
+def test_feedforward_read_write_and_legacy_downgrade(tmp_path):
+    worker, motor = ready_link(tmp_path)
+    motor.sendMotorQuery('GETFF')
+    assert worker._motor_command[0].endswith(b',GETFF\n')
+    reply(motor, 'GETFF', 'OK,2800,2800')
+    assert motor.view['feedforward'] == [2800, 2800]
+    assert motor.view['ffSupported'] is True
+    assert '0.0' not in motor.view['ffText']
+
+    motor.setFeedforward(4000, 6000)
+    assert worker._motor_command[0].endswith(b',SETFF,4000,6000\n')
+    reply(motor, 'SETFF', 'OK,4000,6000')
+    assert motor.view['feedforward'] == [4000, 6000]
+    assert motor.store[1] is None
+    motor.setFeedforward(200, 6000)
+    assert motor.pending is None and '前馈 Kv' in motor.view['message']
+
+    motor.sendMotorQuery('GETFF')
+    reply(motor, 'GETFF', 'ERR,4')
+    assert motor.view['ffSupported'] is False
+    assert motor.view['feedforward'] == []
+    assert not motor.view['canSetFf']
+
+
+def test_step_done_syncs_feedforward_and_store_after_ping(tmp_path):
+    worker, motor = ready_link(tmp_path)
+    worker._motor_ping = True
+    motor.queueFeedforwardSync()
+    assert motor.pending is None
+    motor.tick()
+    assert motor.pending is None and motor.ff_sync_pending
+    worker._motor_ping = False
+    motor.tick()
+    assert motor.pending is not None and motor.pending[1] == 'GETFF'
+    reply(motor, 'GETFF', 'OK,4000,5000')
+    assert motor.pending is not None and motor.pending[1] == 'GETSTORE'
+    reply(motor, 'GETSTORE', 'OK,1,0,7,1,0,9')
+    assert '板端 Kv 已刷新' in motor.view['message']
+    assert 'RAM 未保存' in motor.view['message']
+
+
 def test_control_flow_and_priority_stop(tmp_path):
     worker, motor = ready_link(tmp_path)
     sent = []

@@ -301,7 +301,7 @@ void Motor_Stop(void)
 #define HEADING_INTEGRAL_LIMIT_RPM 2.5f
 
 #define SPEED_FF_DEFAULT_COULOMB_RATIO 0.55f
-#define SPEED_FF_DEFAULT_KV_PERMILLE_PER_RPM 1.15f
+#define SPEED_FF_DEFAULT_KV_PERMILLE_PER_RPM 2.80f
 #define SPEED_FF_STATIC_ASSIST_MAX_US 40000U
 #define SPEED_PID_PROP_WEIGHT_B 0.70f
 #define SPEED_CONTINUOUS_ZERO_MAX_RPM 30.0f
@@ -578,7 +578,7 @@ bool Motor_StepIdStart(uint32_t now_us, uint16_t base_delta, uint16_t step_delta
 
     uint32_t max_safe = speed_config.pid.duty_limit > 0U
         ? (uint32_t)speed_config.pid.duty_limit - 1U : 0U;
-    if (max_safe > 400U) max_safe = 400U;
+    if (max_safe > 600U) max_safe = 600U;
     const uint32_t low_a = (uint32_t)speed_config.deadzone.a_forward + base_delta;
     const uint32_t low_b = (uint32_t)speed_config.deadzone.b_forward + base_delta;
     const uint32_t high_a = low_a + step_delta;
@@ -716,6 +716,28 @@ bool Motor_SpeedSetPid(const MotorSpeedPidConfig *pid)
     speed_config.pid = *pid;
     pid_a = (SpeedPid){0};
     pid_b = (SpeedPid){0};
+    return true;
+}
+
+bool Motor_SpeedGetFeedforward(uint16_t *kv_a_m, uint16_t *kv_b_m)
+{
+    if (!kv_a_m || !kv_b_m) return false;
+    *kv_a_m = (uint16_t)limit_float(ff_a.kv_permille_per_rpm * 1000.0f + 0.5f,
+                                    MOTOR_STORE_KV_MIN_M, MOTOR_STORE_KV_MAX_M);
+    *kv_b_m = (uint16_t)limit_float(ff_b.kv_permille_per_rpm * 1000.0f + 0.5f,
+                                    MOTOR_STORE_KV_MIN_M, MOTOR_STORE_KV_MAX_M);
+    return true;
+}
+
+bool Motor_SpeedSetFeedforward(uint16_t kv_a_m, uint16_t kv_b_m)
+{
+    if (enabled || motion_running() ||
+        kv_a_m < MOTOR_STORE_KV_MIN_M || kv_a_m > MOTOR_STORE_KV_MAX_M ||
+        kv_b_m < MOTOR_STORE_KV_MIN_M || kv_b_m > MOTOR_STORE_KV_MAX_M) {
+        return false;
+    }
+    ff_a.kv_permille_per_rpm = (float)kv_a_m / 1000.0f;
+    ff_b.kv_permille_per_rpm = (float)kv_b_m / 1000.0f;
     return true;
 }
 
@@ -1266,11 +1288,11 @@ static void step_id_update(uint32_t now_us, const EncoderSpeedSample *speed)
                                  (step_id_p1_sum_a / (float)step_id_p1_cnt);
             const float drpm_b = (step_id_p2_sum_b / (float)step_id_p2_cnt) -
                                  (step_id_p1_sum_b / (float)step_id_p1_cnt);
-            if (drpm_a > 10.0f) {
+            if (drpm_a >= 5.0f) {
                 ff_a.kv_permille_per_rpm = limit_float(
                     (float)(step_id.high_a - step_id.low_a) / drpm_a, 0.30f, 8.0f);
             }
-            if (drpm_b > 10.0f) {
+            if (drpm_b >= 5.0f) {
                 ff_b.kv_permille_per_rpm = limit_float(
                     (float)(step_id.high_b - step_id.low_b) / drpm_b, 0.30f, 8.0f);
             }

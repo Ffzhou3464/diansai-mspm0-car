@@ -17,13 +17,13 @@ typedef enum {
 typedef enum {
     UNKNOWN, STATUS, GETPID, SETPID, TARGET, START, STOP, PING, GETENC, SETENC, GETDZ, SETDZ, SAVE, GETSTORE,
     GETSPEED, PROBEDZ, STEPID, PROBETURN, ODOMRESET, MOVE, TURN, TRACK,
-    SEQCLEAR, SEQADD, SEQSTART,
+    SEQCLEAR, SEQADD, SEQSTART, GETFF, SETFF,
 } MotorTestAction;
 
 static const char *const actions[] = {
     "UNKNOWN", "STATUS", "GETPID", "SETPID", "TARGET", "START", "STOP", "PING", "GETENC", "SETENC",
     "GETDZ", "SETDZ", "SAVE", "GETSTORE", "GETSPEED", "PROBEDZ", "STEPID", "PROBETURN",
-    "ODOMRESET", "MOVE", "TURN", "TRACK", "SEQCLEAR", "SEQADD", "SEQSTART",
+    "ODOMRESET", "MOVE", "TURN", "TRACK", "SEQCLEAR", "SEQADD", "SEQSTART", "GETFF", "SETFF",
 };
 
 static bool number(const char *text, uint32_t *value)
@@ -204,8 +204,10 @@ static bool store_scaled(float value, float scale, uint16_t *stored)
 
 static bool store_values(MotorTestProtocol *p, const MotorSpeedConfig *c, MotorStoreValues *v)
 {
-    if (!sync_encoder_polarity(p)) return false;
+    uint16_t kv_a_m, kv_b_m;
+    if (!sync_encoder_polarity(p) || !Motor_SpeedGetFeedforward(&kv_a_m, &kv_b_m)) return false;
     *v = (MotorStoreValues){
+        .kv_a_m = kv_a_m, .kv_b_m = kv_b_m,
         .duty_limit = c->pid.duty_limit,
         .a_forward = c->deadzone.a_forward, .a_reverse = c->deadzone.a_reverse,
         .b_forward = c->deadzone.b_forward, .b_reverse = c->deadzone.b_reverse,
@@ -255,6 +257,29 @@ static MotorTestError storage_command(MotorTestProtocol *p, uint32_t id, MotorTe
     if (error) return error;
     (void)snprintf(p->last_reply, sizeof p->last_reply, "MCTL,1,%lu,SAVE,OK,%lu,%u\n",
         (unsigned long)id, (unsigned long)store->sequence, (unsigned)store->last_save_state);
+    return 0;
+}
+
+static MotorTestError feedforward_command(MotorTestProtocol *p, uint32_t id, uint32_t now_us,
+                                           MotorTestAction action, const char *const *fields)
+{
+    if (action == SETFF) {
+        uint32_t a, b;
+        if (!number(fields[4], &a) || !number(fields[5], &b)) return MCTL_BAD_FORMAT;
+        if (a < MOTOR_STORE_KV_MIN_M || a > MOTOR_STORE_KV_MAX_M ||
+            b < MOTOR_STORE_KV_MIN_M || b > MOTOR_STORE_KV_MAX_M) {
+            return MCTL_RANGE;
+        }
+        MotorSpeedState state;
+        if (!Motor_SpeedReadState(now_us, &state)) return MCTL_NOT_READY;
+        if (state.running || Motion_IsRunning()) return MCTL_RUNNING;
+        if (!Motor_SpeedSetFeedforward((uint16_t)a, (uint16_t)b)) return MCTL_RANGE;
+    }
+    uint16_t kv_a_m, kv_b_m;
+    if (!Motor_SpeedGetFeedforward(&kv_a_m, &kv_b_m)) return MCTL_NOT_READY;
+    (void)snprintf(p->last_reply, sizeof p->last_reply,
+                   "MCTL,1,%lu,%s,OK,%u,%u\n", (unsigned long)id, actions[action],
+                   (unsigned)kv_a_m, (unsigned)kv_b_m);
     return 0;
 }
 
@@ -330,6 +355,9 @@ static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction
     }
     if (action == GETSPEED) {
         return speed_reply(p, id, now_us);
+    }
+    if (action == GETFF || action == SETFF) {
+        return feedforward_command(p, id, now_us, action, fields);
     }
     MotorSpeedState state;
     MotorSpeedConfig c;
@@ -485,6 +513,7 @@ static void command(MotorTestProtocol *p, uint32_t now_us, bool imu_busy, bool r
     unsigned expected = 4U;
     if (action == TARGET || action == STEPID || action == MOVE || action == TURN) expected = 6U;
     if (action == SETPID) expected = 10U;
+    if (action == SETFF) expected = 6U;
     if (action == SETENC || action == SETDZ) expected = 8U;
     if (action == TRACK) expected = 10U;
     if (action == SEQADD) {

@@ -37,11 +37,15 @@ def test_identify_fopdt_recovers_wrapped_filtered_response():
     samples, low, high = synthetic_open_loop_samples()
     model = identify_fopdt(samples, 0xFFFF0000, low, high, 'a')
 
-    # K uses the mean of the final 200 ms window, not the asymptotic plant gain.
-    assert model.K == pytest.approx(0.073, abs=0.002)
-    assert model.tau == pytest.approx(0.21, abs=0.02)
+    # 全段非线性拟合恢复真实 FOPDT 参数，而不是尾窗平均斜率。
+    assert model.K == pytest.approx(0.08, abs=0.002)
+    assert model.tau == pytest.approx(0.25, abs=0.02)
     assert model.L == pytest.approx(0.08, abs=0.025)
+    assert model.kv == pytest.approx(12.5, abs=0.3)
+    assert model.r2 > 0.95
+    assert model.rmse < 0.5
     assert model.y0 == pytest.approx(20.0, abs=0.01)
+    assert '未覆盖 20~40' in model.coverage_warning
     assert model.channel == 'a'
 
 
@@ -55,7 +59,8 @@ def test_identify_fopdt_uses_last_valid_window_when_safety_limit_ends_early():
                 if 65 <= sample['seq'] <= 85]
     assert len(response) >= 5
     assert model.y_inf == pytest.approx(sum(response) / len(response))
-    assert model.K == pytest.approx((model.y_inf - model.y0) / (high - low))
+    assert model.K == pytest.approx(0.08, abs=0.003)
+    assert model.r2 > 0.9
 
 
 def test_identify_fopdt_rejects_insufficient_response_and_wrong_channels():
@@ -64,6 +69,8 @@ def test_identify_fopdt_rejects_insufficient_response_and_wrong_channels():
         identify_fopdt(samples, 0xFFFF0000, low, high, 'left')
     with pytest.raises(ValueError, match='占空比'):
         identify_fopdt(samples, 0xFFFF0000, high, low, 'a')
+    with pytest.raises(ValueError, match='占空比'):
+        identify_fopdt(samples, 0xFFFF0000, low, 601, 'a')
     flat = [dict(sample, filtered_a=20.0) for sample in samples]
     with pytest.raises(ValueError, match='不足 5 RPM'):
         identify_fopdt(flat, 0xFFFF0000, low, high, 'a')
@@ -82,16 +89,20 @@ def test_imc_styles_are_monotonic_and_shared_gain_is_conservative():
         assert result['ki'] == round(min(result['ki_a'], result['ki_b']), 3)
         assert result['kd'] == 0.0
         assert '差异超过 25%' in result['warning']
-    assert results['balanced']['lambda_a'] == pytest.approx(max(1.2 * model_a.tau, 3.0 * model_a.L))
-    assert results['balanced']['lambda_b'] == pytest.approx(max(1.2 * model_b.tau, 3.0 * model_b.L))
-    assert results['conservative']['lambda_a'] == pytest.approx(max(1.6 * model_a.tau, 3.5 * model_a.L))
-    assert results['conservative']['lambda_b'] == pytest.approx(max(1.6 * model_b.tau, 3.5 * model_b.L))
+    assert results['balanced']['lambda_a'] == pytest.approx(max(2.5 * model_a.L, 0.8 * model_a.tau))
+    assert results['balanced']['lambda_b'] == pytest.approx(max(2.5 * model_b.L, 0.8 * model_b.tau))
+    assert results['conservative']['lambda_a'] == pytest.approx(max(3.5 * model_a.L, 1.3 * model_a.tau))
+    assert results['conservative']['lambda_b'] == pytest.approx(max(3.5 * model_b.L, 1.3 * model_b.tau))
+    assert results['balanced']['ti_a'] == pytest.approx(min(model_a.tau, 4.0 * (
+        results['balanced']['lambda_a'] + model_a.L)))
 
     capped = compute_imc_pi(
         FopdtModel('a', 0.001, 5.0, 1.0, 0, 1, 100, 260),
         FopdtModel('b', 0.001, 5.0, 1.0, 0, 1, 100, 260),
     )
     assert capped['kp'] == 20.0 and capped['ki'] == 50.0
+    assert 'Kp 已限幅至 20.0' in capped['warning']
+    assert 'Ki 已限幅至 50.0' in capped['warning']
 
 
 def test_evaluate_closed_loop_step_metrics_are_accurate():
@@ -118,6 +129,9 @@ def test_evaluate_closed_loop_step_metrics_are_accurate():
     assert metrics['settling_time_s'] == pytest.approx(0.5)
     assert metrics['steady_error_rpm'] == pytest.approx(2.0)
     assert metrics['steady_error_cm_s'] == pytest.approx(rpm_to_cm_s(2.0))
+    assert metrics['ramp_time_s'] == pytest.approx(100.0 / 120.0)
+    assert metrics['rise_time_ex_ramp_s'] == 0.0
+    assert '斜坡下限' in metrics['diagnosis']
 
 
 def test_evaluate_closed_loop_step_starts_when_run_rises_after_target_is_staged():
@@ -178,8 +192,11 @@ def test_msid_completion_waits_for_final_mpid_then_exposes_tuning(tmp_path):
     summary = motor.summary
     assert summary['stepIdStateText'] == '阶跃采样完成'
     assert summary['pidTuneReady']
-    assert summary['stepIdModels']['a']['K'] == pytest.approx(0.073, abs=0.002)
-    assert summary['stepIdModels']['b']['K'] == pytest.approx(0.080, abs=0.002)
+    assert summary['stepIdModels']['a']['K'] == pytest.approx(0.080, abs=0.002)
+    assert summary['stepIdModels']['b']['K'] == pytest.approx(0.088, abs=0.002)
+    assert summary['stepIdModels']['a']['kv'] == pytest.approx(12.5, abs=0.3)
+    assert summary['stepIdModels']['a']['r2'] > 0.95
+    assert 'R²' in summary['stepIdModelText']
     assert summary['pidTuneRecommendation']['kd'] == 0.0
     assert summary['pidTuneStyle'] == 'balanced'
     assert summary['closedLoopTextA']
@@ -222,7 +239,7 @@ def test_step_id_control_gate_heartbeat_and_qml_bindings(tmp_path):
     source = page.read_text(encoding='utf-8')
     assert 'text: "自动整定 PID"' in source
     assert 'stepIdSafety.open()' in source
-    assert 'serialModel.motorControl.startStepId()' in source
+    assert 'serialModel.motorControl.startStepId(' in source
     assert '填入推荐 PID' in source
     assert 'pidTuneRecommendation' in source
     assert 'closedLoopTextA' in source and 'closedLoopTextB' in source

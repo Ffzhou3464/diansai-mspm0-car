@@ -65,6 +65,7 @@ class MotorControlModel(QObject):
     odometryReset = Signal(float)
     stopConfirmed = Signal(float)
     feedbackLost = Signal(str)
+    stepIdIssued = Signal('QVariantList')
 
     def __init__(self, worker):
         super().__init__()
@@ -88,6 +89,12 @@ class MotorControlModel(QObject):
         self.speed_status = '等待读取板端轮速快照'
         self.store = None
         self.store_supported = None
+        self.ff = None
+        self.ff_supported = None
+        self.ff_sync_pending = False
+        self.ff_sync_complete = False
+        self.ff_sync_awaiting_store = False
+        self.ff_sync_message = ''
         self.save_status = ''
         self.save_attempt = None
         self.encoder = None
@@ -155,6 +162,12 @@ class MotorControlModel(QObject):
             store_text = f'{STORE_SOURCES.get(source, "开机来源待查询")} · 记录 {sequence or "无"} · {match_text}'
             if state == 3:
                 store_text += f' · 最近保存失败：{ERRORS.get(error, "未知错误")}（{error}）'
+        ff_text = '板端前馈 Kv 待查询'
+        if self.ff_supported is False:
+            ff_text = '板端固件未提供前馈读写接口，已静默降级'
+        elif self.ff:
+            ff_text = (f'板端前馈 Kv：A {self.ff[0] / 1000:.2f} · '
+                       f'B {self.ff[1] / 1000:.2f} ‰/RPM')
         cpr_status, cpr_level = describe_encoder_cpr(self.encoder, self.store)
         return dict(
             board=board, pid=self.pid['A'] if shared else [], encoder=self.encoder or [],
@@ -179,6 +192,10 @@ class MotorControlModel(QObject):
             storeText=store_text, saveStatus=self.save_status,
             flashSyncStatus=flash_sync_status,
             storeSupported=self.store_supported,
+            feedforward=list(self.ff) if self.ff else [],
+            ffSupported=self.ff_supported,
+            ffText=ff_text,
+            canSetFf=bool(editable and self.ff_supported is not False),
             canTarget=idle and ready and self.pid is not None and not self.motion_active,
             canDecelerate=idle and ready and running and not self.motion_active,
             canStart=idle and ready and not running and board.get('enc') == 1
@@ -205,6 +222,9 @@ class MotorControlModel(QObject):
         self.speed_snapshot = None
         self.speed_status = '等待读取板端轮速快照'
         self.store = self.store_supported = None
+        self.ff = self.ff_supported = None
+        self.ff_sync_pending = self.ff_sync_complete = self.ff_sync_awaiting_store = False
+        self.ff_sync_message = ''
         self.save_status = ''
         if self.save_attempt:
             attempt_port, rid, snapshot, _ = self.save_attempt
@@ -265,7 +285,7 @@ class MotorControlModel(QObject):
 
     @Slot(str)
     def sendMotorQuery(self, action):
-        if action not in {'STATUS', 'GETSTORE', 'GETENC', 'GETPID', 'GETDZ'}:
+        if action not in {'STATUS', 'GETSTORE', 'GETENC', 'GETPID', 'GETDZ', 'GETFF'}:
             self.bad_input('不支持此电机查询指令')
             return
         if not self.connected:
@@ -315,7 +335,39 @@ class MotorControlModel(QObject):
         if not (0 <= base_delta <= 65535 and 0 <= step_delta <= 65535):
             self.bad_input()
             return
+        self.stepIdIssued.emit([self.pid['A'][0] if self.pid else None,
+                                  self.pid['A'][1] if self.pid else None,
+                                  self.pid['A'][2] if self.pid else None])
         self.issue('STEPID', (base_delta, step_delta))
+
+    @Slot(int, int)
+    def setFeedforward(self, kv_a_m, kv_b_m):
+        if not self.view['canSetFf']:
+            return
+        if not (300 <= kv_a_m <= 8000 and 300 <= kv_b_m <= 8000):
+            self.bad_input('前馈 Kv 必须在 0.30～8.00 ‰/RPM（300～8000）之间')
+            return
+        self.issue('SETFF', (kv_a_m, kv_b_m))
+
+    @Slot()
+    def queueFeedforwardSync(self):
+        """阶跃辨识结束后自动读取 Kv 与 Flash 状态；保活 PING 在途时排队等待。"""
+        if not self.connected:
+            return
+        self.ff_sync_pending = True
+        self.ff_sync_complete = False
+        self._flushFeedforwardSync()
+
+    def _flushFeedforwardSync(self):
+        if not self.ff_sync_pending or not self.connected or self.worker._motor_ping:
+            return
+        self.ff_sync_pending = False
+        if self.pending or self.flow:
+            self.flow.extend([('GETFF', ()), ('GETSTORE', ())])
+        else:
+            self.flow = deque([('GETSTORE', ())])
+            self.issue('GETFF')
+        self.changed.emit()
 
     @Slot(int, int)
     def startMoveDistance(self, distance_mm, speed_cms):
@@ -684,6 +736,8 @@ class MotorControlModel(QObject):
         if self.heartbeat and now >= self.next_ping:
             self.worker.set_motor_ping(True)
             self.next_ping = now + .1
+        if self.ff_sync_pending:
+            self._flushFeedforwardSync()
         if not self.pending:
             return
         _, action, started = self.pending
@@ -693,8 +747,17 @@ class MotorControlModel(QObject):
             self.changed.emit()
         if now - started >= (1.0 if action == 'SAVE' else .35):
             self.pending = None
-            self.flow.clear()
+            if action != 'GETFF':
+                self.flow.clear()
             self.restoring = False
+            if action == 'GETFF':
+                self.message = 'GETFF 查询超时'
+                if self.flow:
+                    next_action, next_args = self.flow.popleft()
+                    self.issue(next_action, next_args)
+                else:
+                    self.changed.emit()
+                return
             if action == 'SAVE':
                 self.save_status = '保存应答超时，正在核对板端记录'
                 self.issue('GETSTORE')
@@ -723,6 +786,12 @@ class MotorControlModel(QObject):
     def confirm_store(self, values):
         self.store = values
         self.store_supported = True
+        if self.ff_sync_awaiting_store:
+            self.ff_sync_awaiting_store = False
+            self.ff_sync_complete = True
+            ram_state = '已存 Flash' if values[1] == 1 else 'RAM 未保存，可保存至 Flash'
+            self.ff_sync_message = f'板端 Kv 已刷新 · {ram_state}'
+            self.message = self.ff_sync_message
         if not self.save_attempt:
             return
         source, matches, sequence, state, error, last_id = values
@@ -776,6 +845,14 @@ class MotorControlModel(QObject):
                             or values[3] not in (0, 1, 2, 3)
                             or any(not 0 <= values[i] <= MAX_ID for i in (2, 4, 5))):
                         return
+                elif action in ('GETFF', 'SETFF'):
+                    if (len(values) != 2
+                            or any(not 300 <= value <= 8000 for value in values)):
+                        return
+                    self.ff = values
+                    self.ff_supported = True
+                    if action == 'GETFF' and any(item[0] == 'GETSTORE' for item in self.flow):
+                        self.ff_sync_awaiting_store = True
                 elif action == 'GETSPEED':
                     if len(values) != 10:
                         return
@@ -813,9 +890,19 @@ class MotorControlModel(QObject):
                         + (' · 超过 50 ms' if self.late else ''))
         if fields[4] == 'ERR':
             code = values[0]
-            self.flow.clear()
+            legacy_ff = action == 'GETFF' and code == 4
+            if not legacy_ff:
+                self.flow.clear()
             self.restoring = False
             self.message = f'{action} · {ERRORS.get(code, "未知错误")}（{code}）'
+            if legacy_ff:
+                self.ff_supported = False
+                self.ff = None
+                self.message = '前馈接口不可用，已沿用当前板端参数'
+                if self.flow:
+                    next_action, next_args = self.flow.popleft()
+                    self.issue(next_action, next_args)
+                    return
             if action == 'GETSPEED':
                 self.speed_status = ('当前板端固件不支持读取轮速快照（4）'
                                      if code == 4 else self.message)
@@ -871,7 +958,7 @@ class MotorControlModel(QObject):
             self.save_status = f'已保存到板端 · Flash 记录 {sequence}'
             if state == 2:
                 self.save_status += ' · 已核对相同记录'
-        elif action in ('SETPID', 'SETDZ', 'SETENC') and self.store:
+        elif action in ('SETPID', 'SETDZ', 'SETENC', 'SETFF') and self.store:
             self.store[1] = None
         if action == 'STOP' and (self.board['run'] or self.board['duty_a'] or self.board['duty_b']):
             self.board = None
@@ -923,6 +1010,9 @@ class MotorControlModel(QObject):
             self.motion_active = False
             self.stopConfirmed.emit(received_at)
             self.message = '驱动已关闭 · 车轮可能继续滑行'
+        if self.ff_sync_complete:
+            self.message = self.ff_sync_message
+            self.ff_sync_complete = False
         if action in ('SETPID', 'SETENC', 'SETDZ', 'TARGET') and not self.restoring:
             config = self.local_config()
             if action == 'SETPID':

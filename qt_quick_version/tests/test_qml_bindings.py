@@ -54,8 +54,44 @@ def test_motor_controls_keep_heading_badge_compact_and_combine_straight_presets(
     quick_row_start = motor.index('text: "快捷设定方向并下发："')
     next_row = motor.index("\n                RowLayout {", quick_row_start)
     quick_row = motor[quick_row_start:next_row]
-    assert all(f'text: "{speed}"' in quick_row for speed in (20, 40, 60))
+    assert all(f'text: "{speed}"' in quick_row for speed in (20, 30, 40))
     assert "Layout.preferredWidth: 1" in quick_row
+
+
+def test_motor_page_has_full_width_cpr_banner_and_collapsible_tuning_drawer():
+    motor = (QML / "pages" / "MotorPage.qml").read_text(encoding="utf-8")
+    assert 'objectName: "encoderCprMismatchBanner"' in motor
+    assert "visible: page.controls.encoderCprMismatch" in motor
+    assert "page.controls.encoderCprStatus" in motor
+    assert "wrapMode: Text.WordWrap" in motor
+    assert 'objectName: "tuningDrawerToggleButton"' in motor
+    assert "property bool tuningDrawerOpen: false" in motor
+    assert 'objectName: "tuningDrawer"' in motor
+    assert "visible: page.tuningDrawerOpen" in motor
+    assert "width: 312" in motor
+    assert "ScrollView {" in motor
+    assert 'objectName: "tuningDrawerFfText"' in motor
+    assert 'objectName: "drawerBaseDeltaInput"' in motor
+    assert 'objectName: "drawerStepDeltaInput"' in motor
+    assert "serialModel.motorControl.setFeedforward(2800, 2800)" in motor
+    assert "page.summary.closedLoopHistory" in motor
+
+
+def test_motor_config_exposes_comparison_fit_feedforward_and_history():
+    dialog = (QML / "pages" / "MotorConfigDialog.qml").read_text(encoding="utf-8")
+    for name in ("pidComparisonTable", "modelFitTable", "ffAInput", "ffBInput",
+                 "ffReadButton", "ffApplyButton", "baseDeltaInput", "stepDeltaInput",
+                 "closedLoopHistoryTable"):
+        assert f'objectName: "{name}"' in dialog
+    for token in ("dialog.boardPid(0, 1000)", "dialog.tuneValue('kp')",
+                  "dialog.modelA.r2", "dialog.modelA.rmse", "dialog.modelA.kv",
+                  "dialog.modelA.y0_cm_s", "dialog.modelA.y_inf_cm_s",
+                  "serialModel.motorControl.sendMotorQuery(\"GETFF\")",
+                  "serialModel.motorControl.setFeedforward(",
+                  "serialModel.motor.summary.closedLoopHistory"):
+        assert token in dialog
+    assert 'text: "40"' in dialog and 'text: "160"' in dialog
+    assert "Number(baseDelta.text), Number(stepDelta.text)" in dialog
 
 
 def test_metric_cards_are_compact_without_reducing_value_readability():

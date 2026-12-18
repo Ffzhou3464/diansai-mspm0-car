@@ -211,6 +211,11 @@ bool Motor_SpeedSetPid(const MotorSpeedPidConfig *pid);
 bool Motor_SpeedSetDeadzone(const MotorDeadzone *deadzone);
 bool Motor_SpeedSetEncoder(const EncoderSpeedConfig *config, bool invert_a, bool invert_b, uint32_t now_us);
 
+/* 速度环转速前馈系数，单位为 0.001 ‰/RPM（300..8000 对应 0.30..8.0）。
+ * 写入仅允许在待机时进行；读取在任何状态均返回当前 RAM 值。 */
+bool Motor_SpeedGetFeedforward(uint16_t *kv_a_m, uint16_t *kv_b_m);
+bool Motor_SpeedSetFeedforward(uint16_t kv_a_m, uint16_t kv_b_m);
+
 /* 更新目标值，不使能电机。运行中按斜坡调整速度环参考值，含正常零速目标。 */
 bool Motor_SpeedSetTargets(float target_a_rpm, float target_b_rpm);
 /* 巡线差速直接作用于斜坡后的参考值。最终轮速受限，只有目标轮速要求反向时才反转。 */

@@ -6,16 +6,25 @@
 
 #define MOTOR_STORE_FLASH_BASE 0x0001F000U
 #define MOTOR_STORE_SECTOR_SIZE 1024U
-#define MOTOR_STORE_WORDS 12U
+#define MOTOR_STORE_WORDS 14U
 #define MOTOR_MAX_DUTY 1000
 #define MOTOR_MAX_TARGET_CRPM UINT16_MAX
 
-/* MCTL v1 的定点单位。提交记录与运行中的浮点 PID 状态独立。 */
+/* 记录格式：低 16 位为版本，高 16 位为记录 word 数。 */
+#define RECORD_FORMAT_V1 ((12U * 4U << 16) | 1U)
+#define RECORD_FORMAT_V2 ((MOTOR_STORE_WORDS * 4U << 16) | 2U)
+#define MOTOR_STORE_KV_DEFAULT_M 2800U
+#define MOTOR_STORE_KV_MIN_M 300U
+#define MOTOR_STORE_KV_MAX_M 8000U
+
+/* MCTL v1 的定点单位。提交记录与运行中的浮点 PID 状态独立。
+ * kv_*_m 的单位为 0.001 ‰/RPM。 */
 typedef struct {
     uint16_t kp_m, ki_m, kd_m;
     uint16_t duty_limit, rpm_limit_crpm;
     uint16_t a_forward, a_reverse, b_forward, b_reverse;
     uint16_t cpr_a, cpr_b, invert_mask;
+    uint16_t kv_a_m, kv_b_m;
 } MotorStoreValues;
 
 typedef enum {

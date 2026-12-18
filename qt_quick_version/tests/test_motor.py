@@ -272,6 +272,32 @@ def test_motor_page_binds_heading_adjustment_summary():
     assert '最近闭环阶跃评估' in source
 
 
+def test_closed_loop_history_binds_issued_pid_and_clears_on_boot():
+    motor = MotorModel()
+    motor.note_step_id([2000, 6000, 0])
+    frames = [
+        (1, 10000, 0.0, 0.0), (2, 20000, 0.0, 0.0),
+        (3, 30000, 100.0, 0.0), (4, 40000, 100.0, 10.0),
+        (5, 50000, 100.0, 50.0), (6, 60000, 100.0, 90.0),
+        (7, 70000, 100.0, 110.0), (8, 80000, 100.0, 102.0),
+        (9, 90000, 100.0, 98.0), (10, 100000, 100.0, 98.0),
+    ]
+    payload = ''.join(
+        f'MPID,1,{seq},{t},10000,1,1,0,{target:.2f},{value:.2f},{value:.2f},0,'
+        f'0.00,0.00,0.00,0\n' for seq, t, target, value in frames
+    ).encode()
+    motor.feed(payload)
+
+    history = motor.summary['closedLoopHistory']
+    assert history and history[-1]['channel'] == 'A'
+    assert history[-1]['pidA'] == '2.00/6.00/0.00'
+    assert '斜坡下限' in history[-1]['diagnosis']
+    assert len(history) <= 5
+
+    motor.feed(b'BOOT IMU_CAL_V1 init=1\n')
+    assert motor.summary['closedLoopHistory'] == []
+
+
 def test_motor_config_dialog_binds_probe_confirmation_progress_stop_and_fill():
     page = Path(__file__).resolve().parents[1] / 'qml' / 'pages' / 'MotorConfigDialog.qml'
     source = page.read_text(encoding='utf-8')

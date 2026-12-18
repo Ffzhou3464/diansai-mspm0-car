@@ -15,6 +15,7 @@ Item {
     property bool targetADraft: false
     property bool targetBDraft: false
     property bool targetRequestPending: false
+    property bool tuningDrawerOpen: false
     property int observedTargetRevision: controls.targetRevision
     property int observedConnectionRevision: controls.connectionRevision
     readonly property string selectedChannel: channelBox.currentIndex === 0 ? "ab"
@@ -186,9 +187,46 @@ Item {
                 onClicked: configDialog.open()
             }
             ThemedButton {
+                objectName: "tuningDrawerToggleButton"
+                text: page.tuningDrawerOpen ? "收起快捷调参" : "同屏快捷调参"
+                softHighlighted: page.tuningDrawerOpen
+                onClicked: page.tuningDrawerOpen = !page.tuningDrawerOpen
+            }
+            ThemedButton {
                 text: "导出 CSV"
                 enabled: page.summary.received > 0
                 onClicked: csvDialog.open()
+            }
+        }
+
+        Rectangle {
+            objectName: "encoderCprMismatchBanner"
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            visible: page.controls.encoderCprMismatch
+            radius: Theme.Theme.radiusCard
+            color: Theme.Theme.errorSoft
+            border.width: 1
+            border.color: Theme.Theme.error
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: 8
+                Text {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    text: "编码器 CPR 与默认 1768 差异过大：" + page.controls.encoderCprStatus
+                    color: Theme.Theme.error
+                    font.family: AppFonts.ui
+                    font.pointSize: 8
+                    font.bold: true
+                    wrapMode: Text.WordWrap
+                }
+                ThemedButton {
+                    text: "前往修正"
+                    onClicked: configDialog.open()
+                }
             }
         }
 
@@ -327,8 +365,8 @@ Item {
                         font.pointSize: 8
                     }
                     ThemedButton { text: "20"; enabled: page.controls.canTarget; onClicked: page.setStraightSpeed(20) }
+                    ThemedButton { text: "30"; enabled: page.controls.canTarget; onClicked: page.setStraightSpeed(30) }
                     ThemedButton { text: "40"; enabled: page.controls.canTarget; onClicked: page.setStraightSpeed(40) }
-                    ThemedButton { text: "60"; enabled: page.controls.canTarget; onClicked: page.setStraightSpeed(60) }
                 }
 
                 RowLayout {
@@ -710,6 +748,133 @@ Item {
         function onPlotDataChanged() {
             if (page.cursorRatio >= 0)
                 page.inspectAt(page.cursorRatio)
+        }
+    }
+
+    Rectangle {
+        id: tuningDrawer
+        objectName: "tuningDrawer"
+        z: 5
+        visible: page.tuningDrawerOpen
+        anchors.right: page.right
+        anchors.top: page.top
+        anchors.bottom: page.bottom
+        anchors.rightMargin: Theme.Theme.pagePadding
+        anchors.topMargin: Theme.Theme.pagePadding
+        anchors.bottomMargin: Theme.Theme.pagePadding
+        width: 312
+        radius: Theme.Theme.radiusCard
+        color: Theme.Theme.surface
+        border.width: 1
+        border.color: Theme.Theme.border
+
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 10
+            spacing: 8
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    Layout.fillWidth: true
+                    text: "同屏快捷调参"
+                    font.family: AppFonts.ui
+                    font.pointSize: 11
+                    font.bold: true
+                }
+                ThemedButton {
+                    text: "收起"
+                    onClicked: page.tuningDrawerOpen = false
+                }
+            }
+            ScrollView {
+                id: tuningScroll
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                contentWidth: availableWidth
+                contentHeight: tuningContent.implicitHeight
+                ColumnLayout {
+                    id: tuningContent
+                    width: tuningScroll.availableWidth
+                    spacing: 8
+                    Label {
+                        Layout.fillWidth: true
+                        text: page.controls.pidSummary
+                        font.family: AppFonts.ui
+                        font.pointSize: 8
+                        wrapMode: Text.WordWrap
+                    }
+                    Label { text: "双轮目标 cm/s"; font.family: AppFonts.ui; font.pointSize: 8 }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        ThemedButton { text: "20"; enabled: page.controls.canTarget; onClicked: page.setStraightSpeed(20) }
+                        ThemedButton { text: "30"; enabled: page.controls.canTarget; onClicked: page.setStraightSpeed(30) }
+                        ThemedButton { text: "40"; enabled: page.controls.canTarget; onClicked: page.setStraightSpeed(40) }
+                    }
+                    Label {
+                        objectName: "tuningDrawerFfText"
+                        Layout.fillWidth: true
+                        text: page.controls.ffText
+                        font.family: AppFonts.ui
+                        font.pointSize: 8
+                        wrapMode: Text.WordWrap
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        ThemedButton {
+                            text: "读取 Kv"
+                            enabled: page.controls.canQuery
+                            onClicked: serialModel.motorControl.sendMotorQuery("GETFF")
+                        }
+                        ThemedButton {
+                            text: "Kv 2.80"
+                            enabled: page.controls.canSetFf
+                            onClicked: serialModel.motorControl.setFeedforward(2800, 2800)
+                        }
+                    }
+                    Label { text: "阶跃辨识参数（‰）"; font.family: AppFonts.ui; font.pointSize: 8 }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        ThemedTextField {
+                            id: baseDelta
+                            objectName: "drawerBaseDeltaInput"
+                            Layout.preferredWidth: 72
+                            text: "40"
+                            validator: IntValidator { bottom: 10; top: 65535 }
+                        }
+                        ThemedTextField {
+                            id: stepDelta
+                            objectName: "drawerStepDeltaInput"
+                            Layout.preferredWidth: 72
+                            text: "160"
+                            validator: IntValidator { bottom: 40; top: 65535 }
+                        }
+                        ThemedButton {
+                            text: "自动整定"
+                            enabled: page.controls.canTune
+                            onClicked: serialModel.motorControl.startStepId(
+                                Number(baseDelta.text), Number(stepDelta.text))
+                        }
+                    }
+                    Label {
+                        objectName: "tuningDrawerHistoryLabel"
+                        Layout.fillWidth: true
+                        text: "最近闭环评估："
+                              + (page.summary.closedLoopHistory.length
+                                 ? page.summary.closedLoopHistory[page.summary.closedLoopHistory.length - 1].diagnosis
+                                 : "暂无")
+                        font.family: AppFonts.ui
+                        font.pointSize: 8
+                        wrapMode: Text.WordWrap
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        ThemedButton { text: "读取板端"; enabled: page.controls.canQuery; onClicked: serialModel.motorControl.query() }
+                        ThemedButton { text: "保存 Flash"; enabled: page.controls.canSave; onClicked: serialModel.motorControl.saveBoard() }
+                        ThemedButton { text: "详细配置"; onClicked: configDialog.open() }
+                    }
+                }
+            }
         }
     }
 
