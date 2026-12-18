@@ -113,7 +113,7 @@ ApplicationWindow {
                         Layout.preferredHeight: Theme.Theme.controlHeight
                         model: serialModel.ports
                         currentIndex: Math.max(0, serialModel.ports.indexOf(serialModel.selectedPort))
-                        onActivated: serialModel.selectPort(currentText)
+                        onActivated: serialModel.setSelectedPort(currentText)
                     }
 
                     RowLayout {

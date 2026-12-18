@@ -90,19 +90,25 @@ def test_phase5_main_qml_offscreen_brand_and_close_guard(tmp_path):
         assert win.property("toastMessage") == "串口已连接"
 
         # 验证深/浅色切换按钮与持久化
+        def _find_obj(root_obj, name):
+            found = root_obj.findChild(QObject, name)
+            if found is not None:
+                return found
+            if hasattr(root_obj, "contentItem") and root_obj.contentItem() is not None:
+                def _walk(obj):
+                    if obj.objectName() == name:
+                        return obj
+                    if hasattr(obj, "childItems"):
+                        for c in obj.childItems():
+                            r = _walk(c)
+                            if r is not None:
+                                return r
+                    return None
+                return _walk(root_obj.contentItem())
+            return None
+
         assert rt.darkMode is True
-        toggle = win.findChild(QObject, "themeToggleButton")
-        if toggle is None and hasattr(win, "contentItem") and win.contentItem() is not None:
-            def _find(obj, name):
-                if obj.objectName() == name:
-                    return obj
-                if hasattr(obj, "childItems"):
-                    for c in obj.childItems():
-                        r = _find(c, name)
-                        if r is not None:
-                            return r
-                return None
-            toggle = _find(win.contentItem(), "themeToggleButton")
+        toggle = _find_obj(win, "themeToggleButton")
         assert toggle is not None
         toggle.clicked.emit()
         app.processEvents()
@@ -110,6 +116,17 @@ def test_phase5_main_qml_offscreen_brand_and_close_guard(tmp_path):
         toggle.clicked.emit()
         app.processEvents()
         assert rt.darkMode is True
+
+        # 验证串口下拉框激活调用 setSelectedPort 更新 selectedPort 且无 TypeError
+        sm._ports = ["COM1", "COM16"]
+        sm.changed.emit()
+        app.processEvents()
+        port_box = _find_obj(win, "sidebarPortBox")
+        assert port_box is not None
+        port_box.setProperty("currentIndex", 1)
+        port_box.activated.emit(1)
+        app.processEvents()
+        assert sm.selectedPort == "COM16"
 
         bad = [m for m in messages if any(k in m for k in ("ReferenceError", "TypeError", "Cannot assign", "is not a type"))]
         assert not bad, f"QML runtime errors: {bad}"
