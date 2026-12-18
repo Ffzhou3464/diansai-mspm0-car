@@ -539,31 +539,35 @@ class MotorControlModel(QObject):
         self.wizard_message = '已取消一键标定'
         self.changed.emit()
 
-    @Slot(float, float, float, int, float, float, float)
+    @Slot(float, float, float, float, float, float, float)
     def applyAllAndSave(self, kp, ki, kd, duty_limit, speed_limit_cm_s, ff_a, ff_b):
         if not self.connected:
+            self.wizard_state = 'failed'
+            self.wizard_message = '串口未连接，无法应用并保存'
             self.bad_input('串口未连接')
             return
         try:
             kp_i = int(round(float(kp) * 1000.0))
             ki_i = int(round(float(ki) * 1000.0))
             kd_i = int(round(float(kd) * 1000.0))
-            duty_i = int(duty_limit)
+            duty_i = int(round(float(duty_limit)))
             rpm_limit_i = int(round(float(speed_limit_cm_s) * 100.0 / (3.141592653589793 * 6.5) * 60.0 / 100.0 * 100.0))
             ff_a_i = int(round(min(8.0, max(0.3, float(ff_a))) * 1000.0))
             ff_b_i = int(round(min(8.0, max(0.3, float(ff_b))) * 1000.0))
         except (TypeError, ValueError):
+            self.wizard_state = 'failed'
+            self.wizard_message = '参数格式无效，请检查输入'
             self.bad_input()
             return
+        self.pending = None
         self.flow.clear()
         self.flow.append(('SETFF', (ff_a_i, ff_b_i)))
         self.flow.append(('SAVE', ()))
         self.save_status = '正在应用 PID + 前馈并保存到 Flash...'
+        self.wizard_state = 'running'
+        self.wizard_step = 4
+        self.wizard_message = '步骤 4/4：正在串行下发 SETPID → SETFF → SAVE...'
         self.issue('SETPID', (kp_i, ki_i, kd_i, duty_i, max(100, rpm_limit_i)))
-        if self.wizard_step >= 3:
-            self.wizard_state = 'done'
-            self.wizard_step = 4
-            self.wizard_message = '标定参数已全部应用并保存到 Flash'
         self.changed.emit()
 
     @Slot()

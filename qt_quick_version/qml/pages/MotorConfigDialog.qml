@@ -198,6 +198,12 @@ Dialog {
                                     const values = serialModel.motor.summary.pidTuneRecommendation
                                     const ffAVal = dialog.modelA.kv > 0 ? Math.min(8.0, Math.max(0.3, Number(dialog.modelA.kv))) : Number(ffA.text || 2.8)
                                     const ffBVal = dialog.modelB.kv > 0 ? Math.min(8.0, Math.max(0.3, Number(dialog.modelB.kv))) : Number(ffB.text || 2.8)
+                                    kp.text = Number(values.kp).toFixed(3)
+                                    ki.text = Number(values.ki).toFixed(3)
+                                    kd.text = Number(values.kd).toFixed(3)
+                                    ffA.text = ffAVal.toFixed(2)
+                                    ffB.text = ffBVal.toFixed(2)
+                                    dialog.draftsDirty = false
                                     serialModel.motorControl.applyAllAndSave(
                                         Number(values.kp), Number(values.ki), Number(values.kd),
                                         Number(dutyLimit.text || 600), Number(speedLimit.text || 40),
