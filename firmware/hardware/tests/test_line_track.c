@@ -202,6 +202,22 @@ static void test_gyro_damping_reduces_diff(void)
     assert(r_yes.diff_rpm < r_no.diff_rpm);
 }
 
+static void test_stable_curve_adaptive_gain_and_smooth_speed_scale(void)
+{
+    LineTrackState state = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
+    LineTrackResult prev = update(&state, 0x18U, true);
+    for (unsigned i = 0U; i < 60U; ++i) {
+        LineTrackResult curr = update(&state, 0x80U, true);
+        if (i >= 2U) {
+            /* 持续同侧偏置进入稳定弯道后，speed_scale 每次变化平滑无大阶跃。 */
+            assert(fabsf(curr.speed_scale - prev.speed_scale) <= 0.02f);
+        }
+        prev = curr;
+    }
+    assert(state.curve_bias_s > 0.15f);
+    assert(state.adaptive_gain > 1.35f && state.adaptive_gain <= 1.50f);
+}
+
 int main(void)
 {
     test_active_high_low_weighted_position();
@@ -213,6 +229,7 @@ int main(void)
     test_adaptive_speed_scheduling_and_gain_bounds();
     test_gyro_damping_reduces_diff();
     test_reacquisition_is_not_an_oscillation();
+    test_stable_curve_adaptive_gain_and_smooth_speed_scale();
     puts("line track host tests passed");
     return 0;
 }

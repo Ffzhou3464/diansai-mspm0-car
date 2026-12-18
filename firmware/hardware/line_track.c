@@ -160,11 +160,22 @@ bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool act
             if (crossed) {
                 state->oscillation_level = clamp(state->oscillation_level + 0.35f, 0.0f, 1.0f);
                 state->adaptive_gain = fmaxf(0.65f, state->adaptive_gain - 0.12f);
+                state->curve_bias_s = 0.0f;
             } else {
                 state->oscillation_level = fmaxf(0.0f,
                     state->oscillation_level - dt_s / 0.40f);
+                if (state->derivative_valid && state->oscillation_level < 0.20f &&
+                    fabsf(position) >= 0.8f && position * state->previous_position > 0.0f) {
+                    state->curve_bias_s = fminf(1.0f, state->curve_bias_s + dt_s);
+                } else {
+                    state->curve_bias_s = fmaxf(0.0f, state->curve_bias_s - 2.0f * dt_s);
+                }
             }
-            if (!crossed && state->oscillation_level < 0.20f && fabsf(position) >= 1.2f) {
+            const bool stable_curve = !crossed && state->oscillation_level < 0.20f &&
+                                      state->curve_bias_s >= 0.15f && fabsf(position) >= 0.8f;
+            if (stable_curve) {
+                state->adaptive_gain = fminf(1.50f, state->adaptive_gain + 0.70f * dt_s);
+            } else if (!crossed && state->oscillation_level < 0.20f && fabsf(position) >= 1.2f) {
                 state->adaptive_gain = fminf(1.35f,
                     state->adaptive_gain + 0.60f * dt_s);
             } else if (fabsf(position) < 0.5f) {
@@ -179,7 +190,15 @@ bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool act
             kp_eff *= speed_ratio * state->adaptive_gain * (1.0f + 0.4f * norm_err * norm_err);
             kd_eff *= sqrtf(speed_ratio) * (1.0f + 0.50f * state->oscillation_level);
             if (fabsf(position) < 0.25f) d_pos *= 0.5f;
-            speed_scale = 1.0f - 0.25f * norm_err;
+            const float raw_speed_scale = 1.0f - 0.25f * norm_err;
+            if (state->curve_bias_s > 0.0f && !first_frame) {
+                const float max_step = 1.5f * dt_s;
+                speed_scale = clamp(raw_speed_scale,
+                                    state->result.speed_scale - max_step,
+                                    state->result.speed_scale + max_step);
+            } else {
+                speed_scale = raw_speed_scale;
+            }
         }
         diff_rpm = kp_eff * position + kd_eff * d_pos;
         if (imu_valid && isfinite(aligned_gz_dps)) {

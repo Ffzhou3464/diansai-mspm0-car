@@ -307,7 +307,7 @@ static MotorTestError speed_reply(MotorTestProtocol *p, uint32_t id, uint32_t no
 }
 
 static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction action,
-                              const char *const *fields, uint32_t now_us, bool imu_busy)
+                              const char *const *fields, unsigned count, uint32_t now_us, bool imu_busy)
 {
     /* 命令先做互斥/范围检查，再进入模块接口；错误码供上位机直接展示。 */
     if (action == STOP || action == STATUS) {
@@ -408,12 +408,19 @@ static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction
     } else if (action == MOVE) {
         int32_t distance_mm;
         uint32_t speed_cms;
+        int32_t target_yaw_cdeg = 0;
+        const bool has_target_yaw = (count == 7U);
         if (imu_busy) return MCTL_IMU_BUSY;
         if (Motion_IsRunning() || state.running) return MCTL_RUNNING;
         if (!state.feedback_ready) return MCTL_FEEDBACK;
         if (!signed_integer(fields[4], &distance_mm) || !number(fields[5], &speed_cms))
             return MCTL_BAD_FORMAT;
-        if (!Motion_StartMove(distance_mm, speed_cms, now_us)) return MCTL_RANGE;
+        if (has_target_yaw) {
+            if (!signed_integer(fields[6], &target_yaw_cdeg)) return MCTL_BAD_FORMAT;
+            if (!p->imu_valid) return MCTL_FEEDBACK;
+        }
+        if (!Motion_StartMoveWithHeading(distance_mm, speed_cms, has_target_yaw,
+                                         target_yaw_cdeg, now_us)) return MCTL_RANGE;
     } else if (action == TURN) {
         int32_t delta_cdeg;
         uint32_t max_rpm;
@@ -523,7 +530,7 @@ static void command(MotorTestProtocol *p, uint32_t now_us, bool imu_busy, bool r
         else if (count > 4U && strcmp(fields[4], "WAIT") == 0) expected = 6U;
         else expected = 0U;
     }
-    bool valid_shape = !extra && count == expected;
+    bool valid_shape = !extra && (count == expected || (action == MOVE && count == 7U));
     /* STOP remains effective even if its ID is stale or the reply queue is full. */
     if (action == STOP && valid_shape) {
         Motion_Abort(MOTION_REASON_STOPPED);
@@ -546,7 +553,7 @@ static void command(MotorTestProtocol *p, uint32_t now_us, bool imu_busy, bool r
     }
     p->last_id = id;
     memcpy(p->last_command, p->input, p->length + 1U);
-    MotorTestError error = valid_shape ? execute(p, id, action, fields, now_us, imu_busy) : MCTL_BAD_FORMAT;
+    MotorTestError error = valid_shape ? execute(p, id, action, fields, count, now_us, imu_busy) : MCTL_BAD_FORMAT;
     if (error) format_error(p->last_reply, sizeof p->last_reply, id, action, error);
     emit(p, p->last_reply);
 }

@@ -8,13 +8,18 @@ RowLayout {
     property var summary: serialModel.motor.summary
     property var controls: serialModel.motorControl.view
 
-    function startMove(distanceCm, speedCms) {
+    function startMove(distanceCm, speedCms, targetYawText) {
         const distanceMm = Number(distanceCm) * 10
         const speed = Number(speedCms)
         if (!isFinite(distanceMm) || Math.abs(distanceMm - Math.round(distanceMm)) > 0.001
                 || !isFinite(speed) || Math.floor(speed) !== speed)
             return
-        serialModel.motorControl.startMoveDistance(Math.round(distanceMm), speed)
+        const yawStr = targetYawText === undefined ? "" : String(targetYawText).trim()
+        if (yawStr.length > 0) {
+            serialModel.motorControl.startMoveDistance(Math.round(distanceMm), speed, yawStr)
+        } else {
+            serialModel.motorControl.startMoveDistance(Math.round(distanceMm), speed)
+        }
     }
 
     function startTurn(degrees, rpm) {
@@ -47,9 +52,19 @@ RowLayout {
                 objectName: "moveSpeedInput"
                 label: "速度 (cm/s)"
                 text: String(serialModel.uiSettings.moveSpeed || "5")
-                fieldWidth: 70
+                fieldWidth: 64
                 validator: IntValidator { bottom: 5; top: 120 }
                 onTextEdited: serialModel.saveUiSetting("moveSpeed", text)
+                onAccepted: startMoveBtn.clicked()
+            }
+            Components.CompactField {
+                id: moveTargetYawInput
+                objectName: "moveTargetYawInput"
+                label: "目标航向 (°)"
+                text: ""
+                placeholderText: "沿当前"
+                fieldWidth: 70
+                validator: DoubleValidator { bottom: -360; top: 360; decimals: 2 }
                 onAccepted: startMoveBtn.clicked()
             }
             Item { Layout.fillWidth: true }
@@ -59,7 +74,7 @@ RowLayout {
                 text: "开始定距直行"
                 variant: "primary"
                 enabled: root.controls.canRunMotion
-                onClicked: root.startMove(moveDistanceInput.text, moveSpeedInput.text)
+                onClicked: root.startMove(moveDistanceInput.text, moveSpeedInput.text, moveTargetYawInput.text)
             }
         }
 
@@ -106,6 +121,20 @@ RowLayout {
                   ? ("进度 " + root.summary.motionProgressText + " · 剩余 " + root.summary.motionErrorText)
                   : "进度 — · 剩余 —"
             color: Theme.Theme.accent
+            font.family: Theme.Theme.fontMono
+            font.pixelSize: Theme.Theme.fontCaption
+        }
+
+        Text {
+            objectName: "lastMoveReviewText"
+            Layout.fillWidth: true
+            text: (root.summary.lastMoveReview && root.summary.lastMoveReview.valid)
+                  ? ("上次复盘：" + root.summary.lastMoveReview.stateText
+                     + " · 距残差 " + root.summary.lastMoveReview.distErrorMm + " mm"
+                     + " · 最大侧偏 " + root.summary.lastMoveReview.maxCteMm + " mm"
+                     + " · 航向残差 " + root.summary.lastMoveReview.yawErrorDeg + "°")
+                  : "上次复盘：待执行"
+            color: Theme.Theme.secondary
             font.family: Theme.Theme.fontMono
             font.pixelSize: Theme.Theme.fontCaption
         }

@@ -15,6 +15,7 @@ from models.imu_model import ImuModel
 from models.motor_model import MotorModel
 from models.motor_control_model import MotorControlModel
 from models.calibration_model import CalibrationModel
+from backend.track_autotuner import TrackAutotuner
 from models.grayscale_model import GrayscaleModel
 from models.ui_settings import UiSettings
 
@@ -60,6 +61,9 @@ class SerialModel(QObject):
         self._grayscale.setActiveHigh(bool(self._ui_settings.values["activeHigh"]))
         self._worker = SerialWorker(log_directory, additional_log_directories=additional_log_directories)
         self._motor_control = MotorControlModel(self._worker)
+        self._track_autotuner = TrackAutotuner()
+        self._last_track_seq = 0
+        self._track_was_running = False
         self._motor_control.odometryReset.connect(self._motor.invalidate_odometry)
         self._motor_control.stopConfirmed.connect(self._motor.confirm_stopped)
         self._motor_control.feedbackLost.connect(self.notification)
@@ -130,6 +134,10 @@ class SerialModel(QObject):
     def motorControl(self) -> QObject:
         return self._motor_control
 
+    @Property(QObject, constant=True)
+    def trackAutotuner(self) -> QObject:
+        return self._track_autotuner
+
     def _sync_motor_probes_to_control(self) -> None:
         self._motor_control.observeProbes(
             self._motor.deadzone_probe,
@@ -137,6 +145,29 @@ class SerialModel(QObject):
             self._motor.step_id,
             self._motor.step_id_analysis_final,
         )
+        motion = self._motor.motion or {}
+        track_running = motion.get('mode') == 3 and motion.get('state') == 1
+        if track_running and not self._track_was_running:
+            speed, kp, kd = getattr(self._motor_control, 'last_track_params', (25.0, 12.0, 1.0))
+            self._track_autotuner.start_run(kp, kd, speed)
+            self._track_was_running = True
+        if track_running and self._motor._track_seq != self._last_track_seq:
+            self._last_track_seq = self._motor._track_seq
+            trk = self._motor.track or {}
+            hdg = self._motor.heading or {}
+            self._track_autotuner.record_sample(
+                trk.get('positionC', 0) / 100.0,
+                trk.get('diffCrpm', 0) / 100.0,
+                trk.get('lostMs', 0),
+                hdg.get('gzDps', 0.0) if isinstance(hdg, dict) else 0.0,
+                trk.get('activeCount', 0),
+            )
+        if not track_running and self._track_was_running:
+            self._track_was_running = False
+            self._track_autotuner.finish_run(
+                int(motion.get('state', 2)),
+                int(motion.get('reason', 0)),
+            )
 
     @Property("QStringList", constant=True)
     def baudOptions(self) -> list[str]:

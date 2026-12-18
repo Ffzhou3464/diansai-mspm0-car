@@ -41,6 +41,31 @@ ColumnLayout {
         }
     }
 
+    function exportCurrentProfile() {
+        return {
+            trackSpeed: trackSpeedInput.text,
+            trackKp: trackKpInput.text,
+            trackKd: trackKdInput.text,
+            trackLostMs: trackLostInput.text,
+            trackJunctions: trackJunctionInput.text,
+            trackInvertSteer: trackInvertSteer.checked,
+            trackAdaptive: trackAdaptive.checked,
+            activeHigh: trackActiveHigh.checked
+        }
+    }
+
+    function applyProfileData(data) {
+        if (!data) return
+        if (data.trackSpeed !== undefined) { trackSpeedInput.text = String(data.trackSpeed); serialModel.saveUiSetting("trackSpeed", trackSpeedInput.text) }
+        if (data.trackKp !== undefined) { trackKpInput.text = String(data.trackKp); serialModel.saveUiSetting("trackKp", trackKpInput.text) }
+        if (data.trackKd !== undefined) { trackKdInput.text = String(data.trackKd); serialModel.saveUiSetting("trackKd", trackKdInput.text) }
+        if (data.trackLostMs !== undefined) { trackLostInput.text = String(data.trackLostMs); serialModel.saveUiSetting("trackLostMs", trackLostInput.text) }
+        if (data.trackJunctions !== undefined) { trackJunctionInput.text = String(data.trackJunctions); serialModel.saveUiSetting("trackJunctions", trackJunctionInput.text) }
+        if (data.trackInvertSteer !== undefined) { trackInvertSteer.checked = Boolean(data.trackInvertSteer); serialModel.saveUiSetting("trackInvertSteer", trackInvertSteer.checked) }
+        if (data.trackAdaptive !== undefined) { trackAdaptive.checked = Boolean(data.trackAdaptive); serialModel.saveUiSetting("trackAdaptive", trackAdaptive.checked) }
+        if (data.activeHigh !== undefined) { trackActiveHigh.checked = Boolean(data.activeHigh); serialModel.grayscale.setActiveHigh(trackActiveHigh.checked); serialModel.saveUiSetting("activeHigh", trackActiveHigh.checked) }
+    }
+
     spacing: Theme.Theme.spaceMd
 
     // 参数行
@@ -185,6 +210,18 @@ ColumnLayout {
         color: root.summary.motionState === 3 && root.summary.motionMode === 3 ? Theme.Theme.error : Theme.Theme.secondary
         font.family: Theme.Theme.fontMono
         font.pixelSize: Theme.Theme.fontCaption
+    }
+
+    TrackAutotunePanel {
+        Layout.fillWidth: true
+        currentParamsProvider: root.exportCurrentProfile
+        onApplyTrackParams: function(kp, kd) {
+            trackKpInput.text = kp.toFixed(2)
+            trackKdInput.text = kd.toFixed(2)
+            serialModel.saveUiSetting("trackKp", trackKpInput.text)
+            serialModel.saveUiSetting("trackKd", trackKdInput.text)
+        }
+        onLoadProfileData: function(data) { root.applyProfileData(data) }
     }
 
     Item { Layout.fillHeight: true }

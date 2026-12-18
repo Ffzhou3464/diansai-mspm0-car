@@ -378,12 +378,22 @@ class MotorControlModel(QObject):
         self.changed.emit()
 
     @Slot(int, int)
-    def startMoveDistance(self, distance_mm, speed_cms):
+    @Slot(int, int, str)
+    def startMoveDistance(self, distance_mm, speed_cms, target_yaw_text=""):
         if not self.view['canRunMotion']:
             return
         if (not -5000 <= distance_mm <= 5000 or distance_mm == 0 or
                 not 5 <= speed_cms <= 120):
             self.bad_input()
+            return
+        yaw_text = str(target_yaw_text or "").strip()
+        if yaw_text:
+            try:
+                target_yaw_cdeg = scaled(yaw_text, 100, -36000, 36000)
+            except (DecimalException, ValueError):
+                self.bad_input('目标航向范围 -360.00° ~ 360.00°')
+                return
+            self.issue('MOVE', (distance_mm, speed_cms, target_yaw_cdeg))
             return
         self.issue('MOVE', (distance_mm, speed_cms))
 
@@ -418,6 +428,7 @@ class MotorControlModel(QObject):
             return
         flags = ((1 if active_high else 0) | (2 if invert_steer else 0) |
                  (4 if adaptive else 0))
+        self.last_track_params = (float(speed_cms), float(kp), float(kd))
         track_args = (speed_cms, kp_c, kd_c, flags, lost_ms, stop_junctions)
         if reset_before_start:
             if self.pending or self.flow:

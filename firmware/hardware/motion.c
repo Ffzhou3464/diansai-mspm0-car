@@ -7,8 +7,15 @@
 
 #define MOTION_PI 3.14159265358979323846f
 #define MOVE_CLOSE_MM 30.0f
-#define MOVE_STOP_MM 6.0f
+#define MOVE_STOP_MM 4.0f
 #define MOVE_OVERSHOOT_MM 12.0f
+#define MOVE_START_SPEED_CMS 8.0f
+#define MOVE_ACCEL_CMS2 50.0f
+#define MOVE_STANLEY_K 1.5f
+#define MOVE_STANLEY_V0_MMS 150.0f
+#define MOVE_STANLEY_MAX_DEG 15.0f
+#define MOVE_HEADING_KP 0.8f
+#define MOVE_HEADING_KD 0.12f
 #define MOVE_SETTLE_US 150000U
 #define TURN_SETTLE_US 150000U
 #define GRAY_MAX_AGE_US 50000U
@@ -30,6 +37,8 @@ static float latest_motion_yaw_deg;
 static uint32_t latest_motion_losses, latest_motion_sample_us;
 static bool latest_motion_imu_valid;
 static float move_max_speed_cms, move_max_rpm, move_start_distance_mm;
+static float move_start_x_mm, move_start_y_mm, move_target_yaw_deg;
+static bool move_has_heading, move_heading_invert;
 static float turn_target_yaw_deg, turn_max_rpm, turn_start_yaw_deg;
 static float turn_adaptive_scale, turn_min_rpm;
 static int8_t turn_prev_error_sign;
@@ -113,6 +122,8 @@ void Motion_Init(void)
     latest_motion_losses = latest_motion_sample_us = 0U;
     latest_motion_imu_valid = false;
     move_start_distance_mm = 0.0f;
+    move_start_x_mm = move_start_y_mm = move_target_yaw_deg = 0.0f;
+    move_has_heading = move_heading_invert = false;
     track_stop_junctions = 0U;
     latest_gray_bits = 0U;
     latest_gray_us = 0U;
@@ -238,10 +249,19 @@ static bool imu_is_fresh(uint32_t now_us)
 
 bool Motion_StartMove(int32_t distance_mm, uint32_t max_speed_cms, uint32_t now_us)
 {
+    return Motion_StartMoveWithHeading(distance_mm, max_speed_cms, false, 0, now_us);
+}
+
+bool Motion_StartMoveWithHeading(int32_t distance_mm, uint32_t max_speed_cms,
+                                 bool has_target_yaw, int32_t target_yaw_cdeg,
+                                 uint32_t now_us)
+{
     MotorSpeedState state;
     MotorSpeedConfig config;
     if (distance_mm == 0 || distance_mm < -5000 || distance_mm > 5000 ||
-        max_speed_cms < 5U || max_speed_cms > 120U || Motion_IsRunning() ||
+        max_speed_cms < 5U || max_speed_cms > 120U ||
+        (has_target_yaw && (target_yaw_cdeg < -36000 || target_yaw_cdeg > 36000)) ||
+        Motion_IsRunning() ||
         !Motor_SpeedReadState(now_us, &state) || !Motor_SpeedReadConfig(&config) ||
         state.running || !state.feedback_ready) return false;
 
@@ -252,15 +272,33 @@ bool Motion_StartMove(int32_t distance_mm, uint32_t max_speed_cms, uint32_t now_
     const float duration_us = (fabsf((float)distance_mm) * 3.0f / speed_mm_s + 3.0f) * 1e6f;
     if (duration_us >= (float)UINT32_MAX) return false;
     const float direction = distance_mm < 0 ? -1.0f : 1.0f;
-    if (!Motor_SpeedSetTargets(direction * max_rpm, direction * max_rpm) ||
+    const float start_rpm = fminf(cms_to_rpm(fminf(MOVE_START_SPEED_CMS, (float)max_speed_cms)), max_rpm);
+    Motor_SpeedSetHeadingHoldEnabled(false);
+    if (!Motor_SpeedSetTargets(direction * start_rpm, direction * start_rpm) ||
         !start_drive(now_us)) {
-        set_targets_zero();
+        stop_drive();
         return false;
     }
 
     move_max_speed_cms = (float)max_speed_cms;
     move_max_rpm = max_rpm;
     move_start_distance_mm = odometry.dist_mm;
+    move_start_x_mm = odometry.x_mm;
+    move_start_y_mm = odometry.y_mm;
+    move_heading_invert = config.heading_invert;
+    if (has_target_yaw) {
+        move_target_yaw_deg = (float)target_yaw_cdeg / 100.0f;
+        move_has_heading = odometry.heading_valid || latest_motion_imu_valid;
+    } else if (odometry.heading_valid) {
+        move_target_yaw_deg = odometry.yaw_deg;
+        move_has_heading = true;
+    } else if (latest_motion_imu_valid) {
+        move_target_yaw_deg = latest_motion_yaw_deg;
+        move_has_heading = true;
+    } else {
+        move_target_yaw_deg = 0.0f;
+        move_has_heading = false;
+    }
     begin_task(MOTION_MODE_DISTANCE, distance_mm, now_us, (uint32_t)duration_us);
     return true;
 }
@@ -466,6 +504,13 @@ static void sequence_service(uint32_t now_us)
     }
 }
 
+static float wrap_deg_180(float delta_deg)
+{
+    float wrapped = fmodf(delta_deg + 180.0f, 360.0f);
+    if (wrapped < 0.0f) wrapped += 360.0f;
+    return wrapped - 180.0f;
+}
+
 static void integrate_odometry(const MotorSpeedSample *sample, float yaw_deg, bool imu_valid)
 {
     if (sample->encoder_status != ENCODER_SPEED_READY) {
@@ -488,10 +533,14 @@ static void integrate_odometry(const MotorSpeedSample *sample, float yaw_deg, bo
     odometry.heading_valid = imu_valid && isfinite(yaw_deg);
     if (odometry.heading_valid) {
         if (previous_yaw_valid && ds_mm != 0.0f) {
-            const float yaw_mid = previous_yaw_deg + 0.5f * (yaw_deg - previous_yaw_deg);
-            const float yaw_rad = yaw_mid * (MOTION_PI / 180.0f);
-            odometry.x_mm += ds_mm * cosf(yaw_rad);
-            odometry.y_mm += ds_mm * sinf(yaw_rad);
+            const float dyaw_deg = wrap_deg_180(yaw_deg - previous_yaw_deg);
+            const float dyaw_rad = dyaw_deg * (MOTION_PI / 180.0f);
+            const float yaw_mid_rad = (previous_yaw_deg + 0.5f * dyaw_deg) * (MOTION_PI / 180.0f);
+            const float chord_scale = fabsf(dyaw_rad) > 1e-3f
+                ? sinf(0.5f * dyaw_rad) / (0.5f * dyaw_rad) : 1.0f;
+            const float chord_mm = ds_mm * chord_scale;
+            odometry.x_mm += chord_mm * cosf(yaw_mid_rad);
+            odometry.y_mm += chord_mm * sinf(yaw_mid_rad);
         }
         previous_yaw_deg = yaw_deg;
         previous_yaw_valid = true;
@@ -501,9 +550,18 @@ static void integrate_odometry(const MotorSpeedSample *sample, float yaw_deg, bo
     }
 }
 
-static void update_distance(const MotorSpeedSample *sample, uint32_t now_us)
+static void update_distance(const MotorSpeedSample *sample, float gz_dps, uint32_t now_us)
 {
-    const float progress = odometry.dist_mm - move_start_distance_mm;
+    const bool use_imu = move_has_heading && odometry.heading_valid && isfinite(gz_dps);
+    float progress = odometry.dist_mm - move_start_distance_mm;
+    float cte_mm = 0.0f;
+    if (use_imu) {
+        const float yaw0_rad = move_target_yaw_deg * (MOTION_PI / 180.0f);
+        const float dx = odometry.x_mm - move_start_x_mm;
+        const float dy = odometry.y_mm - move_start_y_mm;
+        progress = dx * cosf(yaw0_rad) + dy * sinf(yaw0_rad);
+        cte_mm = -dx * sinf(yaw0_rad) + dy * cosf(yaw0_rad);
+    }
     const float target = (float)task.target;
     const float remaining = target - progress;
     task.progress = rounded_i32(progress);
@@ -529,7 +587,15 @@ static void update_distance(const MotorSpeedSample *sample, uint32_t now_us)
         return;
     }
     float speed_cms = sqrtf(2.0f * 320.0f * abs_remaining) / 10.0f;
+    const float start_cms = fminf(MOVE_START_SPEED_CMS, move_max_speed_cms);
+    const float elapsed_s = (float)(now_us - started_us) * 1e-6f;
+    const float time_ramp_cms = start_cms + MOVE_ACCEL_CMS2 * elapsed_s;
+    const float start_mms = start_cms * 10.0f;
+    const float dist_ramp_cms = sqrtf(start_mms * start_mms +
+                                      2.0f * (MOVE_ACCEL_CMS2 * 10.0f) * fabsf(progress)) / 10.0f;
+    const float ramp_cms = fmaxf(time_ramp_cms, dist_ramp_cms);
     if (speed_cms > move_max_speed_cms) speed_cms = move_max_speed_cms;
+    if (speed_cms > ramp_cms) speed_cms = ramp_cms;
     if (abs_remaining <= MOVE_CLOSE_MM) {
         speed_cms = 2.5f + (speed_cms - 2.5f) * abs_remaining / MOVE_CLOSE_MM;
     } else if (speed_cms < 5.0f) {
@@ -542,7 +608,23 @@ static void update_distance(const MotorSpeedSample *sample, uint32_t now_us)
     }
     const float rpm = fminf(cms_to_rpm(speed_cms), move_max_rpm);
     const float direction = remaining < 0.0f ? -1.0f : 1.0f;
-    (void)Motor_SpeedSetTargets(direction * rpm, direction * rpm);
+    float diff_rpm = 0.0f;
+    if (use_imu) {
+        const float v_mm_s = fabsf(speed_cms) * 10.0f;
+        float cte_corr_deg = atan2f(MOVE_STANLEY_K * cte_mm, v_mm_s + MOVE_STANLEY_V0_MMS) *
+                             (180.0f / MOTION_PI);
+        if (cte_corr_deg > MOVE_STANLEY_MAX_DEG) cte_corr_deg = MOVE_STANLEY_MAX_DEG;
+        if (cte_corr_deg < -MOVE_STANLEY_MAX_DEG) cte_corr_deg = -MOVE_STANLEY_MAX_DEG;
+        const float yaw_cmd_deg = move_target_yaw_deg - direction * cte_corr_deg;
+        const float heading_err_deg = wrap_deg_180(yaw_cmd_deg - odometry.yaw_deg);
+        float steer_raw = MOVE_HEADING_KP * heading_err_deg - MOVE_HEADING_KD * gz_dps;
+        const float steer_lim = fminf(15.0f, 0.35f * move_max_rpm);
+        if (steer_raw > steer_lim) steer_raw = steer_lim;
+        if (steer_raw < -steer_lim) steer_raw = -steer_lim;
+        const float turn_sign = move_heading_invert ? 1.0f : -1.0f;
+        diff_rpm = turn_sign * steer_raw;
+    }
+    (void)Motor_SpeedSetTargets(direction * rpm + diff_rpm, direction * rpm - diff_rpm);
 }
 
 static void update_turn(const MotorSpeedSample *sample, float yaw_deg, float gz_dps,
@@ -702,7 +784,7 @@ void Motion_OnSample(const MotorSpeedSample *sample, float current_yaw_deg, floa
         } else if (task_timed_out(now_us)) {
             finish(MOTION_STATE_FAILED, MOTION_REASON_TIMEOUT);
         } else if (task.mode == MOTION_MODE_DISTANCE) {
-            update_distance(sample, now_us);
+            update_distance(sample, gz_dps, now_us);
         } else if (task.mode == MOTION_MODE_TURN) {
             update_turn(sample, current_yaw_deg, gz_dps, attitude_losses, imu_valid, now_us);
         } else if (task.mode == MOTION_MODE_TRACK) {

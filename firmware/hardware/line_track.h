@@ -41,6 +41,7 @@ typedef struct {
     float all_active_elapsed_ms;
     float adaptive_gain;
     float oscillation_level;
+    float curve_bias_s;
     int8_t last_valid_sign;
     bool derivative_valid;
     bool in_junction;

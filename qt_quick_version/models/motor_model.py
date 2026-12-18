@@ -114,6 +114,9 @@ class MotorModel(QObject):
         self.motion = None
         self.sequence = None
         self.track = None
+        self._track_seq = 0
+        self.last_move_review = {}
+        self._move_session = None
         self.step_id = None
         self.step_id_models = None
         self.step_id_style_results = {}
@@ -383,6 +386,13 @@ class MotorModel(QObject):
                         timeUs=time_us, xMm=values[0], yMm=values[1], distMm=values[2],
                         distAMm=values[3], distBMm=values[4], yawCdeg=values[5], valid=bool(valid),
                     )
+                    if self._move_session is not None and valid:
+                        dx = values[0] - self._move_session['xMm']
+                        dy = values[1] - self._move_session['yMm']
+                        yaw0 = math.radians(self._move_session['yawDeg'])
+                        cte = abs(-dx * math.sin(yaw0) + dy * math.cos(yaw0))
+                        if cte > self._move_session['maxCteMm']:
+                            self._move_session['maxCteMm'] = cte
                     self._odom_received_at = received_at
                     updated = True
                 elif raw.startswith(b'MMOT,'):
@@ -399,6 +409,28 @@ class MotorModel(QObject):
                         continue
                     self.motion = dict(mode=mode, state=state, reason=reason,
                                        target=target, progress=progress, error=error)
+                    if mode == 1 and state == 1:
+                        if self._move_session is None or self._move_session.get('target') != target:
+                            odom = self.odometry or {}
+                            self._move_session = {
+                                'target': target,
+                                'xMm': odom.get('xMm', 0),
+                                'yMm': odom.get('yMm', 0),
+                                'yawDeg': odom.get('yawCdeg', 0) / 100.0,
+                                'maxCteMm': 0.0,
+                            }
+                    elif mode == 1 and state in (2, 3, 4) and self._move_session is not None:
+                        odom = self.odometry or {}
+                        curr_yaw = odom.get('yawCdeg', 0) / 100.0
+                        yaw_err = ((curr_yaw - self._move_session['yawDeg'] + 180.0) % 360.0) - 180.0
+                        self.last_move_review = {
+                            'valid': True,
+                            'distErrorMm': error,
+                            'maxCteMm': round(self._move_session['maxCteMm'], 1),
+                            'yawErrorDeg': round(yaw_err, 2),
+                            'stateText': MOTION_STATES[state] if 0 <= state < len(MOTION_STATES) else '未知状态',
+                        }
+                        self._move_session = None
                     updated = True
                 elif raw.startswith(b'MSEQ,'):
                     fields = raw.split(b',')
@@ -433,6 +465,7 @@ class MotorModel(QObject):
                     self.track = dict(bitsMask=bits_mask, activeCount=active_count,
                                       positionC=position_c, diffCrpm=diff_crpm,
                                       lostMs=lost_ms, junctions=junctions)
+                    self._track_seq += 1
                     updated = True
                 elif raw.startswith(b'BOOT IMU_CAL_V1'):
                     self.new_session = True
@@ -809,7 +842,8 @@ class MotorModel(QObject):
                     closedLoopReadyB=self.closed_loop_eval['b'] is not None,
                     closedLoopTextA=closed_loop_text('a'),
                     closedLoopTextB=closed_loop_text('b'),
-                    closedLoopHistory=closed_loop_history)
+                    closedLoopHistory=closed_loop_history,
+                    lastMoveReview=self.last_move_review)
         if not row:
             return dict(data, state='等待电机数据', encoder='—', fault='—', a='—', b='—',
                         targetA='—', targetB='—', dutyA='—', dutyB='—',

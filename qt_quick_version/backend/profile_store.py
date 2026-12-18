@@ -94,3 +94,11 @@ class ProfileStore(QObject):
         name = _safe_name(str(data.get("name") or Path(local).stem))
         self.saveProfile(name, data)
         return self.loadProfile(name)
+
+    @Slot(str, str, result=bool)
+    def exportProfileUrl(self, name: str, file_url_or_path: str) -> bool:
+        return self.exportProfileJson(name, file_url_or_path)
+
+    @Slot(str, result="QVariantMap")
+    def importProfileUrl(self, file_url_or_path: str) -> dict:
+        return self.importProfileJson(file_url_or_path)

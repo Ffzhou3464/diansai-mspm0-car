@@ -111,6 +111,9 @@ bool Motion_ReadTrack(MotionTrackInfo *track);
 bool Motion_ReadSeq(MotionSeqInfo *seq_info);
 
 bool Motion_StartMove(int32_t distance_mm, uint32_t max_speed_cms, uint32_t now_us);
+bool Motion_StartMoveWithHeading(int32_t distance_mm, uint32_t max_speed_cms,
+                                 bool has_target_yaw, int32_t target_yaw_cdeg,
+                                 uint32_t now_us);
 bool Motion_StartTurn(int32_t delta_cdeg, uint32_t max_rpm, uint32_t now_us,
                       float current_yaw_deg, uint32_t attitude_losses, bool imu_valid);
 bool Motion_StartTrack(uint32_t speed_cms, uint32_t kp_c, uint32_t kd_c, uint32_t flags,

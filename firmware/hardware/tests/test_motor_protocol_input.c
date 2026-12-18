@@ -463,6 +463,22 @@ int main(void)
            sequence.reason == MOTION_REASON_STOPPED);
     assert(!test_state.running && strstr(last_reply, "MCTL,1,7,STOP,OK,") == last_reply);
 
+    /* 7 字段 MOVE 协议兼容：带目标绝对航向 target_yaw_cdeg。 */
+    Motion_Init();
+    test_state = (MotorSpeedState){.feedback_ready = true,
+                                   .encoder_status = ENCODER_SPEED_READY};
+    MotorTest_Init(&protocol, capture_line, NULL, false, false, &store);
+    MotorTest_SetImuState(&protocol, 0.0f, 0.0f, 0U, true);
+    receive_line(&protocol, "MCTL,1,1,MOVE,400,25,9000\n", 70000U, false);
+    assert(Motion_IsRunning() && strstr(last_reply, "MCTL,1,1,MOVE,OK,") == last_reply);
+    receive_line(&protocol, "MCTL,1,2,STOP\n", 71000U, false);
+    assert(!Motion_IsRunning());
+    receive_line(&protocol, "MCTL,1,3,MOVE,400,25,40000\n", 72000U, false);
+    assert(strstr(last_reply, "MCTL,1,3,MOVE,ERR,6") == last_reply);
+    MotorTest_SetImuState(&protocol, 0.0f, 0.0f, 0U, false);
+    receive_line(&protocol, "MCTL,1,4,MOVE,400,25,0\n", 73000U, false);
+    assert(strstr(last_reply, "MCTL,1,4,MOVE,ERR,9") == last_reply);
+
     puts("motor protocol tests passed: empty lines, TRACK range/readiness, motion and sequence commands, probe actions, GETFF/SETFF, polarity persistence, running guards and STOP");
     return 0;
 }

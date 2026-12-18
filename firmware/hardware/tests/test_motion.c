@@ -660,9 +660,59 @@ static void test_wait_transition_faults_and_current_heading(void)
            task.state == MOTION_STATE_RUNNING && task.progress == 0 && task.error == 9000);
 }
 
+static void test_odometry_wrap_and_arc_chord(void)
+{
+    setup();
+    assert(Motion_ResetOdometry(179.0f, true));
+    /* 跨越 ±180°：从 +179° 转到 -179°（实际仅 +2°），不能跳变到 0°。 */
+    sample(10000U, 100, 100, -179.0f, 0.0f, 0U, true);
+    MotionOdometry odometry;
+    assert(Motion_ReadOdometry(&odometry));
+    const float ds = 100.0f * 3.14159265358979323846f * 65.0f / 1000.0f;
+    assert(odometry.x_mm < -0.99f * ds);
+
+    /* 90° 圆弧积分：弦长比 sin(pi/4)/(pi/4) ≈ 0.900316，方向 45°。 */
+    setup();
+    assert(Motion_ResetOdometry(0.0f, true));
+    sample(10000U, 500, 500, 90.0f, 0.0f, 0U, true);
+    assert(Motion_ReadOdometry(&odometry));
+    const float arc = 500.0f * 3.14159265358979323846f * 65.0f / 1000.0f;
+    const float expected_coord = arc * (sinf(0.25f * 3.14159265358979323846f) /
+                                        (0.25f * 3.14159265358979323846f)) *
+                                 cosf(0.25f * 3.14159265358979323846f);
+    assert(fabsf(odometry.x_mm - expected_coord) < 0.05f);
+    assert(fabsf(odometry.y_mm - expected_coord) < 0.05f);
+}
+
+static void test_move_ramp_stanley_cte_and_heading(void)
+{
+    setup();
+    assert(Motion_ResetOdometry(0.0f, true));
+    /* 7 字段等价接口：指定目标航向 0.00°。 */
+    assert(Motion_StartMoveWithHeading(500, 40U, true, 0, 0U));
+    assert(!heading_hold_enabled);
+    const float start_avg = 0.5f * (start_a + start_b);
+    const float max_rpm_40 = 40.0f * 600.0f / (3.14159265358979323846f * 65.0f);
+    /* 起步斜坡应从低速平稳起步，远低于 40 cm/s 满速。 */
+    assert(start_avg > 0.0f && start_avg < 0.5f * max_rpm_40);
+
+    /* 模拟车体向右偏航+横移（+y 侧偏），Stanley 应产生 target_a > target_b 的右转回拉差速。 */
+    sample(10000U, 10, 10, 5.0f, 0.0f, 0U, true);
+    sample(20000U, 20, 20, 0.0f, 0.0f, 0U, true);
+    MotionOdometry odometry;
+    assert(Motion_ReadOdometry(&odometry) && odometry.y_mm > 0.1f);
+    assert(target_a > target_b);
+
+    /* 停止后自动恢复 Motor_SpeedSetHeadingHoldEnabled(true)。 */
+    Motion_Abort(MOTION_REASON_STOPPED);
+    assert(heading_hold_enabled);
+}
+
 int main(void)
 {
     test_odometry_integrates_and_resets();
+    test_odometry_wrap_and_arc_chord();
+    test_move_ramp_stanley_cte_and_heading();
     test_move_forward_reverse_auto_stop();
     test_move_settle_hysteresis_and_low_speed_nudge();
     test_turn_four_sign_combinations();
