@@ -332,7 +332,8 @@ def compute_imc_pi(model_a, model_b, style='balanced'):
     if abs(model_a.K - model_b.K) / mean_gain > 0.25:
         warning = '左右轮增益差异超过 25%，请检查机械阻力、轮胎接触和编码器方向。'
     raw_kp = min(values['kp_a'], values['kp_b'])
-    raw_ki = min(values['ki_a'], values['ki_b'])
+    max_ti = max(values['ti_a'], values['ti_b'])
+    raw_ki = raw_kp / max_ti
     limits = []
     if raw_kp >= 20.0:
         limits.append('Kp 已限幅至 20.0')

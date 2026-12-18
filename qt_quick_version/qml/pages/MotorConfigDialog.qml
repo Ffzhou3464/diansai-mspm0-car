@@ -586,6 +586,10 @@ Dialog {
                             kp.text = Number(values.kp).toFixed(3)
                             ki.text = Number(values.ki).toFixed(3)
                             kd.text = Number(values.kd).toFixed(3)
+                            if (dialog.modelA.kv > 0 && dialog.modelB.kv > 0) {
+                                ffA.text = Math.min(8.0, Math.max(0.3, Number(dialog.modelA.kv))).toFixed(2)
+                                ffB.text = Math.min(8.0, Math.max(0.3, Number(dialog.modelB.kv))).toFixed(2)
+                            }
                             dialog.draftsDirty = true
                         }
                     }

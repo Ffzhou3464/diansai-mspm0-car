@@ -224,6 +224,7 @@ def test_step_id_control_gate_heartbeat_and_qml_bindings(tmp_path):
         ('GETPID', 'OK,A,2000,6000,0,200,20000,B,2000,6000,0,200,20000'),
         ('GETENC', 'OK,1768,1768,0,0,0,0,0,0'),
         ('GETDZ', 'OK,50,50,50,50'),
+        ('GETFF', 'OK,2800,2800'),
         ('GETSTORE', 'OK,2,0,0,0,0,0'),
     ):
         request, pending_action, started = motor.pending
@@ -285,3 +286,17 @@ def test_closed_loop_advice_branches():
     samples_slow = [dict(t_us=t, target_a=tgt, filtered_a=v, run=r, enc=1) for t, tgt, v, r in rows_slow]
     m2 = evaluate_closed_loop_step(samples_slow, 100.0, 'a')
     assert '提高 Kp' in m2['advice']
+
+
+def test_msid_accepts_600_permille_and_conservative_ti_merge():
+    motor = MotorModel()
+    motor.feed(b'MSID,1,1,2,0,100,600,100,600,1000\n')
+    assert motor.step_id is not None and motor.step_id['state'] == 1
+
+    m_a = FopdtModel('a', 0.08, 0.25, 0.08, 20.0, 32.8, 100, 260)
+    m_b = FopdtModel('b', 0.12, 0.40, 0.10, 18.0, 37.2, 100, 260)
+    res = compute_imc_pi(m_a, m_b, 'balanced')
+    expected_kp = min(res['kp_a'], res['kp_b'])
+    expected_ki = expected_kp / max(res['ti_a'], res['ti_b'])
+    assert res['kp'] == round(expected_kp, 3)
+    assert res['ki'] == round(expected_ki, 3)

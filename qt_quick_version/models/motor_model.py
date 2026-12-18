@@ -342,7 +342,7 @@ class MotorModel(QObject):
                     values = list(map(uint, fields[2:]))
                     state, phase, fail_reason, low_a, high_a, low_b, high_b, step_t_us = values
                     if (state > 4 or phase > 2 or fail_reason > 6
-                            or any(value > 400 for value in (low_a, high_a, low_b, high_b))
+                            or any(value > 600 for value in (low_a, high_a, low_b, high_b))
                             or (state == 1 and phase not in (1, 2))
                             or (state == 2 and phase != 2)):
                         raise ValueError('MSID range')

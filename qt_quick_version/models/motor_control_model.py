@@ -280,7 +280,7 @@ class MotorControlModel(QObject):
     def query(self):
         if not self.connected or self.pending:
             return
-        self.flow = deque([('GETPID', ()), ('GETENC', ()), ('GETDZ', ()), ('GETSTORE', ())])
+        self.flow = deque([('GETPID', ()), ('GETENC', ()), ('GETDZ', ()), ('GETFF', ()), ('GETSTORE', ())])
         self.issue('STATUS')
 
     @Slot(str)
