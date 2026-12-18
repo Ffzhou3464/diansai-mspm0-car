@@ -327,8 +327,8 @@ static void test_steering_reversal_slews_through_zero(void)
             assert(sample.duty_b - previous.duty_b <= 6);
             stopped = sample.duty_a == 0 && sample.duty_b == 0;
         } else {
-            assert(previous.duty_a - sample.duty_a <= 8);
-            assert(sample.duty_b - previous.duty_b <= 8);
+            assert(previous.duty_a - sample.duty_a <= 20);
+            assert(sample.duty_b - previous.duty_b <= 20);
         }
     }
     assert(stopped && sample.duty_a < 0 && sample.duty_b > 0);

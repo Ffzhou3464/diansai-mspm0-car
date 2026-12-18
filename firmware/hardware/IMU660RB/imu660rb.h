@@ -127,6 +127,12 @@ typedef struct
 
     /* 内部状态，不由应用直接修改。 */
     float runtime_gyro_trim_dps[3];
+    bool startup_zero_active;
+    bool startup_zero_done;
+    uint32_t startup_zero_start_us;
+    uint32_t startup_zero_count;
+    float startup_zero_mean[3];
+    float startup_zero_m2[3];
     float attitude_integral[3];
     float trim_quiet_s, telemetry_quiet_s, gravity_quiet_s;
     float gyro_telemetry_dps[3];

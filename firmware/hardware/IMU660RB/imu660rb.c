@@ -61,7 +61,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #define RAD 0.0174532925199433f
 #define DEG 57.2957795130823f
 #define PROBE_US 250U
-#define MAX_GAP_US 4000U
+#define MAX_GAP_US 20000U
+#define MAX_HARD_GAP_US 50000U
 #define STATIONARY_HINT_MAX_AGE_US 30000U
 #define TRIM_QUIET_SECONDS 0.75f
 #define STATIONARY_TELEMETRY_QUALIFY_S 0.20f
@@ -75,7 +76,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #define ATTITUDE_TELEMETRY_MAX_LAG_DEG 0.10f
 #define ATTITUDE_TELEMETRY_MAX_PITCH_DEG 85.0f
 #define TRIM_TIME_CONSTANT_S 2.0f
-#define TRIM_LIMIT_DPS 0.20f
+#define TRIM_LIMIT_DPS 0.80f
 #define TRIM_QUIET_RATE_DPS 0.5f
 #define CAL_GRAVITY_DROP_LIMIT 8U
 #define CAL_GRAVITY_RUN_LIMIT 2U
@@ -352,6 +353,7 @@ int imu660rb_init(Imu660rb *s, const ImuPort *p)
     s->cutoff_hz = 30;
     s->gain = 2;
     s->euler_period_us = 10000U;
+    s->startup_zero_active = true;
     s->cal.temp_ref = 25;
     for (unsigned i = 0; i < 3; ++i)
     {
@@ -828,9 +830,9 @@ static bool attitude(Imu660rb *s, const float corrected[3], float dt)
                 error[i] = i == 0U ? a[1] * v[2] - a[2] * v[1] :
                            i == 1U ? a[2] * v[0] - a[0] * v[2] :
                                      a[0] * v[1] - a[1] * v[0];
-            const bool quiet_gravity = fabsf(norm - 1.0f) <= 0.08f &&
-                fabsf(corrected[0]) <= 10.0f && fabsf(corrected[1]) <= 10.0f &&
-                fabsf(corrected[2]) <= 10.0f;
+            const bool quiet_gravity = fabsf(norm - 1.0f) <= 0.025f &&
+                fabsf(corrected[0]) <= 3.0f && fabsf(corrected[1]) <= 3.0f &&
+                fabsf(corrected[2]) <= 3.0f;
             const float feedback_gain = quiet_gravity ? s->gain : s->gain * 0.15f;
             for (unsigned i = 0; i < 3; ++i)
             {
@@ -904,7 +906,7 @@ int imu660rb_poll(Imu660rb *s, uint32_t now, bool confirmed)
     if ((status & 3U) != 3U)
     {
         /* 传感器停止更新也会使姿态过期，不能一直沿用最后一次“有效”标志。 */
-        if (s->clock_started && (uint32_t)(now - s->last_us) > MAX_GAP_US)
+        if (s->clock_started && (uint32_t)(now - s->last_us) > MAX_HARD_GAP_US)
         {
             if (!s->gap_reported)
             {
@@ -962,7 +964,7 @@ int imu660rb_poll(Imu660rb *s, uint32_t now, bool confirmed)
     s->last_us = now;
     bool first = !s->clock_started;
     s->clock_started = true;
-    if (!first && elapsed > MAX_GAP_US)
+    if (!first && elapsed > MAX_HARD_GAP_US)
     {
         if (!s->gap_reported)
         {
@@ -974,20 +976,26 @@ int imu660rb_poll(Imu660rb *s, uint32_t now, bool confirmed)
         return IMU_ERR_SAMPLE_GAP;
     }
     s->gap_reported = false;
-    float dt = first ? 1.0f / (float)IMU660RB_SAMPLE_HZ : (float)elapsed * 0.000001f;
-    float coefficient = 6.283185307f * s->cutoff_hz * dt;
-    coefficient = s->cutoff_hz > 0 ? coefficient / (1 + coefficient) : 1;
+    uint32_t clamped_elapsed = elapsed > MAX_GAP_US ? MAX_GAP_US : elapsed;
+    float dt = first ? 1.0f / (float)IMU660RB_SAMPLE_HZ : (float)clamped_elapsed * 0.000001f;
+    float gyro_cutoff = s->cutoff_hz > 0.0f ? (s->cutoff_hz < 60.0f ? 60.0f : s->cutoff_hz) : 0.0f;
+    float accel_cutoff = s->cutoff_hz > 0.0f ? (s->cutoff_hz > 30.0f ? 30.0f : s->cutoff_hz) : 0.0f;
+    float gyro_coeff = 6.283185307f * gyro_cutoff * dt;
+    gyro_coeff = gyro_cutoff > 0.0f ? gyro_coeff / (1.0f + gyro_coeff) : 1.0f;
+    float accel_coeff = 6.283185307f * accel_cutoff * dt;
+    accel_coeff = accel_cutoff > 0.0f ? accel_coeff / (1.0f + accel_coeff) : 1.0f;
     for (unsigned i = 0; i < 3; ++i)
     {
+        float gyro_out = corrected[i] - s->runtime_gyro_trim_dps[i];
         if (!s->filter_started)
         {
-            s->gyro_dps[i] = corrected[i];
+            s->gyro_dps[i] = gyro_out;
             s->accel_g[i] = accel[i];
         }
         else
         {
-            s->gyro_dps[i] += coefficient * (corrected[i] - s->gyro_dps[i]);
-            s->accel_g[i] += coefficient * (accel[i] - s->accel_g[i]);
+            s->gyro_dps[i] += gyro_coeff * (gyro_out - s->gyro_dps[i]);
+            s->accel_g[i] += accel_coeff * (accel[i] - s->accel_g[i]);
         }
         if (first)
         {
@@ -996,6 +1004,56 @@ int imu660rb_poll(Imu660rb *s, uint32_t now, bool confirmed)
     }
     s->filter_started = true;
     const bool stationary = chassis_stationary(s);
+    if (s->startup_zero_active)
+    {
+        float accel_norm_sq = accel[0] * accel[0] + accel[1] * accel[1] + accel[2] * accel[2];
+        bool still_ok = stationary && accel_norm_sq >= 0.81f && accel_norm_sq <= 1.21f &&
+                        fabsf(corrected[0]) <= 2.0f && fabsf(corrected[1]) <= 2.0f &&
+                        fabsf(corrected[2]) <= 2.0f;
+        if (!still_ok)
+        {
+            s->startup_zero_active = false;
+            s->startup_zero_done = false;
+            s->runtime_gyro_trim_dps[0] = 0.0f;
+            s->runtime_gyro_trim_dps[1] = 0.0f;
+            s->runtime_gyro_trim_dps[2] = 0.0f;
+        }
+        else
+        {
+            if (s->startup_zero_count == 0U)
+            {
+                s->startup_zero_start_us = now;
+            }
+            ++s->startup_zero_count;
+            float inv_n = 1.0f / (float)s->startup_zero_count;
+            for (unsigned i = 0; i < 3; ++i)
+            {
+                float d1 = corrected[i] - s->startup_zero_mean[i];
+                s->startup_zero_mean[i] += d1 * inv_n;
+                float d2 = corrected[i] - s->startup_zero_mean[i];
+                s->startup_zero_m2[i] += d1 * d2;
+            }
+            if ((uint32_t)(now - s->startup_zero_start_us) >= 2500000U && s->startup_zero_count >= 50U)
+            {
+                float max_var = 0.0f;
+                for (unsigned i = 0; i < 3; ++i)
+                {
+                    float var = s->startup_zero_m2[i] / (float)(s->startup_zero_count - 1U);
+                    if (var > max_var) max_var = var;
+                }
+                if (max_var <= 0.25f)
+                {
+                    for (unsigned i = 0; i < 3; ++i)
+                    {
+                        s->runtime_gyro_trim_dps[i] = clamp(s->startup_zero_mean[i],
+                                                            -TRIM_LIMIT_DPS, TRIM_LIMIT_DPS);
+                    }
+                    s->startup_zero_done = true;
+                }
+                s->startup_zero_active = false;
+            }
+        }
+    }
     if (stationary)
     {
         update_gyro_telemetry(s, corrected, dt);

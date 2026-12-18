@@ -7,6 +7,19 @@
 #define LINE_TRACK_MAX_DPOS 12.0f
 #define LINE_TRACK_D_FILTER_S 0.015f
 #define LINE_TRACK_GYRO_KD_RPM_PER_DPS 0.06f
+static float line_track_gyro_kd = LINE_TRACK_GYRO_KD_RPM_PER_DPS;
+
+void LineTrack_SetGyroKd(float kd)
+{
+    if (isfinite(kd) && kd >= 0.0f && kd <= 1.0f) {
+        line_track_gyro_kd = kd;
+    }
+}
+
+float LineTrack_GetGyroKd(void)
+{
+    return line_track_gyro_kd;
+}
 
 static float clamp(float value, float low, float high)
 {
@@ -170,7 +183,7 @@ bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool act
         }
         diff_rpm = kp_eff * position + kd_eff * d_pos;
         if (imu_valid && isfinite(aligned_gz_dps)) {
-            diff_rpm -= LINE_TRACK_GYRO_KD_RPM_PER_DPS * aligned_gz_dps;
+            diff_rpm -= line_track_gyro_kd * aligned_gz_dps;
         }
         state->previous_position = position;
         state->derivative_valid = true;

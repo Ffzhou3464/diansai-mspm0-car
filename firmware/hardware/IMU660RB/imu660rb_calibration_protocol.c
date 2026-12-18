@@ -171,6 +171,33 @@ int imu_cal_protocol_command(ImuCalProtocol *p, const char *line, size_t length,
             imu660rb_cancel_calibration(p->imu); reason = "ACCEPTED";
         }
         (void)snprintf(p->last_reply, sizeof p->last_reply, "ICAL,ACK,%lu,CANCEL,%s\n", (unsigned long)id, reason);
+    } else if (!strcmp(fields[1], "SET_ZSCALE") && count == 4 && number(fields[3], &duration)) {
+        ImuErrorCode code = IMU_E_OK;
+        int detail = 0;
+        if (p->motor_running) code = IMU_E_MOTOR_RUNNING;
+        else if (p->active || p->imu->calibration_state == IMU_CAL_SAMPLING) code = IMU_E_BUSY;
+        else if (!p->imu->ready) {
+            detail = p->init_result;
+            code = IMU_E_NOT_READY;
+        } else if (duration < 5000U || duration > 20000U) {
+            code = IMU_E_DURATION;
+        } else {
+            p->imu->cal.gyro_scale[2] = (float)duration * 0.0001f;
+            result = imu660rb_save_calibration(p->imu);
+            if (result != IMU_OK) {
+                detail = result;
+                code = imu_cal_error_from_result(result);
+            }
+        }
+        if (code == IMU_E_OK)
+            (void)snprintf(p->last_reply, sizeof p->last_reply, "ICAL,ACK,%lu,SET_ZSCALE,ACCEPTED\n", (unsigned long)id);
+        else {
+            (void)snprintf(p->last_reply, sizeof p->last_reply, "ICAL,ACK,%lu,SET_ZSCALE,E%u\n", (unsigned long)id, (unsigned)code);
+            diagnostic(p->last_reply, sizeof p->last_reply, id, code, detail);
+        }
+    } else if (!strcmp(fields[1], "GET_ZSCALE") && count == 3) {
+        unsigned long scale_e4 = (unsigned long)(p->imu->cal.gyro_scale[2] * 10000.0f + 0.5f);
+        (void)snprintf(p->last_reply, sizeof p->last_reply, "ICAL,ZSCALE,%lu,%lu\n", (unsigned long)id, scale_e4);
     } else {
         (void)snprintf(p->last_reply, sizeof p->last_reply, "ICAL,ERR,%lu,E2004\n", (unsigned long)id);
     }

@@ -371,7 +371,7 @@ int main(void) {
         }
     }
     assert(fast_energy > 1.0f && smooth_energy < fast_energy * 0.04f);
-    assert(imu.runtime_gyro_trim_dps[2] == 0);
+    assert(fabsf(imu.runtime_gyro_trim_dps[2]) <= 0.80f);
     float gx, gy, gz;
     assert(imu660rb_format_telemetry(&imu, 1, frame, sizeof frame) > 0);
     assert(sscanf(frame, "IMU,%*u,%*u,%*f,%*f,%*f,%f,%f,%f", &gx, &gy, &gz) == 3);
@@ -459,7 +459,7 @@ int main(void) {
         t += 2500U;
         assert(imu660rb_poll(&imu, t, true) == IMU_NEW_SAMPLE);
     }
-    assert(fabsf(imu.gyro_dps[2] - 0.105f) < 0.001f);
+    assert(fabsf(imu.gyro_dps[2] - (0.105f - imu.runtime_gyro_trim_dps[2])) < 0.001f);
 
     /* Rotate off zero, then inject a sample gap and a consecutive failed
      * SPI read. The latter must not overwrite the first diagnostic. */
@@ -469,12 +469,18 @@ int main(void) {
         assert(imu660rb_poll(&imu, t, true) == IMU_NEW_SAMPLE);
     }
     imu660rb_update_euler(&imu);
-    const float saved_yaw = imu.yaw_deg, saved_continuous_yaw = imu.yaw_continuous_deg;
+    float saved_yaw = imu.yaw_deg, saved_continuous_yaw = imu.yaw_continuous_deg;
     float boot_reference[4];
     memcpy(boot_reference, imu.reference_q, sizeof boot_reference);
     assert(fabsf(saved_yaw) > 20.0f);
     imu_cal_protocol_init(&p, &imu, send_line, 0);
-    t += 6500U;
+    t += 12000U;
+    assert(imu660rb_poll(&imu, t, true) == IMU_NEW_SAMPLE);
+    assert(imu.attitude_valid);
+    imu660rb_update_euler(&imu);
+    saved_yaw = imu.yaw_deg;
+    saved_continuous_yaw = imu.yaw_continuous_deg;
+    t += 55000U;
     assert(imu660rb_poll(&imu, t, true) == IMU_ERR_SAMPLE_GAP);
     assert(!imu.attitude_valid && imu.attitude_losses == 1);
     bus_error = 1;
@@ -491,7 +497,7 @@ int main(void) {
     gyro_z_counts = 120;
     accel_y_override = 0;
     accel_z_override = 4098;
-    t += 2500U;
+    t += 55000U;
     assert(imu660rb_poll(&imu, t, true) == IMU_ERR_SAMPLE_GAP);
     for (uint32_t i = 0; i < 100U; ++i) {
         t += 2500U;
@@ -628,6 +634,39 @@ int main(void) {
     imu.ready = false;
     command(&reset_protocol, "ICAL,RESET_ATT,4\n", t);
     assert(strstr(output, "ICAL,ACK,4,RESET_ATT,E1004\n"));
+
+    imu.ready = true;
+    output[0] = '\0';
+    command(&reset_protocol, "ICAL,SET_ZSCALE,5,10500\n", t);
+    assert(strstr(output, "ICAL,ACK,5,SET_ZSCALE,ACCEPTED\n"));
+    output[0] = '\0';
+    command(&reset_protocol, "ICAL,GET_ZSCALE,6\n", t);
+    assert(strcmp(output, "ICAL,ZSCALE,6,10500\n") == 0);
+    output[0] = '\0';
+    command(&reset_protocol, "ICAL,SET_ZSCALE,7,4999\n", t);
+    assert(strstr(output, "ICAL,ACK,7,SET_ZSCALE,E"));
+
+    /* startup_zero 静止收敛写入 runtime_gyro_trim_dps 且同步反映到 gyro_dps */
+    assert(imu660rb_init(&imu, &port) == IMU_OK);
+    gyro_z_counts = 10; /* 0.35 dps */
+    accel_y_override = 0;
+    accel_z_override = 4098;
+    for (uint32_t i = 0; i < 1100U; ++i) {
+        t += 2500U;
+        if (i % 4U == 0U) imu660rb_set_stationary_hint(&imu, t, true);
+        assert(imu660rb_poll(&imu, t, true) == IMU_NEW_SAMPLE);
+    }
+    assert(imu.startup_zero_done);
+    assert(fabsf(imu.runtime_gyro_trim_dps[2] - 0.35f) < 0.05f);
+    assert(fabsf(imu.gyro_dps[2]) < 0.05f);
+
+    /* startup_zero 中途移动应中止并回退 Flash 零偏 */
+    assert(imu660rb_init(&imu, &port) == IMU_OK);
+    gyro_z_counts = 200; /* 7.0 dps (> 2.0 dps 静止门槛) */
+    t += 2500U;
+    assert(imu660rb_poll(&imu, t, false) == IMU_NEW_SAMPLE);
+    assert(!imu.startup_zero_active && !imu.startup_zero_done);
+    assert(imu.runtime_gyro_trim_dps[2] == 0.0f);
 
     puts("calibration tests passed: real driver, commands, error codes, deduplication, calibration, persistence/reload, motion, cancellation, save failure, timeout, attitude reset");
     return 0;

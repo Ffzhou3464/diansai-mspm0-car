@@ -517,6 +517,7 @@ int main(void)
             imu_cal_protocol_note_sample(&protocol, imu660rb_poll(&imu, now, cal_chassis_stationary));
         imu_cal_protocol_update(&protocol, micros());
         if (motor_ready) {
+            imu660rb_update_euler(&imu);
             Motor_SpeedSetHeading(imu.yaw_continuous_deg, imu.gyro_dps[2], imu.euler_cache_us,
                                   imu.attitude_losses, motion_imu_ready(micros()));
         }
