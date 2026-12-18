@@ -4,6 +4,8 @@ import math
 from decimal import Decimal, ROUND_HALF_UP
 
 WHEEL_DIAMETER_MM = 65
+# 13 PPR 编码器 × 34:1 减速比 × A/B 相四倍频 = 1768 counts/rev
+DEFAULT_ENCODER_CPR = 1768
 CM_S_PER_RPM = math.pi * WHEEL_DIAMETER_MM / 600
 CM_S_PER_CENTI_RPM = Decimal(str(CM_S_PER_RPM)) / 100
 

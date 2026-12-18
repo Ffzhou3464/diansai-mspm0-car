@@ -15,6 +15,7 @@ static MotorSpeedState test_state;
 static MotorSpeedConfig test_config;
 static char last_reply[192];
 static bool encoder_invert_a, encoder_invert_b;
+static bool encoder_readable = true;
 static bool allow_speed_start;
 static bool heading_hold_enabled = true;
 
@@ -52,8 +53,9 @@ static bool flash_program(void *context, unsigned slot, unsigned offset, const u
 
 bool Encoder_Read(EncoderSnapshot *snapshot)
 {
-    (void)snapshot;
-    return false;
+    if (!encoder_readable) return false;
+    *snapshot = (EncoderSnapshot){1768, -1768, 0U, 2U};
+    return true;
 }
 
 bool Encoder_GetPolarity(bool *invert_a, bool *invert_b)
@@ -139,6 +141,11 @@ bool Motor_SpeedStart(uint32_t now_us)
     if (!allow_speed_start) return false;
     test_state.running = true;
     return true;
+}
+
+bool Motor_SpeedStartNextStep(uint32_t now_us)
+{
+    return Motor_SpeedStart(now_us);
 }
 
 bool Motor_SpeedKeepAlive(uint32_t now_us)
@@ -314,7 +321,7 @@ int main(void)
         .erase = flash_erase, .program_word = flash_program,
     });
     test_config = (MotorSpeedConfig){
-        .encoder = {1664.0f, 1664.0f, 50000U},
+        .encoder = {1768.0f, 1768.0f, 50000U},
         .pid = {.kp = 2.0f, .ki = 6.0f, .duty_limit = 200U, .rpm_limit = 100.0f},
         .deadzone = {50U, 50U, 50U, 50U},
         .host_timeout_us = MOTOR_SPEED_DEFAULT_TIMEOUT_US,
@@ -323,10 +330,14 @@ int main(void)
     encoder_invert_a = encoder_invert_b = true;
     MotorTest_Init(&protocol, capture_line, NULL, false, false, &store);
     receive_line(&protocol, "MCTL,1,1,GETENC\n", 36000U, false);
-    assert(strstr(last_reply, "MCTL,1,1,GETENC,OK,1664,1664,1,1,") == last_reply);
+    assert(strcmp(last_reply, "MCTL,1,1,GETENC,OK,1768,1768,1,1,1768,-1768,0,2\n") == 0);
     receive_line(&protocol, "MCTL,1,2,SAVE\n", 37000U, false);
     assert(strstr(last_reply, "MCTL,1,2,SAVE,OK,") == last_reply);
     assert(store.saved.invert_mask == 7U);
+    encoder_readable = false;
+    receive_line(&protocol, "MCTL,1,3,GETENC\n", 38000U, false);
+    assert(strcmp(last_reply, "MCTL,1,3,GETENC,ERR,5\n") == 0);
+    encoder_readable = true;
 
     Motion_Init();
     test_state = (MotorSpeedState){.feedback_ready = true,

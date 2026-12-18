@@ -280,6 +280,84 @@ static void test_steer_diff_bypass_and_low_speed_reverse(void)
     Motor_SpeedStop();
 }
 
+static void test_steering_respects_requested_direction_and_speed_limit(void)
+{
+    start_run(30.0f, 30.0f, 0.0f, 0);
+    Motor_SpeedSetHeadingHoldEnabled(false);
+    Motor_SpeedSetSteerDiff(15.0f);
+    MotorSpeedSample sample = update(0.0f, true, 0);
+    assert(sample.heading_mode == MOTOR_HEADING_OFF);
+    assert(sample.duty_a > 0 && sample.duty_b == 0);
+    for (unsigned i = 0; i < 20U; ++i) {
+        sample = update(0.0f, true, 0);
+        assert(sample.duty_b >= 0);
+    }
+    assert(sample.duty_b > 0);
+
+    /* A sudden turn while the base slows must not drive the outer wheel
+     * harder than the previous steady-state 100 RPM command. */
+    start_run(100.0f, 100.0f, 0.0f, 1);
+    for (unsigned i = 0; i < 100U; ++i) sample = update(0.0f, true, 1);
+    const int32_t duty_at_limit = sample.duty_a;
+    assert(duty_at_limit > 0);
+    assert(Motor_SpeedSetTargets(50.0f, 50.0f));
+    Motor_SpeedSetSteerDiff(50.0f);
+    sample = update(0.0f, true, 1);
+    assert(sample.duty_a == duty_at_limit);
+    assert(sample.duty_b < duty_at_limit);
+    Motor_SpeedStop();
+}
+
+static void test_steering_reversal_slews_through_zero(void)
+{
+    start_run(0.0f, 0.0f, 0.0f, 0);
+    Motor_SpeedSetSteerDiff(15.0f);
+    MotorSpeedSample sample = {0};
+    for (unsigned i = 0; i < 10U; ++i) sample = update(0.0f, true, 0);
+    assert(sample.duty_a > 0 && sample.duty_b < 0);
+    Motor_SpeedSetSteerDiff(-15.0f);
+    bool stopped = false;
+    for (unsigned i = 0; i < 20U; ++i) {
+        const MotorSpeedSample previous = sample;
+        sample = update(0.0f, true, 0);
+        assert(sample.running);
+        if (!stopped) {
+            assert(sample.duty_a >= 0 && sample.duty_b <= 0);
+            assert(previous.duty_a - sample.duty_a <= 6);
+            assert(sample.duty_b - previous.duty_b <= 6);
+            stopped = sample.duty_a == 0 && sample.duty_b == 0;
+        } else {
+            assert(previous.duty_a - sample.duty_a <= 8);
+            assert(sample.duty_b - previous.duty_b <= 8);
+        }
+    }
+    assert(stopped && sample.duty_a < 0 && sample.duty_b > 0);
+    /* Zero common-mode speed still requires feedback during a pivot. */
+    for (unsigned i = 0; i < 52U && sample.running; ++i) sample = update(0.0f, true, 0);
+    assert(!sample.running && sample.fault == MOTOR_SPEED_FAULT_FEEDBACK_A);
+    assert(sample.duty_a == 0 && sample.duty_b == 0);
+}
+
+static void test_internal_steps_do_not_refresh_host_timeout(void)
+{
+    now_us = UINT32_MAX - 100000U;
+    start_run(0.0f, 0.0f, 0.0f, 0);
+    const uint32_t start = now_us;
+    MotorSpeedSample sample;
+    while (now_us - start < MOTOR_SPEED_DEFAULT_TIMEOUT_US) {
+        now_us += ENCODER_SPEED_PERIOD_US;
+        assert(Motor_SpeedUpdate(now_us, &sample));
+        if (now_us - start == MOTOR_SPEED_DEFAULT_TIMEOUT_US) break;
+        assert(sample.running);
+        Motor_SpeedStop();
+        assert(Motor_SpeedStartNextStep(now_us));
+    }
+    assert(!sample.running && sample.fault == MOTOR_SPEED_FAULT_HOST_TIMEOUT);
+    assert(!Motor_SpeedStartNextStep(now_us));
+    assert(Motor_SpeedStart(now_us));
+    Motor_SpeedStop();
+}
+
 int main(void)
 {
     assert(Motor_Init(NULL));
@@ -291,6 +369,9 @@ int main(void)
     test_heading_hold_can_be_disabled_and_stop_restores_it();
     test_startup_static_assist_run_bias_and_zero_target_braking();
     test_steer_diff_bypass_and_low_speed_reverse();
+    test_steering_respects_requested_direction_and_speed_limit();
+    test_steering_reversal_slews_through_zero();
+    test_internal_steps_do_not_refresh_host_timeout();
     puts("motor heading tests passed");
     return 0;
 }

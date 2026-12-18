@@ -244,12 +244,14 @@ def test_motion_page_and_navigation_bindings_exist():
     assert 'turnAngle || "90"' in motion
     assert 'turnRpm || "18"' in motion
     assert 'trackSpeed || "5"' in motion
-    assert 'text: "JGA25 11线 (422)"' in dialog
-    assert 'text: "JGA25 13线 (499)"' in dialog
-    assert 'text: "MG370 32:1 (1664)"' in dialog
-    assert dialog.count('cprA.text = "422"') == 1 and dialog.count('cprB.text = "422"') == 1
-    assert dialog.count('cprA.text = "499"') == 1 and dialog.count('cprB.text = "499"') == 1
-    assert dialog.count('cprA.text = "1664"') == 1 and dialog.count('cprB.text = "1664"') == 1
+    assert 'text: "13线 34:1 默认 (1768)"' in dialog
+    assert 'objectName: "defaultEncoderPresetButton"' in dialog
+    assert 'objectName: "encoderCprStatusLabel"' in dialog
+    assert 'dialog.controls.encoderCprStatus' in dialog
+    assert 'page.controls.encoderCprMismatch' in motor
+    assert dialog.count('cprA.text = "1768"') == 1 and dialog.count('cprB.text = "1768"') == 1
+    for legacy in ("JGA25", "MG370", '"422"', '"499"', '"1664"'):
+        assert legacy not in dialog
     assert "calibrateEncoderByDistance" in motion
     assert "actualDistanceInput.activeFocus" in motion
     assert 'adaptive: trackAdaptive.checked' in motion

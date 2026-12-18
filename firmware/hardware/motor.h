@@ -51,6 +51,7 @@ void Motor_SetSpeed(int32_t duty_a, int32_t duty_b);
 void Motor_Stop(void);
 
 #define MOTOR_SPEED_DEFAULT_TIMEOUT_US 500000U
+#define MOTOR_HEADING_MAX_AGE_US 30000U
 
 typedef struct {
     float kp;   /* 千分比 / RPM */
@@ -212,7 +213,7 @@ bool Motor_SpeedSetEncoder(const EncoderSpeedConfig *config, bool invert_a, bool
 
 /* 更新目标值，不使能电机。运行中按斜坡调整速度环参考值，含正常零速目标。 */
 bool Motor_SpeedSetTargets(float target_a_rpm, float target_b_rpm);
-/* 巡线转向差速通道：直接叠加到参考端，旁路基础速度斜坡。 */
+/* 巡线差速直接作用于斜坡后的参考值。最终轮速受限，只有目标轮速要求反向时才反转。 */
 void Motor_SpeedSetSteerDiff(float diff_rpm);
 /* 同一目标接口的轮缘线速度入口，单位 m/s，沿用板端 RPM 限速。 */
 bool Motor_SpeedSetTargetsMps(float target_a_mps, float target_b_mps);
@@ -225,6 +226,8 @@ void Motor_SpeedSetHeadingHoldEnabled(bool allow_heading_hold);
 
 /* 由明确的上位机启动命令触发。要求有近期有效的编码器样本。 */
 bool Motor_SpeedStart(uint32_t now_us);
+/* 序列内部自动续步，沿用上一次主机保活时刻，超时后拒绝续步。 */
+bool Motor_SpeedStartNextStep(uint32_t now_us);
 void Motor_SpeedStop(void);
 void Motor_SpeedLinkLost(void);
 

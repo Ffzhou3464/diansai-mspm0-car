@@ -11,6 +11,9 @@
 #define MOVE_OVERSHOOT_MM 12.0f
 #define MOVE_SETTLE_US 150000U
 #define TURN_SETTLE_US 150000U
+#define GRAY_MAX_AGE_US 50000U
+#define IMU_MAX_AGE_US 100000U
+#define WHEEL_CIRCUMFERENCE_MM (MOTION_PI * (float)ENCODER_WHEEL_DIAMETER_MM)
 
 static MotionOdometry odometry;
 static MotionTaskInfo task;
@@ -24,14 +27,14 @@ static bool previous_yaw_valid;
 static uint32_t started_us, timeout_us, settle_started_us;
 static bool settling;
 static float latest_motion_yaw_deg;
-static uint32_t latest_motion_losses, latest_motion_sample_us, wait_duration_us;
+static uint32_t latest_motion_losses, latest_motion_sample_us;
 static bool latest_motion_imu_valid;
 static float move_max_speed_cms, move_max_rpm, move_start_distance_mm;
 static float turn_target_yaw_deg, turn_max_rpm, turn_start_yaw_deg;
 static float turn_adaptive_scale, turn_min_rpm;
 static int8_t turn_prev_error_sign;
 static uint32_t turn_start_losses;
-static bool turn_heading_invert;
+static bool turn_heading_invert, turn_settle_in_band;
 static uint32_t track_stop_junctions;
 static uint8_t latest_gray_bits;
 static uint32_t latest_gray_us;
@@ -52,23 +55,45 @@ static void set_targets_zero(void)
     (void)Motor_SpeedSetTargets(0.0f, 0.0f);
 }
 
+static void stop_drive(void)
+{
+    Motor_SpeedStop();
+    set_targets_zero();
+    Motor_SpeedSetHeadingHoldEnabled(true);
+}
+
+static bool start_drive(uint32_t now_us)
+{
+    /* 序列内部换步并未收到新的主机命令，不能延长保活时限。 */
+    if (sequence_info.state == MOTION_SEQ_RUNNING && sequence_info.current_step > 1U)
+        return Motor_SpeedStartNextStep(now_us);
+    return Motor_SpeedStart(now_us);
+}
+
+static void begin_task(MotionMode mode, int32_t target, uint32_t now_us, uint32_t duration_us)
+{
+    task = (MotionTaskInfo){.mode = mode, .state = MOTION_STATE_RUNNING,
+                            .target = target, .error = target};
+    started_us = now_us;
+    timeout_us = duration_us;
+    settling = false;
+}
+
 static void finish(MotionTaskState state, MotionFailure reason)
 {
     /* 所有终止路径统一停机、归零目标并恢复直线航向保持许可。 */
     if (task.state != MOTION_STATE_RUNNING) return;
-    Motor_SpeedStop();
-    set_targets_zero();
-    Motor_SpeedSetHeadingHoldEnabled(true);
+    stop_drive();
     task.state = state;
     task.reason = reason;
     settling = false;
 }
 
-static MotionFailure motor_failure(const MotorSpeedSample *sample)
+static MotionFailure motor_failure(MotorSpeedFault fault)
 {
-    if (sample->fault == MOTOR_SPEED_FAULT_HOST_TIMEOUT) return MOTION_REASON_LINK_TIMEOUT;
-    if (sample->fault == MOTOR_SPEED_FAULT_ENCODER ||
-        sample->fault == MOTOR_SPEED_FAULT_SAMPLE_GAP) return MOTION_REASON_ENCODER_FAULT;
+    if (fault == MOTOR_SPEED_FAULT_HOST_TIMEOUT) return MOTION_REASON_LINK_TIMEOUT;
+    if (fault == MOTOR_SPEED_FAULT_ENCODER ||
+        fault == MOTOR_SPEED_FAULT_SAMPLE_GAP) return MOTION_REASON_ENCODER_FAULT;
     return MOTION_REASON_MOTOR_FAULT;
 }
 
@@ -85,7 +110,7 @@ void Motion_Init(void)
     previous_yaw_valid = false;
     started_us = timeout_us = settle_started_us = 0U;
     latest_motion_yaw_deg = 0.0f;
-    latest_motion_losses = latest_motion_sample_us = wait_duration_us = 0U;
+    latest_motion_losses = latest_motion_sample_us = 0U;
     latest_motion_imu_valid = false;
     move_start_distance_mm = 0.0f;
     track_stop_junctions = 0U;
@@ -104,10 +129,10 @@ bool Motion_ResetOdometry(float current_yaw_deg, bool yaw_valid)
         return false;
     }
     const uint32_t revision = odometry.revision + 1U;
-    odometry = (MotionOdometry){.revision = revision, .heading_valid = yaw_valid,
-                                .yaw_deg = yaw_valid ? current_yaw_deg : 0.0f};
     previous_yaw_valid = yaw_valid && isfinite(current_yaw_deg);
     previous_yaw_deg = previous_yaw_valid ? current_yaw_deg : 0.0f;
+    odometry = (MotionOdometry){.revision = revision, .heading_valid = previous_yaw_valid,
+                                .yaw_deg = previous_yaw_deg};
     return true;
 }
 
@@ -196,6 +221,21 @@ bool Motion_IsRunning(void)
     return task.state == MOTION_STATE_RUNNING;
 }
 
+static float cms_to_rpm(float speed_cms)
+{
+    return speed_cms * (600.0f / WHEEL_CIRCUMFERENCE_MM);
+}
+
+static bool gray_is_fresh(uint32_t now_us)
+{
+    return latest_gray_available && now_us - latest_gray_us <= GRAY_MAX_AGE_US;
+}
+
+static bool imu_is_fresh(uint32_t now_us)
+{
+    return latest_motion_imu_valid && now_us - latest_motion_sample_us <= IMU_MAX_AGE_US;
+}
+
 bool Motion_StartMove(int32_t distance_mm, uint32_t max_speed_cms, uint32_t now_us)
 {
     MotorSpeedState state;
@@ -205,27 +245,23 @@ bool Motion_StartMove(int32_t distance_mm, uint32_t max_speed_cms, uint32_t now_
         !Motor_SpeedReadState(now_us, &state) || !Motor_SpeedReadConfig(&config) ||
         state.running || !state.feedback_ready) return false;
 
-    const float wheel_circumference_cm = MOTION_PI * ((float)ENCODER_WHEEL_DIAMETER_MM / 10.0f);
-    float max_rpm = (float)max_speed_cms * 60.0f / wheel_circumference_cm;
-    if (max_rpm > config.pid.rpm_limit) max_rpm = config.pid.rpm_limit;
+    const float max_rpm = fminf(cms_to_rpm((float)max_speed_cms), config.pid.rpm_limit);
     if (!(max_rpm > 0.0f)) return false;
+    /* 限速后的轮速决定可达线速度；时间必须能用 32 位微秒差表达。 */
+    const float speed_mm_s = max_rpm * (WHEEL_CIRCUMFERENCE_MM / 60.0f);
+    const float duration_us = (fabsf((float)distance_mm) * 3.0f / speed_mm_s + 3.0f) * 1e6f;
+    if (duration_us >= (float)UINT32_MAX) return false;
     const float direction = distance_mm < 0 ? -1.0f : 1.0f;
     if (!Motor_SpeedSetTargets(direction * max_rpm, direction * max_rpm) ||
-        !Motor_SpeedStart(now_us)) {
+        !start_drive(now_us)) {
         set_targets_zero();
         return false;
     }
 
-    const float timeout_s = fmaxf(3.0f,
-        fabsf((float)distance_mm) / ((float)max_speed_cms * 10.0f) * 3.0f + 3.0f);
-    started_us = now_us;
-    timeout_us = (uint32_t)(timeout_s * 1000000.0f);
     move_max_speed_cms = (float)max_speed_cms;
     move_max_rpm = max_rpm;
     move_start_distance_mm = odometry.dist_mm;
-    settling = false;
-    task = (MotionTaskInfo){.mode = MOTION_MODE_DISTANCE, .state = MOTION_STATE_RUNNING,
-                            .target = distance_mm};
+    begin_task(MOTION_MODE_DISTANCE, distance_mm, now_us, (uint32_t)duration_us);
     return true;
 }
 
@@ -247,15 +283,13 @@ bool Motion_StartTurn(int32_t delta_cdeg, uint32_t max_rpm, uint32_t now_us,
     const float direction = delta_cdeg < 0 ? -1.0f : 1.0f;
     if (!Motor_SpeedSetTargets(turn_sign * direction * 8.0f,
                                -turn_sign * direction * 8.0f) ||
-        !Motor_SpeedStart(now_us)) {
+        !start_drive(now_us)) {
         set_targets_zero();
         return false;
     }
 
     const float delta_deg = (float)delta_cdeg / 100.0f;
     const float timeout_s = fmaxf(3.0f, fabsf(delta_deg) / 30.0f + 3.0f);
-    started_us = now_us;
-    timeout_us = (uint32_t)(timeout_s * 1000000.0f);
     turn_target_yaw_deg = current_yaw_deg + delta_deg;
     turn_start_yaw_deg = current_yaw_deg;
     turn_start_losses = attitude_losses;
@@ -264,9 +298,7 @@ bool Motion_StartTurn(int32_t delta_cdeg, uint32_t max_rpm, uint32_t now_us,
     turn_min_rpm = 6.0f;
     turn_prev_error_sign = delta_cdeg > 0 ? 1 : -1;
     turn_heading_invert = config.heading_invert;
-    settling = false;
-    task = (MotionTaskInfo){.mode = MOTION_MODE_TURN, .state = MOTION_STATE_RUNNING,
-                            .target = delta_cdeg};
+    begin_task(MOTION_MODE_TURN, delta_cdeg, now_us, (uint32_t)(timeout_s * 1e6f));
     return true;
 }
 
@@ -278,16 +310,14 @@ bool Motion_StartTrack(uint32_t speed_cms, uint32_t kp_c, uint32_t kd_c, uint32_
     if (speed_cms < 3U || speed_cms > 100U || kp_c > 5000U || kd_c > 2000U ||
         (flags & ~7U) != 0U || lost_ms < 100U || lost_ms > 3000U ||
         stop_junctions > 20U || Motion_IsRunning() ||
-        !latest_gray_available || now_us - latest_gray_us > 50000U ||
+        !gray_is_fresh(now_us) ||
         !Motor_SpeedReadState(now_us, &state) || !Motor_SpeedReadConfig(&config) ||
         state.running || !state.feedback_ready ||
         state.encoder_status != ENCODER_SPEED_READY) {
         return false;
     }
 
-    const float circumference_cm = MOTION_PI * ((float)ENCODER_WHEEL_DIAMETER_MM / 10.0f);
-    float base_rpm = (float)speed_cms * 60.0f / circumference_cm;
-    if (base_rpm > config.pid.rpm_limit) base_rpm = config.pid.rpm_limit;
+    const float base_rpm = fminf(cms_to_rpm((float)speed_cms), config.pid.rpm_limit);
     const LineTrackConfig track_config = {
         .kp_rpm_per_unit = (float)kp_c / 100.0f,
         .kd_rpm_s_per_unit = (float)kd_c / 100.0f,
@@ -299,10 +329,8 @@ bool Motion_StartTrack(uint32_t speed_cms, uint32_t kp_c, uint32_t kd_c, uint32_
     if (!(base_rpm > 0.0f) || !LineTrack_Init(&line_track, &track_config)) return false;
 
     Motor_SpeedSetHeadingHoldEnabled(false);
-    if (!Motor_SpeedSetTargets(base_rpm, base_rpm) || !Motor_SpeedStart(now_us)) {
-        Motor_SpeedStop();
-        set_targets_zero();
-        Motor_SpeedSetHeadingHoldEnabled(true);
+    if (!Motor_SpeedSetTargets(base_rpm, base_rpm) || !start_drive(now_us)) {
+        stop_drive();
         return false;
     }
 
@@ -313,11 +341,7 @@ bool Motion_StartTrack(uint32_t speed_cms, uint32_t kp_c, uint32_t kd_c, uint32_
     track_active_high = (flags & 1U) != 0U;
     track_heading_invert = config.heading_invert;
     track_stop_junctions = stop_junctions;
-    settling = false;
-    timeout_us = 0U;
-    started_us = now_us;
-    task = (MotionTaskInfo){.mode = MOTION_MODE_TRACK, .state = MOTION_STATE_RUNNING,
-                            .target = (int32_t)stop_junctions};
+    begin_task(MOTION_MODE_TRACK, (int32_t)stop_junctions, now_us, 0U);
     return true;
 }
 
@@ -339,24 +363,18 @@ static bool start_sequence_step(uint8_t index, uint32_t now_us)
     case SEQ_STEP_TURN:
         return Motion_StartTurn(step->delta_cdeg, step->max_rpm, now_us,
                                  latest_motion_yaw_deg, latest_motion_losses,
-                                 latest_motion_imu_valid);
+                                 imu_is_fresh(now_us));
     case SEQ_STEP_TRACK:
         return Motion_StartTrack(step->track_speed_cms, step->track_kp_c,
                                  step->track_kd_c, step->track_flags,
                                  step->track_lost_ms, step->stop_junctions, now_us);
     case SEQ_STEP_WAIT:
-        wait_duration_us = step->duration_ms * 1000U;
-        if (!Motor_SpeedSetTargets(0.0f, 0.0f) || !Motor_SpeedStart(now_us)) {
-            Motor_SpeedStop();
-            set_targets_zero();
-            Motor_SpeedSetHeadingHoldEnabled(true);
+        if (!Motor_SpeedSetTargets(0.0f, 0.0f) || !start_drive(now_us)) {
+            stop_drive();
             return false;
         }
-        started_us = now_us;
-        timeout_us = wait_duration_us;
-        settling = false;
-        task = (MotionTaskInfo){.mode = MOTION_MODE_WAIT, .state = MOTION_STATE_RUNNING,
-                                .target = (int32_t)step->duration_ms};
+        begin_task(MOTION_MODE_WAIT, (int32_t)step->duration_ms, now_us,
+                   step->duration_ms * 1000U);
         return true;
     default:
         return false;
@@ -365,18 +383,16 @@ static bool start_sequence_step(uint8_t index, uint32_t now_us)
 
 static MotionFailure sequence_step_start_failure(const MotionSeqStep *step, uint32_t now_us)
 {
-    if (step->type == SEQ_STEP_TRACK &&
-        (!latest_gray_available || now_us - latest_gray_us > 50000U)) {
+    if (step->type == SEQ_STEP_TRACK && !gray_is_fresh(now_us)) {
         return MOTION_REASON_GRAY_UNAVAILABLE;
     }
-    if (step->type == SEQ_STEP_TURN &&
-        (!latest_motion_imu_valid || now_us - latest_motion_sample_us > 100000U)) {
+    if (step->type == SEQ_STEP_TURN && !imu_is_fresh(now_us)) {
         return MOTION_REASON_IMU_UNAVAILABLE;
     }
     MotorSpeedState state;
     if (!Motor_SpeedReadState(now_us, &state) || !state.feedback_ready ||
         state.encoder_status != ENCODER_SPEED_READY) return MOTION_REASON_ENCODER_FAULT;
-    return MOTION_REASON_MOTOR_FAULT;
+    return motor_failure(state.fault);
 }
 
 bool Motion_SeqStart(uint32_t now_us)
@@ -388,10 +404,8 @@ bool Motion_SeqStart(uint32_t now_us)
         return false;
     }
     const MotionSeqStep *first = &sequence_steps[0];
-    if ((first->type == SEQ_STEP_TRACK &&
-         (!latest_gray_available || now_us - latest_gray_us > 50000U)) ||
-        (first->type == SEQ_STEP_TURN &&
-         (!latest_motion_imu_valid || now_us - latest_motion_sample_us > 100000U))) {
+    if ((first->type == SEQ_STEP_TRACK && !gray_is_fresh(now_us)) ||
+        (first->type == SEQ_STEP_TURN && !imu_is_fresh(now_us))) {
         return false;
     }
 
@@ -416,15 +430,14 @@ static void sequence_service(uint32_t now_us)
         sequence_info.reason = task.reason;
         return;
     }
-    if (task.state == MOTION_STATE_RUNNING && task.mode == MOTION_MODE_WAIT &&
-        now_us - started_us >= wait_duration_us) {
-        finish(MOTION_STATE_DONE, MOTION_REASON_NONE);
+    if (task.state == MOTION_STATE_RUNNING && task.mode == MOTION_MODE_WAIT) {
+        const uint32_t elapsed_us = now_us - started_us;
+        task.progress = elapsed_us >= timeout_us ? task.target : (int32_t)(elapsed_us / 1000U);
+        task.error = task.target - task.progress;
+        if (elapsed_us >= timeout_us) finish(MOTION_STATE_DONE, MOTION_REASON_NONE);
     }
     if (task.state != MOTION_STATE_DONE) return;
     if (sequence_info.current_step >= sequence_count) {
-        Motor_SpeedStop();
-        set_targets_zero();
-        Motor_SpeedSetHeadingHoldEnabled(true);
         sequence_info.state = MOTION_SEQ_DONE;
         sequence_info.reason = MOTION_REASON_NONE;
         return;
@@ -432,13 +445,22 @@ static void sequence_service(uint32_t now_us)
 
     const uint8_t next_index = sequence_info.current_step;
     if (!start_sequence_step(next_index, now_us)) {
-        const MotionFailure reason = sequence_step_start_failure(&sequence_steps[next_index], now_us);
-        Motor_SpeedStop();
-        set_targets_zero();
-        Motor_SpeedSetHeadingHoldEnabled(true);
-        task.mode = (MotionMode)sequence_steps[next_index].type;
-        task.state = MOTION_STATE_FAILED;
-        task.reason = reason;
+        const MotionSeqStep *step = &sequence_steps[next_index];
+        const MotionFailure reason = sequence_step_start_failure(step, now_us);
+        stop_drive();
+        /* 下一步未启动，遥测不能沿用前一步的目标、进度和误差。 */
+        int32_t target = 0;
+        switch (step->type) {
+        case SEQ_STEP_MOVE: target = step->distance_mm; break;
+        case SEQ_STEP_TURN: target = step->delta_cdeg; break;
+        case SEQ_STEP_TRACK:
+            target = (int32_t)step->stop_junctions;
+            track_info = (MotionTrackInfo){0};
+            break;
+        case SEQ_STEP_WAIT: target = (int32_t)step->duration_ms; break;
+        }
+        task = (MotionTaskInfo){.mode = (MotionMode)step->type, .state = MOTION_STATE_FAILED,
+                                .reason = reason, .target = target, .error = target};
         sequence_info.state = MOTION_SEQ_FAILED;
         sequence_info.reason = reason;
     }
@@ -446,14 +468,17 @@ static void sequence_service(uint32_t now_us)
 
 static void integrate_odometry(const MotorSpeedSample *sample, float yaw_deg, bool imu_valid)
 {
-    if (sample->encoder_status != ENCODER_SPEED_READY) return;
+    if (sample->encoder_status != ENCODER_SPEED_READY) {
+        previous_yaw_valid = false;
+        odometry.heading_valid = false;
+        return;
+    }
     MotorSpeedConfig config;
     if (!Motor_SpeedReadConfig(&config) || config.encoder.counts_per_rev_1 <= 0.0f ||
         config.encoder.counts_per_rev_2 <= 0.0f) return;
-    const float wheel_circumference_mm = MOTION_PI * (float)ENCODER_WHEEL_DIAMETER_MM;
-    const float da_mm = (float)sample->speed.delta_1 * wheel_circumference_mm /
+    const float da_mm = (float)sample->speed.delta_1 * WHEEL_CIRCUMFERENCE_MM /
                         config.encoder.counts_per_rev_1;
-    const float db_mm = (float)sample->speed.delta_2 * wheel_circumference_mm /
+    const float db_mm = (float)sample->speed.delta_2 * WHEEL_CIRCUMFERENCE_MM /
                         config.encoder.counts_per_rev_2;
     const float ds_mm = 0.5f * (da_mm + db_mm);
     odometry.dist_a_mm += da_mm;
@@ -462,7 +487,7 @@ static void integrate_odometry(const MotorSpeedSample *sample, float yaw_deg, bo
     odometry.time_us = sample->speed.time_us;
     odometry.heading_valid = imu_valid && isfinite(yaw_deg);
     if (odometry.heading_valid) {
-        if (previous_yaw_valid) {
+        if (previous_yaw_valid && ds_mm != 0.0f) {
             const float yaw_mid = previous_yaw_deg + 0.5f * (yaw_deg - previous_yaw_deg);
             const float yaw_rad = yaw_mid * (MOTION_PI / 180.0f);
             odometry.x_mm += ds_mm * cosf(yaw_rad);
@@ -488,30 +513,19 @@ static void update_distance(const MotorSpeedSample *sample, uint32_t now_us)
         if (abs_remaining > MOVE_OVERSHOOT_MM) {
             settling = false;
         } else {
-            (void)Motor_SpeedSetTargets(0.0f, 0.0f);
+            set_targets_zero();
             if (now_us - settle_started_us >= MOVE_SETTLE_US) {
                 finish(MOTION_STATE_DONE, MOTION_REASON_NONE);
             }
             return;
         }
     }
-    if (!sample->running) {
-        finish(MOTION_STATE_FAILED, sample->heading_mode == MOTOR_HEADING_LOST
-               ? MOTION_REASON_IMU_UNAVAILABLE : motor_failure(sample));
-        return;
-    }
-    if (now_us - started_us >= timeout_us) {
-        finish(MOTION_STATE_FAILED, MOTION_REASON_TIMEOUT);
-        return;
-    }
     const bool reached = abs_remaining <= MOVE_STOP_MM ||
                          (remaining * target < 0.0f && abs_remaining <= MOVE_OVERSHOOT_MM);
     if (reached) {
-        if (!settling) {
-            settling = true;
-            settle_started_us = now_us;
-            (void)Motor_SpeedSetTargets(0.0f, 0.0f);
-        }
+        settling = true;
+        settle_started_us = now_us;
+        set_targets_zero();
         return;
     }
     float speed_cms = sqrtf(2.0f * 320.0f * abs_remaining) / 10.0f;
@@ -523,13 +537,10 @@ static void update_distance(const MotorSpeedSample *sample, uint32_t now_us)
     }
     const float average_rpm = 0.5f * (sample->speed.filtered_rpm_1 +
                                       sample->speed.filtered_rpm_2);
-    if (!settling && abs_remaining > MOVE_STOP_MM && fabsf(average_rpm) < 4.0f &&
-        speed_cms < 5.0f) {
+    if (fabsf(average_rpm) < 4.0f && speed_cms < 5.0f) {
         speed_cms = 5.0f;
     }
-    float rpm = speed_cms * 60.0f /
-                (MOTION_PI * ((float)ENCODER_WHEEL_DIAMETER_MM / 10.0f));
-    if (rpm > move_max_rpm) rpm = move_max_rpm;
+    const float rpm = fminf(cms_to_rpm(speed_cms), move_max_rpm);
     const float direction = remaining < 0.0f ? -1.0f : 1.0f;
     (void)Motor_SpeedSetTargets(direction * rpm, direction * rpm);
 }
@@ -540,14 +551,6 @@ static void update_turn(const MotorSpeedSample *sample, float yaw_deg, float gz_
     if (!imu_valid || !isfinite(yaw_deg) || !isfinite(gz_dps) ||
         attitude_losses != turn_start_losses) {
         finish(MOTION_STATE_FAILED, MOTION_REASON_IMU_UNAVAILABLE);
-        return;
-    }
-    if (!sample->running) {
-        finish(MOTION_STATE_FAILED, motor_failure(sample));
-        return;
-    }
-    if (now_us - started_us >= timeout_us) {
-        finish(MOTION_STATE_FAILED, MOTION_REASON_TIMEOUT);
         return;
     }
     const float progress_deg = yaw_deg - turn_start_yaw_deg;
@@ -562,29 +565,27 @@ static void update_turn(const MotorSpeedSample *sample, float yaw_deg, float gz_
     }
     if (error_sign != 0) turn_prev_error_sign = error_sign;
 
+    const bool in_band = abs_error <= 1.5f && fabsf(gz_dps) <= 8.0f;
+    if (!settling && in_band) {
+        settling = true;
+        turn_settle_in_band = true;
+        settle_started_us = now_us;
+        set_targets_zero();
+        return;
+    }
     if (settling) {
-        if (abs_error > 2.5f) {
-            settling = false;
-            turn_min_rpm = 6.0f;
-        } else {
-            (void)Motor_SpeedSetTargets(0.0f, 0.0f);
-            if (abs_error <= 1.5f && fabsf(gz_dps) <= 8.0f) {
-                if (now_us - settle_started_us >= TURN_SETTLE_US) {
-                    finish(MOTION_STATE_DONE, MOTION_REASON_NONE);
-                }
-            } else {
-                settle_started_us = now_us;
-            }
+        /* 持续停在 1.5° 至 2.5° 迟滞区时重新纠偏，避免一直给零直到超时。 */
+        if (turn_settle_in_band != in_band) {
+            turn_settle_in_band = in_band;
+            settle_started_us = now_us;
+        }
+        if (abs_error <= 2.5f && now_us - settle_started_us < TURN_SETTLE_US) return;
+        if (in_band) {
+            finish(MOTION_STATE_DONE, MOTION_REASON_NONE);
             return;
         }
-    }
-    if (abs_error <= 1.5f && fabsf(gz_dps) <= 8.0f) {
-        if (!settling) {
-            settling = true;
-            settle_started_us = now_us;
-            (void)Motor_SpeedSetTargets(0.0f, 0.0f);
-        }
-        return;
+        settling = false;
+        turn_min_rpm = 6.0f;
     }
     const float dt_s = (float)sample->speed.interval_us * 0.000001f;
     if (fabsf(gz_dps) >= 10.0f) {
@@ -612,10 +613,6 @@ static void update_turn(const MotorSpeedSample *sample, float yaw_deg, float gz_
 static void update_track(const MotorSpeedSample *sample, float gz_dps, bool imu_valid,
                          uint8_t gray_bits, bool gray_valid)
 {
-    if (!sample->running) {
-        finish(MOTION_STATE_FAILED, motor_failure(sample));
-        return;
-    }
     if (!gray_valid) {
         finish(MOTION_STATE_FAILED, MOTION_REASON_GRAY_UNAVAILABLE);
         return;
@@ -671,26 +668,45 @@ static void update_track(const MotorSpeedSample *sample, float gz_dps, bool imu_
     Motor_SpeedSetSteerDiff(steer_diff);
 }
 
+static void update_attitude(uint32_t now_us, float yaw_deg, uint32_t losses, bool valid)
+{
+    latest_motion_yaw_deg = yaw_deg;
+    latest_motion_losses = losses;
+    latest_motion_sample_us = now_us;
+    latest_motion_imu_valid = valid && isfinite(yaw_deg);
+}
+
+static bool task_timed_out(uint32_t now_us)
+{
+    return (task.mode == MOTION_MODE_DISTANCE || task.mode == MOTION_MODE_TURN) &&
+           now_us - started_us >= timeout_us;
+}
+
 void Motion_OnSample(const MotorSpeedSample *sample, float current_yaw_deg, float gz_dps,
                      uint32_t attitude_losses, bool imu_valid,
                      uint8_t gray_bits, bool gray_valid)
 {
     if (!sample) return;
     const uint32_t now_us = sample->speed.time_us;
-    latest_motion_yaw_deg = current_yaw_deg;
-    latest_motion_losses = attitude_losses;
-    latest_motion_sample_us = now_us;
-    latest_motion_imu_valid = imu_valid && isfinite(current_yaw_deg) && isfinite(gz_dps);
+    update_attitude(now_us, current_yaw_deg, attitude_losses, imu_valid && isfinite(gz_dps));
     integrate_odometry(sample, current_yaw_deg, imu_valid);
     if (task.state == MOTION_STATE_RUNNING) {
-        if (task.mode == MOTION_MODE_DISTANCE) {
+        /* 先判停机与超时，终点稳定期和 WAIT 到时也不能掩盖故障。 */
+        if (!sample->running) {
+            const MotionFailure reason = task.mode == MOTION_MODE_DISTANCE &&
+                                         sample->heading_mode == MOTOR_HEADING_LOST
+                ? MOTION_REASON_IMU_UNAVAILABLE : motor_failure(sample->fault);
+            finish(MOTION_STATE_FAILED, reason);
+        } else if (sample->encoder_status != ENCODER_SPEED_READY) {
+            finish(MOTION_STATE_FAILED, MOTION_REASON_ENCODER_FAULT);
+        } else if (task_timed_out(now_us)) {
+            finish(MOTION_STATE_FAILED, MOTION_REASON_TIMEOUT);
+        } else if (task.mode == MOTION_MODE_DISTANCE) {
             update_distance(sample, now_us);
         } else if (task.mode == MOTION_MODE_TURN) {
             update_turn(sample, current_yaw_deg, gz_dps, attitude_losses, imu_valid, now_us);
         } else if (task.mode == MOTION_MODE_TRACK) {
             update_track(sample, gz_dps, imu_valid, gray_bits, gray_valid);
-        } else if (task.mode == MOTION_MODE_WAIT && !sample->running) {
-            finish(MOTION_STATE_FAILED, motor_failure(sample));
         }
     }
     sequence_service(now_us);
@@ -699,24 +715,17 @@ void Motion_OnSample(const MotorSpeedSample *sample, float current_yaw_deg, floa
 void Motion_Check(uint32_t now_us, float current_yaw_deg, uint32_t attitude_losses,
                   bool imu_valid)
 {
+    /* 在两个速度采样点之间也可能发生 WAIT → TURN，使用本次姿态判定。 */
+    update_attitude(now_us, current_yaw_deg, attitude_losses, imu_valid);
     if (!Motion_IsRunning()) return;
-    if (task.mode != MOTION_MODE_TRACK && task.mode != MOTION_MODE_WAIT &&
-        now_us - started_us >= timeout_us) {
+    if (task_timed_out(now_us)) {
         finish(MOTION_STATE_FAILED, MOTION_REASON_TIMEOUT);
-    }
-    if (task.state == MOTION_STATE_RUNNING && task.mode == MOTION_MODE_TRACK &&
-        (!latest_gray_available || now_us - latest_gray_us > 50000U)) {
+    } else if (task.mode == MOTION_MODE_TRACK && !gray_is_fresh(now_us)) {
         finish(MOTION_STATE_FAILED, MOTION_REASON_GRAY_UNAVAILABLE);
-    }
-    if (task.state == MOTION_STATE_RUNNING && task.mode == MOTION_MODE_WAIT &&
-        now_us - started_us >= wait_duration_us) {
-        finish(MOTION_STATE_DONE, MOTION_REASON_NONE);
-    }
-    if (task.state == MOTION_STATE_RUNNING && task.mode == MOTION_MODE_TURN &&
-        (!imu_valid || !isfinite(current_yaw_deg) || attitude_losses != turn_start_losses)) {
+    } else if (task.mode == MOTION_MODE_TURN &&
+               (!latest_motion_imu_valid || attitude_losses != turn_start_losses)) {
         finish(MOTION_STATE_FAILED, MOTION_REASON_IMU_UNAVAILABLE);
-    }
-    if (task.state == MOTION_STATE_RUNNING) {
+    } else {
         MotorSpeedState motor_state;
         if (!Motor_SpeedReadState(now_us, &motor_state)) {
             finish(MOTION_STATE_FAILED, MOTION_REASON_MOTOR_FAULT);
@@ -726,8 +735,10 @@ void Motion_Check(uint32_t now_us, float current_yaw_deg, uint32_t attitude_loss
             const MotionFailure reason = task.mode == MOTION_MODE_DISTANCE && have_latest &&
                                          latest.heading_mode == MOTOR_HEADING_LOST
                 ? MOTION_REASON_IMU_UNAVAILABLE
-                : motor_failure(&(MotorSpeedSample){.fault = motor_state.fault});
+                : motor_failure(motor_state.fault);
             finish(MOTION_STATE_FAILED, reason);
+        } else if (!motor_state.feedback_ready) {
+            finish(MOTION_STATE_FAILED, MOTION_REASON_ENCODER_FAULT);
         }
     }
     sequence_service(now_us);
@@ -737,9 +748,7 @@ void Motion_Abort(MotionFailure reason)
 {
     if (task.state == MOTION_STATE_RUNNING) finish(MOTION_STATE_ABORTED, reason);
     else if (sequence_info.state == MOTION_SEQ_RUNNING) {
-        Motor_SpeedStop();
-        set_targets_zero();
-        Motor_SpeedSetHeadingHoldEnabled(true);
+        stop_drive();
         task.state = MOTION_STATE_ABORTED;
         task.reason = reason;
     } else return;

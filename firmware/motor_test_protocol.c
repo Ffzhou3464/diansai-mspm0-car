@@ -132,9 +132,8 @@ static bool sync_encoder_polarity(MotorTestProtocol *p)
 static bool encoder_reply(MotorTestProtocol *p, uint32_t id, MotorTestAction action,
                           const MotorSpeedConfig *c)
 {
-    EncoderSnapshot count = {0};
-    if (!sync_encoder_polarity(p)) return false;
-    (void)Encoder_Read(&count);
+    EncoderSnapshot count;
+    if (!sync_encoder_polarity(p) || !Encoder_Read(&count)) return false;
     (void)snprintf(p->last_reply, sizeof p->last_reply,
         "MCTL,1,%lu,%s,OK,%ld,%ld,%u,%u,%ld,%ld,%lu,%lu\n",
         (unsigned long)id, actions[action], scaled(c->encoder.counts_per_rev_1, 1.0f),

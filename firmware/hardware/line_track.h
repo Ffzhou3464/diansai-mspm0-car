@@ -42,7 +42,6 @@ typedef struct {
     float adaptive_gain;
     float oscillation_level;
     int8_t last_valid_sign;
-    int8_t adaptive_prev_sign;
     bool derivative_valid;
     bool in_junction;
     bool initialized;

@@ -13,6 +13,7 @@ static float start_a, start_b;
 static bool heading_hold_enabled = true;
 static uint8_t test_gray_bits = 0x18U;
 static bool test_gray_valid = true;
+static bool expire_next_step;
 
 bool Motor_SpeedReadState(uint32_t now_us, MotorSpeedState *state)
 {
@@ -56,6 +57,15 @@ bool Motor_SpeedStart(uint32_t now_us)
     return true;
 }
 
+bool Motor_SpeedStartNextStep(uint32_t now_us)
+{
+    if (expire_next_step) {
+        motor_state.fault = MOTOR_SPEED_FAULT_HOST_TIMEOUT;
+        return false;
+    }
+    return Motor_SpeedStart(now_us);
+}
+
 void Motor_SpeedStop(void)
 {
     motor_state.running = false;
@@ -83,6 +93,7 @@ static void setup(void)
     heading_hold_enabled = true;
     test_gray_bits = 0x18U;
     test_gray_valid = true;
+    expire_next_step = false;
     Motion_Init();
 }
 
@@ -125,6 +136,8 @@ static void test_odometry_integrates_and_resets(void)
     assert(!odometry.heading_valid);
     assert(fabsf(odometry.dist_mm - 20.42035f) < 0.02f);
     assert(odometry.x_mm == 0.0f && odometry.y_mm == 0.0f);
+    assert(Motion_ResetOdometry(NAN, true));
+    assert(Motion_ReadOdometry(&odometry) && !odometry.heading_valid && isfinite(odometry.yaw_deg));
 }
 
 static void run_move(int32_t target)
@@ -288,6 +301,47 @@ static void test_stop_and_timeout(void)
     Motion_Check(20000U, 0.0f, 0U, true);
     assert(Motion_ReadTask(&task));
     assert(task.state == MOTION_STATE_FAILED && task.reason == MOTION_REASON_ENCODER_FAULT);
+}
+
+static void test_move_limit_and_fault_while_settling(void)
+{
+    setup();
+    config.pid.rpm_limit = 20.0f;
+    assert(Motion_StartMove(1000, 100U, 0U));
+    assert(fabsf(start_a - 20.0f) < 0.001f);
+    /* 20 RPM 下走 1 m 至少需 14.69 秒，不能按未限速的 1 m/s 计算超时。 */
+    Motion_Check(6100000U, 0.0f, 0U, true);
+    assert(Motion_IsRunning());
+    Motion_Check(48000000U, 0.0f, 0U, true);
+    MotionTaskInfo task;
+    assert(Motion_ReadTask(&task) && task.reason == MOTION_REASON_TIMEOUT);
+
+    setup();
+    assert(Motion_StartMove(100, 20U, 0U));
+    sample(10000U, 490, 490, 0.0f, 0.0f, 0U, true);
+    assert(Motion_IsRunning() && target_a == 0.0f && target_b == 0.0f);
+    motor_state.running = false;
+    motor_state.fault = MOTOR_SPEED_FAULT_ENCODER;
+    sample(160000U, 0, 0, 0.0f, 0.0f, 0U, true);
+    assert(Motion_ReadTask(&task) && task.state == MOTION_STATE_FAILED &&
+           task.reason == MOTION_REASON_ENCODER_FAULT);
+}
+
+static void test_turn_reacquires_after_settle_drift(void)
+{
+    setup();
+    assert(Motion_StartTurn(9000, 60U, 0U, 0.0f, 0U, true));
+    sample(10000U, 0, 0, 89.0f, 0.0f, 0U, true);
+    for (uint32_t t = 20000U; t < 170000U; t += 10000U) {
+        sample(t, 0, 0, 88.0f, 0.0f, 0U, true);
+        assert(Motion_IsRunning() && target_a == 0.0f && target_b == 0.0f);
+    }
+    sample(170000U, 0, 0, 88.0f, 0.0f, 0U, true);
+    assert(target_a < 0.0f && target_b > 0.0f);
+    for (uint32_t t = 180000U; t <= 330000U; t += 10000U)
+        sample(t, 0, 0, 89.5f, 0.0f, 0U, true);
+    MotionTaskInfo task;
+    assert(Motion_ReadTask(&task) && task.state == MOTION_STATE_DONE);
 }
 
 static void run_track_polarity(bool heading_invert, bool invert_steer)
@@ -560,6 +614,52 @@ static void test_sequence_aborts_on_mid_step_imu_failure(void)
     assert(!motor_state.running && target_a == 0.0f && target_b == 0.0f);
 }
 
+static void start_wait_then_turn(void)
+{
+    setup();
+    sample(10000U, 0, 0, 5.0f, 0.0f, 0U, true);
+    const MotionSeqStep wait = {.type = SEQ_STEP_WAIT, .duration_ms = 50U};
+    const MotionSeqStep turn = {.type = SEQ_STEP_TURN, .delta_cdeg = 9000, .max_rpm = 60U};
+    assert(Motion_SeqAddStep(&wait) && Motion_SeqAddStep(&turn));
+    assert(Motion_SeqStart(10000U));
+    Motion_Check(35000U, 5.0f, 0U, true);
+    MotionTaskInfo task;
+    assert(Motion_ReadTask(&task) && task.progress == 25 && task.error == 25);
+}
+
+static void test_wait_transition_faults_and_current_heading(void)
+{
+    start_wait_then_turn();
+    motor_state.running = false;
+    motor_state.fault = MOTOR_SPEED_FAULT_ENCODER;
+    Motion_Check(60000U, 5.0f, 0U, true);
+    MotionSeqInfo seq = sequence_info();
+    assert(seq.state == MOTION_SEQ_FAILED && seq.current_step == 1U &&
+           seq.reason == MOTION_REASON_ENCODER_FAULT && !motor_state.running);
+
+    start_wait_then_turn();
+    Motion_Check(60000U, 5.0f, 1U, false);
+    seq = sequence_info();
+    assert(seq.state == MOTION_SEQ_FAILED && seq.current_step == 2U &&
+           seq.reason == MOTION_REASON_IMU_UNAVAILABLE && !motor_state.running);
+    MotionTaskInfo task;
+    assert(Motion_ReadTask(&task) && task.mode == MOTION_MODE_TURN && task.target == 9000 &&
+           task.progress == 0 && task.error == 9000);
+
+    start_wait_then_turn();
+    expire_next_step = true;
+    Motion_Check(60000U, 5.0f, 0U, true);
+    seq = sequence_info();
+    assert(seq.state == MOTION_SEQ_FAILED && seq.reason == MOTION_REASON_LINK_TIMEOUT);
+    assert(!motor_state.running && target_a == 0.0f && target_b == 0.0f);
+
+    start_wait_then_turn();
+    Motion_Check(60000U, 12.0f, 1U, true);
+    sample(70000U, 0, 0, 12.0f, 0.0f, 1U, true);
+    assert(Motion_ReadTask(&task) && task.mode == MOTION_MODE_TURN &&
+           task.state == MOTION_STATE_RUNNING && task.progress == 0 && task.error == 9000);
+}
+
 int main(void)
 {
     test_odometry_integrates_and_resets();
@@ -570,6 +670,8 @@ int main(void)
     test_turn_damping_is_not_overridden_by_creep();
     test_turn_overshoot_adaptation_friction_and_hysteresis();
     test_stop_and_timeout();
+    test_move_limit_and_fault_while_settling();
+    test_turn_reacquires_after_settle_drift();
     test_track_steering_and_heading_hold_gate();
     test_track_lost_line_memory_and_timeout();
     test_track_junction_debounce_and_auto_stop();
@@ -581,6 +683,7 @@ int main(void)
     test_sequence_queue_bounds_and_empty_start();
     test_sequence_runs_move_wait_turn_and_track();
     test_sequence_aborts_on_mid_step_imu_failure();
+    test_wait_transition_faults_and_current_heading();
     puts("motion host tests passed");
     return 0;
 }

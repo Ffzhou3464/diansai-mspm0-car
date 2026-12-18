@@ -20,7 +20,7 @@ def ready_link(tmp_path):
     model.link(True, 'COM_TEST')
     reply(model, 'STATUS', 'OK,1,0,3,0,0,0,0,0,500')
     reply(model, 'GETPID', 'OK,A,2000,6000,0,200,20000,B,2000,6000,0,200,20000')
-    reply(model, 'GETENC', 'OK,1664,1664,0,0,0,0,0,0')
+    reply(model, 'GETENC', 'OK,1768,1768,0,0,0,0,0,0')
     reply(model, 'GETDZ', 'OK,50,50,50,50')
     reply(model, 'GETSTORE', 'OK,2,0,0,0,0,0')
     assert model.view['flashSyncStatus'] == 'RAM 未保存'
@@ -279,8 +279,8 @@ def test_sync_encoder_and_store_reads_sequentially(tmp_path):
     worker, motor = ready_link(tmp_path)
     assert motor.syncEncoderAndStore()
     assert motor.pending is not None and motor.pending[1] == 'GETENC'
-    reply(motor, 'GETENC', 'OK,1664,1664,1,0,20,30,0,0')
-    assert motor.encoder[:4] == [1664, 1664, 1, 0]
+    reply(motor, 'GETENC', 'OK,1768,1768,1,0,20,30,0,0')
+    assert motor.encoder[:4] == [1768, 1768, 1, 0]
     assert motor.pending is not None and motor.pending[1] == 'GETSTORE'
     reply(motor, 'GETSTORE', 'OK,1,1,7,1,0,9')
     assert motor.pending is None
@@ -293,16 +293,16 @@ def test_calibrate_encoder_by_distance_applies_and_saves(tmp_path):
     sent = []
     worker._send_bytes = sent.append
     motor.calibrateEncoderByDistance(-1200.0, 100.0)
-    assert motor.view['message'] == '已按实测距离校准编码器：A=1997, B=1997 脉冲/圈，正在写入 Flash'
+    assert motor.view['message'] == '已按实测距离校准编码器：A=2122, B=2122 脉冲/圈，正在写入 Flash'
     assert motor.pending is not None and motor.pending[1] == 'SETENC'
     worker._send_motor_request()
-    assert sent[-1].endswith(b',SETENC,1997,1997,0,0\n')
-    reply(motor, 'SETENC', 'OK,1997,1997,0,0,0,0,0,0')
+    assert sent[-1].endswith(b',SETENC,2122,2122,0,0\n')
+    reply(motor, 'SETENC', 'OK,2122,2122,0,0,0,0,0,0')
     assert motor.pending is not None and motor.pending[1] == 'SAVE'
     request, _, started = motor.pending
     motor.receive(f'MCTL,1,{request},SAVE,OK,4,2', started + .2)
     assert motor.pending is not None and motor.pending[1] == 'ODOMRESET'
-    assert motor.encoder[:4] == [1997, 1997, 0, 0]
+    assert motor.encoder[:4] == [2122, 2122, 0, 0]
     assert motor.view['flashSyncStatus'] == '已存 Flash'
 
 
@@ -384,8 +384,8 @@ def test_restore_uses_confirmed_values_and_never_starts(tmp_path):
     reply(motor, 'SETDZ', 'OK,20,25,30,35')
     motor.setPid('1.800', '5.000', '0', '40', '120')
     reply(motor, 'SETPID', 'OK,A,1800,5000,0,40,12000,B,1800,5000,0,40,12000')
-    motor.setEncoder('1664', '1664', False, True)
-    reply(motor, 'SETENC', 'OK,1664,1664,0,1,0,0,0,0')
+    motor.setEncoder('1768', '1768', False, True)
+    reply(motor, 'SETENC', 'OK,1768,1768,0,1,0,0,0,0')
     motor.target('20', '-20')
     reply(motor, 'TARGET', 'OK,1,0,1,0,2000,-2000,0,0,500')
 
@@ -400,7 +400,7 @@ def test_restore_uses_confirmed_values_and_never_starts(tmp_path):
         ('SETDZ', 'OK,39,39,39,39'),
         ('SETPID', 'OK,A,1800,5000,0,40,12000,B,1800,5000,0,40,12000'),
         ('SETDZ', 'OK,20,25,30,35'),
-        ('SETENC', 'OK,1664,1664,0,1,0,0,0,0'),
+        ('SETENC', 'OK,1768,1768,0,1,0,0,0,0'),
         ('TARGET', 'OK,1,0,1,0,2000,-2000,0,0,500'),
     ):
         worker._send_motor_request()
@@ -486,7 +486,7 @@ def test_reboot_checks_all_persisted_fields(tmp_path):
     motor.receive('BOOT IMU_CAL_V1 init=0 code=0', time.monotonic())
     reply(motor, 'STATUS', 'OK,1,0,1,0,0,0,0,0,500')
     reply(motor, 'GETPID', 'OK,A,2000,6000,0,200,20000,B,2000,6000,0,200,20000')
-    reply(motor, 'GETENC', 'OK,1664,1664,0,0,1,2,0,0')
+    reply(motor, 'GETENC', 'OK,1768,1768,0,0,1,2,0,0')
     reply(motor, 'GETDZ', 'OK,50,50,50,50')
     reply(motor, 'GETSTORE', 'OK,1,1,1,0,0,0')
     assert '读回参数与待保存值一致' in motor.view['saveStatus']
@@ -499,7 +499,7 @@ def test_legacy_storage_probe_keeps_ram_tuning(tmp_path):
     motor.query()
     reply(motor, 'STATUS', 'OK,1,0,1,0,0,0,0,0,500')
     reply(motor, 'GETPID', 'OK,A,2000,6000,0,200,20000,B,2000,6000,0,200,20000')
-    reply(motor, 'GETENC', 'OK,1664,1664,0,0,0,0,0,0')
+    reply(motor, 'GETENC', 'OK,1768,1768,0,0,0,0,0,0')
     reply(motor, 'GETDZ', 'OK,50,50,50,50')
     reply(motor, 'GETSTORE', 'ERR,4')
     assert motor.view['canTune'] and not motor.view['canSave']
@@ -651,3 +651,16 @@ def test_ramp_to_zero_keeps_running_until_drive_stop(tmp_path):
     reply(motor, 'STOP', 'OK,1,0,1,0,0,0,0,0,500')
     assert '驱动已关闭' in motor.view['message']
     assert not motor.view['heartbeat']
+
+
+def test_encoder_cpr_status_highlights_flash_mismatch_and_minor_offset():
+    from models.motor_control_model import describe_encoder_cpr
+
+    text, level = describe_encoder_cpr([1768, 1768, 0, 0, 0, 0, 0, 0], [1, 1, 3, 1, 0, 1])
+    assert level == 'match' and '1768' in text and '一致' in text
+
+    text, level = describe_encoder_cpr([1762, 1771, 0, 0, 0, 0, 0, 0], [1, 1, 3, 1, 0, 1])
+    assert level == 'minor' and '1762' in text and '1771' in text and '微调差异' in text
+
+    text, level = describe_encoder_cpr([422, 422, 0, 0, 0, 0, 0, 0], [1, 1, 3, 1, 0, 1])
+    assert level == 'mismatch' and '422' in text and '1768' in text and 'Flash 保留了旧参数' in text

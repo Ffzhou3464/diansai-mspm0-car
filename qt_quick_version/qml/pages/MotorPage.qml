@@ -345,11 +345,17 @@ Item {
                         elide: Text.ElideRight
                     }
                     Text {
-                        Layout.maximumWidth: 440
+                        objectName: "motorScaleSummaryText"
+                        Layout.maximumWidth: 520
                         Layout.minimumWidth: 0
                         text: "轮径 " + serialModel.motorControl.wheelDiameterMm + " mm · "
-                              + page.summary.scale
-                        color: Theme.Theme.warning
+                              + (page.controls.encoder.length >= 2
+                                 ? page.controls.encoderCprStatus
+                                 : page.summary.scale)
+                        color: page.controls.encoderCprMismatch
+                               ? Theme.Theme.error
+                               : page.controls.encoderCprLevel === "match"
+                                 ? Theme.Theme.secondary : Theme.Theme.warning
                         font.family: AppFonts.ui
                         font.pointSize: 7
                         elide: Text.ElideRight

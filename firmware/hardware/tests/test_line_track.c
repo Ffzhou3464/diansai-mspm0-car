@@ -169,6 +169,20 @@ static void test_adaptive_speed_scheduling_and_gain_bounds(void)
 }
 
 
+static void test_reacquisition_is_not_an_oscillation(void)
+{
+    const uint8_t gaps[] = {0x00U, 0x3FU};
+    for (unsigned i = 0; i < sizeof gaps / sizeof gaps[0]; ++i) {
+        LineTrackState state = make_track_with_adaptive(4.0f, 1.0f, 100.0f, 600U, true);
+        update(&state, 0x80U, true);
+        update(&state, gaps[i], true);
+        update(&state, 0x01U, true);
+        assert(state.oscillation_level == 0.0f && state.filtered_d_pos == 0.0f);
+        update(&state, 0x80U, true);
+        assert(state.oscillation_level > 0.0f);
+    }
+}
+
 static void test_gyro_damping_reduces_diff(void)
 {
     LineTrackConfig cfg = {
@@ -198,6 +212,7 @@ int main(void)
     test_adaptive_gain_and_speed_scale();
     test_adaptive_speed_scheduling_and_gain_bounds();
     test_gyro_damping_reduces_diff();
+    test_reacquisition_is_not_an_oscillation();
     puts("line track host tests passed");
     return 0;
 }

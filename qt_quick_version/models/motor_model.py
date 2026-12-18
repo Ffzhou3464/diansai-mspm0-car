@@ -10,10 +10,12 @@ from operator import itemgetter
 from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
 from backend.plot_buckets import MAX_PLOT_BUCKETS, PlotBuckets
 from backend.pid_autotune import STYLE_NAMES, compute_imc_pi, evaluate_closed_loop_step, identify_fopdt
-from backend.wheel_speed import rpm_to_cm_s
+from backend.wheel_speed import DEFAULT_ENCODER_CPR, rpm_to_cm_s
 
 MASK = 0xffffffff
 HALF = 0x80000000
+# 固件持续发送 MPID，MODOM 周期为 100 ms。按串口接收时刻判定反馈时效。
+MOTOR_FEEDBACK_TIMEOUT_S = 0.5
 FIELDS = ('seq', 't_us', 'dt_us', 'run', 'enc', 'fault', 'target_a', 'raw_a',
           'filtered_a', 'duty_a', 'target_b', 'raw_b', 'filtered_b', 'duty_b')
 ENC = ('等待反馈', '反馈有效', '采样间隔超限', '编码器非法跳变')
@@ -105,6 +107,9 @@ class MotorModel(QObject):
         self.turn_probe = None
         self.turn_probe_done_revision = 0
         self.odometry = None
+        self._odom_received_at = None
+        self._odom_reset_at = None
+        self._stop_at = None
         self.motion = None
         self.sequence = None
         self.track = None
@@ -118,7 +123,7 @@ class MotorModel(QObject):
         self._closed_loop_targets = {'a': None, 'b': None}
         self.closed_loop_eval = {'a': None, 'b': None}
         self.host_times = deque(maxlen=201)
-        self.scale = '转速换算系数待实物核对'
+        self.scale = '默认 1768 CPR（13线 34:1 四倍频），待读取板端参数'
         self.stale = False
         self.plot_key = None
         self._frozen_rows = None
@@ -132,6 +137,32 @@ class MotorModel(QObject):
         self.buffer = b''
         self.discard = True
         self.gap = True
+
+    def disconnected(self) -> None:
+        self.stream_gap()
+        self.stale = bool(self.rows)
+        self.host_times.clear()
+        self._odom_received_at = None
+        self.changed.emit()
+
+    @Slot(float)
+    def confirm_stopped(self, received_at: float) -> None:
+        # STOP 已确认零输出。若最后一条 MMOT/MSEQ 丢失，旧任务不能继续占用控制入口。
+        self._stop_at = received_at
+        if self.motion and self.motion['state'] == 1:
+            self.motion = None
+        if self.sequence and self.sequence['state'] == 1:
+            self.sequence = None
+        self.changed.emit()
+
+    @Slot(float)
+    def invalidate_odometry(self, received_at: float) -> None:
+        # 控制回包和显示队列分别投递，清零前的里程可能仍在排队。
+        self._odom_reset_at = received_at
+        if self._odom_received_at is None or self._odom_received_at <= received_at:
+            self.odometry = None
+            self._odom_received_at = None
+            self.changed.emit()
 
     def _reset_session_analysis(self):
         self.session_rows.clear()
@@ -182,12 +213,33 @@ class MotorModel(QObject):
         self.pid_tune_style = style
         self.changed.emit()
 
-    def feed(self, data):
+    def feed(self, data: bytes) -> None:
+        self.feed_timed([(data, time.monotonic())])
+
+    def feed_timed(self, chunks: list[tuple[bytes, float]]) -> None:
+        updated = False
+        for data, received_at in chunks:
+            updated |= self._feed_chunk(data, received_at)
+        if self._expire_feedback(time.monotonic()) or updated:
+            self.changed.emit()
+
+    def _expire_feedback(self, now: float) -> bool:
+        expired = False
+        if (self._odom_received_at is not None
+                and now - self._odom_received_at >= MOTOR_FEEDBACK_TIMEOUT_S):
+            self._odom_received_at = None
+            expired = True
+        if (not self.stale and self.host_times
+                and now - self.host_times[-1] >= MOTOR_FEEDBACK_TIMEOUT_S):
+            self.stale = True
+            expired = True
+        return expired
+
+    def _feed_chunk(self, data: bytes, received_at: float) -> bool:
         # 以行帧分派并保留设备时间戳；图表快照由解析后的样本统一构建。
         parts = data.split(b'\n')
         parts[0] = self.buffer + parts[0]
         updated = False
-        now = time.monotonic()
         for raw in parts[:-1]:
             if self.discard:
                 self.discard = False
@@ -198,7 +250,7 @@ class MotorModel(QObject):
                     if len(raw) > 123:
                         raise ValueError('line length')
                     row = parse_sample(raw.split(b','))
-                    self.append(row, now)
+                    self.append(row, received_at)
                     updated = True
                 elif raw.startswith(b'MPIDSTAT,'):
                     fields = raw.split(b',')
@@ -304,10 +356,17 @@ class MotorModel(QObject):
                     if (valid not in (0, 1) or
                             any(not -(2**31) <= value < 2**31 for value in values)):
                         raise ValueError('MODOM range')
+                    if self._odom_reset_at is not None and received_at <= self._odom_reset_at:
+                        continue
+                    if self.odometry is not None:
+                        advance = (time_us - self.odometry['timeUs']) & MASK
+                        if not 0 < advance < HALF:
+                            continue
                     self.odometry = dict(
                         timeUs=time_us, xMm=values[0], yMm=values[1], distMm=values[2],
                         distAMm=values[3], distBMm=values[4], yawCdeg=values[5], valid=bool(valid),
                     )
+                    self._odom_received_at = received_at
                     updated = True
                 elif raw.startswith(b'MMOT,'):
                     fields = raw.split(b',')
@@ -319,6 +378,8 @@ class MotorModel(QObject):
                             any(not -(2**31) <= value < 2**31
                                 for value in (target, progress, error))):
                         raise ValueError('MMOT range')
+                    if state == 1 and self._stop_at is not None and received_at <= self._stop_at:
+                        continue
                     self.motion = dict(mode=mode, state=state, reason=reason,
                                        target=target, progress=progress, error=error)
                     updated = True
@@ -336,6 +397,8 @@ class MotorModel(QObject):
                             or (state in (3, 4) and
                                 (total == 0 or not 1 <= current <= total or mode == 0))):
                         raise ValueError('MSEQ range')
+                    if state == 1 and self._stop_at is not None and received_at <= self._stop_at:
+                        continue
                     self.sequence = dict(state=state, reason=reason, currentStep=current,
                                          totalSteps=total, stepMode=mode)
                     updated = True
@@ -365,6 +428,7 @@ class MotorModel(QObject):
                     self.deadzone_probe = None
                     self.turn_probe = None
                     self.odometry = None
+                    self._odom_received_at = None
                     self.motion = None
                     self.sequence = None
                     self.track = None
@@ -375,8 +439,26 @@ class MotorModel(QObject):
                     self._reset_session_analysis()
                     updated = True
                 elif raw.startswith(b'LOG MPID_V1 '):
-                    self.scale = ('电机初始化失败' if b'init=0' in raw else
-                                  '转速比例待标定（固件配置为试调值）')
+                    if b'init=0' in raw:
+                        self.scale = '电机初始化失败'
+                    else:
+                        fields = {}
+                        for token in raw.decode('ascii', 'ignore').split():
+                            if '=' in token:
+                                k, v = token.split('=', 1)
+                                fields[k] = v
+                        try:
+                            cpr_a = int(fields['counts_per_rev_a'])
+                            cpr_b = int(fields['counts_per_rev_b'])
+                        except (KeyError, ValueError):
+                            self.scale = f'默认 {DEFAULT_ENCODER_CPR} CPR，板端启动参数待查询'
+                        else:
+                            if cpr_a == DEFAULT_ENCODER_CPR and cpr_b == DEFAULT_ENCODER_CPR:
+                                self.scale = f'开机 CPR A {cpr_a} / B {cpr_b}（与默认 {DEFAULT_ENCODER_CPR} 一致）'
+                            else:
+                                da, db = cpr_a - DEFAULT_ENCODER_CPR, cpr_b - DEFAULT_ENCODER_CPR
+                                self.scale = (f'开机 CPR A {cpr_a} / B {cpr_b}'
+                                              f'（较默认 {DEFAULT_ENCODER_CPR} 差异 {da:+d} / {db:+d}）')
                     updated = True
             except ValueError:
                 self.invalid += 1
@@ -385,8 +467,7 @@ class MotorModel(QObject):
         if len(tail) > 1024:
             self.discard = True
         self.buffer = b'' if self.discard else tail
-        if updated:
-            self.changed.emit()
+        return updated
 
     def append(self, row, now):
         previous = self.rows[-1] if self.rows else None
@@ -536,7 +617,7 @@ class MotorModel(QObject):
         turn_failure_text = (TURN_PROBE_FAILURES[turn_failure]
                              if 0 <= turn_failure < len(TURN_PROBE_FAILURES) else '未知失败原因')
         turn_delta_text = '—' if turn_delta is None else f'{turn_delta / 100:+.2f}°'
-        odometry = self.odometry or {}
+        odometry = self.odometry if self._odom_received_at is not None else {}
         motion = self.motion or {}
         motion_mode = motion.get('mode', 0)
         motion_state = motion.get('state', 0)
@@ -595,6 +676,7 @@ class MotorModel(QObject):
                     headingSampleUs=self.heading['sampleUs'] if self.heading else None,
                     headingAdjustmentVisible=heading_adjustment_visible,
                     headingAdjustmentText=heading_adjustment_text,
+                    odomFresh=self._odom_received_at is not None,
                     odomValid=bool(odometry.get('valid', False)),
                     odomXMm=odometry.get('xMm'), odomYMm=odometry.get('yMm'),
                     odomDistMm=odometry.get('distMm'), odomDistAMm=odometry.get('distAMm'),
@@ -681,8 +763,8 @@ class MotorModel(QObject):
         return dict(data, state='数据已停止更新' if self.stale else state,
                     encoder=ENC[enc] if enc < len(ENC) else f'未知状态 {enc}',
                     fault=f'{fault} · ' + (FAULT[fault] if fault < len(FAULT) else '未知故障'),
-                    a=f"{rpm_to_cm_s(row['filtered_a']):.2f}" if enc == 1 else '—',
-                    b=f"{rpm_to_cm_s(row['filtered_b']):.2f}" if enc == 1 else '—',
+                    a=f"{rpm_to_cm_s(row['filtered_a']):.2f}" if enc == 1 and not self.stale else '—',
+                    b=f"{rpm_to_cm_s(row['filtered_b']):.2f}" if enc == 1 and not self.stale else '—',
                     targetA=f"{rpm_to_cm_s(row['target_a']):.2f}" if not self.stale else '—',
                     targetB=f"{rpm_to_cm_s(row['target_b']):.2f}" if not self.stale else '—',
                     dutyA=row['duty_a'] if not self.stale else '—',
@@ -805,9 +887,7 @@ class MotorModel(QObject):
     @Slot(float, float, str, str, bool)
     @Slot(float, float, str, str, bool, str)
     def refreshPlot(self, pixels, duration, channel, mode, raw, axis_scale='自动'):
-        stale = bool(self.host_times and time.monotonic() - self.host_times[-1] >= 1.0)
-        if stale != self.stale:
-            self.stale = stale
+        if self._expire_feedback(time.monotonic()):
             self.changed.emit()
         rows = self._frozen_rows if self.frozen else self.rows
         duration = max(0.2, duration)

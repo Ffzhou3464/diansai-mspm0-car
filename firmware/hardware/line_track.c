@@ -63,7 +63,6 @@ bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool act
         }
     }
 
-    const bool had_line = state->result.active_count != 0U;
     const bool position_valid = active_count != 0U;
     const float position = position_valid ? weighted_sum / (float)active_count
                                           : state->last_valid_position;
@@ -127,7 +126,7 @@ bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool act
         if (state->config.adaptive) speed_scale = 0.85f;
     } else {
         float raw_d_pos = 0.0f;
-        if (state->derivative_valid && had_line) {
+        if (state->derivative_valid) {
             raw_d_pos = clamp((position - state->previous_position) / dt_s,
                               -LINE_TRACK_MAX_DPOS, LINE_TRACK_MAX_DPOS);
             const float alpha_d = dt_s / (LINE_TRACK_D_FILTER_S + dt_s);
@@ -141,9 +140,9 @@ bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool act
         if (state->config.adaptive) {
             const float speed_ratio = clamp(state->config.speed_cms / 30.0f, 0.65f, 1.50f);
             const float norm_err = clamp(fabsf(position) / 3.5f, 0.0f, 1.0f);
-            const int8_t position_sign = position > 0.0f ? 1 : position < 0.0f ? -1 : 0;
-            const bool crossed = position_sign != 0 && state->adaptive_prev_sign != 0 &&
-                position_sign != state->adaptive_prev_sign && fabsf(position) >= 0.5f &&
+            /* 比较连续有效线位，丢线或穿越路口后的首帧不计作左右振荡。 */
+            const bool crossed = state->derivative_valid &&
+                position * state->previous_position < 0.0f && fabsf(position) >= 0.5f &&
                 fabsf(state->previous_position) >= 0.5f;
             if (crossed) {
                 state->oscillation_level = clamp(state->oscillation_level + 0.35f, 0.0f, 1.0f);
@@ -164,7 +163,6 @@ bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool act
                         state->adaptive_gain + 0.40f * dt_s);
                 }
             }
-            if (position_sign != 0) state->adaptive_prev_sign = position_sign;
             kp_eff *= speed_ratio * state->adaptive_gain * (1.0f + 0.4f * norm_err * norm_err);
             kd_eff *= sqrtf(speed_ratio) * (1.0f + 0.50f * state->oscillation_level);
             if (fabsf(position) < 0.25f) d_pos *= 0.5f;

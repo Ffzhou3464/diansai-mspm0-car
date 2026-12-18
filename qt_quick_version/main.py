@@ -22,7 +22,7 @@ from models.serial_model import SerialModel
 
 ROOT = Path(__file__).resolve().parent
 WORKSPACE = ROOT.parent
-PAGES = ("serial", "imu", "motor", "gray")
+PAGES = ("serial", "imu", "motor", "gray", "motion")
 LOG_DIRECTORIES = (ROOT / "logs", WORKSPACE / "串口监测助手" / "logs")
 
 

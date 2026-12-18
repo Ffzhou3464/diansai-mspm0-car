@@ -17,6 +17,15 @@ Rectangle {
                      : serialModel.openPort(serialModel.selectedPort, serialModel.baudRate)
     }
 
+    Shortcut {
+        objectName: "globalMotorStopShortcut"
+        sequence: "F12"
+        context: Qt.ApplicationShortcut
+        enabled: motorStop.enabled
+        autoRepeat: false
+        onActivated: motorStop.click()
+    }
+
     Layout.preferredWidth: 220
     Layout.minimumWidth: 200
     Layout.fillHeight: true
@@ -228,6 +237,19 @@ Rectangle {
         }
 
         Item { Layout.fillHeight: true }
+
+        ThemedButton {
+            id: motorStop
+            objectName: "globalMotorStopButton"
+            Layout.fillWidth: true
+            text: "电机急停  ·  F12"
+            danger: true
+            enabled: serialModel.connected && serialModel.motorControl.view.connected
+            onClicked: {
+                serialModel.motorControl.stop()
+                serialModel.notifyUser("已请求停止电机，等待板端确认")
+            }
+        }
 
         Text {
             Layout.fillWidth: true

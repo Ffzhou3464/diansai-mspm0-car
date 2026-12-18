@@ -2,6 +2,13 @@
 
 #include <math.h>
 
+static int32_t signed_count(uint32_t raw)
+{
+    if (raw <= INT32_MAX) return (int32_t)raw;
+    return -1 - (int32_t)(UINT32_MAX - raw);
+}
+
+#ifndef ENCODER_HOST_TEST
 /* J_ENC-1..4 的 E2A/E2B/E1A/E1B 依次接地猛星丝印 B02/B03/B18/B06。
  * 走 IO 扩展排针时依次接 J3-9/J3-8/J3-11/J3-5。轮趣模块端按信号名接。 */
 const EncoderConfig Encoder_BoardConfig = {
@@ -177,30 +184,6 @@ void GROUP1_IRQHandler(void)
     update_channel(&motor_2, levels, pending);
 }
 
-static int32_t signed_count(uint32_t raw)
-{
-    if (raw <= INT32_MAX) {
-        return (int32_t)raw;
-    }
-    return -1 - (int32_t)(UINT32_MAX - raw);
-}
-
-bool Encoder_Read(EncoderSnapshot *snapshot)
-{
-    if (!initialized || !snapshot) {
-        return false;
-    }
-    uint32_t primask = __get_PRIMASK();
-    __disable_irq();
-    uint32_t count_1 = motor_1.count;
-    uint32_t count_2 = motor_2.count;
-    uint32_t invalid_1 = motor_1.invalid;
-    uint32_t invalid_2 = motor_2.invalid;
-    __set_PRIMASK(primask);
-    *snapshot = (EncoderSnapshot){signed_count(count_1), signed_count(count_2), invalid_1, invalid_2};
-    return true;
-}
-
 void Encoder_SetPolarity(bool invert_1, bool invert_2)
 {
     uint32_t primask = __get_PRIMASK();
@@ -226,6 +209,7 @@ bool Encoder_GetPolarity(bool *invert_1, bool *invert_2)
     __set_PRIMASK(primask);
     return true;
 }
+#endif
 
 int32_t Encoder_CountDelta(int32_t current, int32_t previous)
 {
@@ -254,10 +238,9 @@ float Encoder_MpsToRpm(float mps)
     return mps / wheel_mps_per_rpm;
 }
 
-static EncoderSpeedConfig speed_config;
 static EncoderSnapshot previous_snapshot;
-static uint32_t previous_us;
-static float fast_rpm_1, fast_rpm_2;
+static uint32_t previous_us, filter_time_us;
+static float rpm_us_per_count_1, rpm_us_per_count_2;
 static bool speed_initialized;
 
 #define MT_MIN_SPAN_US 500.0f
@@ -268,6 +251,7 @@ typedef struct {
     uint32_t prev_edge_tick;
     bool has_prev_edge;
     float last_rpm;
+    float filtered_rpm;
 } MtChannelState;
 
 static MtChannelState mt_1, mt_2;
@@ -279,6 +263,21 @@ typedef struct {
     uint32_t now_tick;
 } EncoderEdgeSnapshot;
 
+#ifdef ENCODER_HOST_TEST
+/* 主机用例只替换 GPIO 与计时器快照，计数、测速、低通均走固件实现。 */
+static EncoderEdgeSnapshot test_edges;
+
+void Encoder_TestSetEdges(EncoderSnapshot counts, uint32_t edge_1, uint32_t edge_2, uint32_t now)
+{
+    test_edges = (EncoderEdgeSnapshot){counts, edge_1, edge_2, true, true, now};
+}
+
+static bool read_edge_snapshot(EncoderEdgeSnapshot *out)
+{
+    *out = test_edges;
+    return true;
+}
+#else
 static bool read_edge_snapshot(EncoderEdgeSnapshot *out)
 {
     if (!initialized || !out) {
@@ -306,60 +305,59 @@ static bool read_edge_snapshot(EncoderEdgeSnapshot *out)
     };
     return true;
 }
+#endif
+
+bool Encoder_Read(EncoderSnapshot *snapshot)
+{
+    EncoderEdgeSnapshot edge;
+    if (!snapshot || !read_edge_snapshot(&edge)) return false;
+    *snapshot = edge.snapshot;
+    return true;
+}
 
 static void reset_speed_state(void)
 {
     mt_1 = (MtChannelState){0};
     mt_2 = (MtChannelState){0};
-    fast_rpm_1 = 0.0f;
-    fast_rpm_2 = 0.0f;
 }
 
-static float compute_mt_rpm(int32_t delta, uint32_t elapsed_us, float counts_per_rev,
-                            uint32_t cur_edge_tick, bool has_edge, uint32_t now_tick,
-                            MtChannelState *mt)
+static float filtered_speed(MtChannelState *mt, float raw_rpm, float rpm_us_per_count,
+                            uint32_t elapsed_us, uint32_t cur_edge_tick, bool has_edge,
+                            uint32_t now_tick, float alpha)
 {
     const float us_per_tick = 1000000.0f / (float)CPUCLK_FREQ;
-    float rpm = 0.0f;
-    if (delta != 0) {
-        bool used_mt = false;
-        if (has_edge && mt->has_prev_edge) {
+    if (raw_rpm != 0.0f) {
+        float rpm = raw_rpm;
+        if (mt->last_rpm * raw_rpm < 0.0f) {
+            /* 换向首帧用本窗口的有符号计数，不能跨越反转点测周期。 */
+            mt->filtered_rpm = 0.0f;
+        } else if (has_edge && mt->has_prev_edge) {
             /* TIMG12 为 32 位降计数器，无符号减法自动处理回绕。 */
             const uint32_t dt_ticks = mt->prev_edge_tick - cur_edge_tick;
             const float dt_us = (float)dt_ticks * us_per_tick;
             if (dt_us >= MT_MIN_SPAN_US && dt_us <= MT_MAX_SPAN_US) {
-                rpm = ((float)delta / counts_per_rev) * (60000000.0f / dt_us);
-                used_mt = true;
+                rpm = raw_rpm * (float)elapsed_us / dt_us;
             }
         }
-        if (!used_mt) {
-            (void)Encoder_GetRpm(delta, elapsed_us, counts_per_rev, &rpm);
-        }
-        if (has_edge) {
-            mt->prev_edge_tick = cur_edge_tick;
-            mt->has_prev_edge = true;
-        }
+        mt->prev_edge_tick = cur_edge_tick;
+        mt->has_prev_edge = has_edge;
         mt->last_rpm = rpm;
-        return rpm;
+    } else {
+        const float age_us = (float)(mt->prev_edge_tick - now_tick) * us_per_tick;
+        /* 有新边沿但净位移为零，说明正反计数相抵，不能沿用上次速度。 */
+        if (!mt->has_prev_edge || !has_edge || cur_edge_tick != mt->prev_edge_tick ||
+            age_us >= MT_STOP_TIMEOUT_US) {
+            *mt = (MtChannelState){0};
+            return 0.0f;
+        }
+        if (age_us > 1000.0f) {
+            const float max_rpm = rpm_us_per_count / age_us;
+            if (mt->last_rpm > max_rpm) mt->last_rpm = max_rpm;
+            else if (mt->last_rpm < -max_rpm) mt->last_rpm = -max_rpm;
+        }
     }
-
-    if (!mt->has_prev_edge) {
-        mt->last_rpm = 0.0f;
-        return 0.0f;
-    }
-    const uint32_t age_ticks = mt->prev_edge_tick - now_tick;
-    const float age_us = (float)age_ticks * us_per_tick;
-    if (age_us >= MT_STOP_TIMEOUT_US) {
-        mt->has_prev_edge = false;
-        mt->last_rpm = 0.0f;
-        return 0.0f;
-    }
-    if (age_us > 1000.0f) {
-        const float max_rpm = 60000000.0f / (counts_per_rev * age_us);
-        if (mt->last_rpm > max_rpm) mt->last_rpm = max_rpm;
-        else if (mt->last_rpm < -max_rpm) mt->last_rpm = -max_rpm;
-    }
-    return mt->last_rpm;
+    mt->filtered_rpm += alpha * (mt->last_rpm - mt->filtered_rpm);
+    return mt->filtered_rpm;
 }
 
 bool Encoder_SpeedInit(const EncoderSpeedConfig *config, uint32_t now_us)
@@ -369,7 +367,9 @@ bool Encoder_SpeedInit(const EncoderSpeedConfig *config, uint32_t now_us)
         !Encoder_Read(&previous_snapshot)) {
         return false;
     }
-    speed_config = *config;
+    rpm_us_per_count_1 = 60000000.0f / config->counts_per_rev_1;
+    rpm_us_per_count_2 = 60000000.0f / config->counts_per_rev_2;
+    filter_time_us = config->filter_time_us;
     previous_us = now_us;
     reset_speed_state();
     speed_initialized = true;
@@ -404,22 +404,19 @@ EncoderSpeedStatus Encoder_SpeedUpdate(uint32_t now_us, EncoderSpeedSample *samp
         return invalid ? ENCODER_SPEED_INVALID_TRANSITION : ENCODER_SPEED_GAP;
     }
 
-    (void)Encoder_GetRpm(sample->delta_1, elapsed, speed_config.counts_per_rev_1, &sample->rpm_1);
-    (void)Encoder_GetRpm(sample->delta_2, elapsed, speed_config.counts_per_rev_2, &sample->rpm_2);
-    if (speed_config.filter_time_us == 0U) {
+    const float inv_elapsed = 1.0f / (float)elapsed;
+    sample->rpm_1 = (float)sample->delta_1 * rpm_us_per_count_1 * inv_elapsed;
+    sample->rpm_2 = (float)sample->delta_2 * rpm_us_per_count_2 * inv_elapsed;
+    if (filter_time_us == 0U) {
         sample->filtered_rpm_1 = sample->rpm_1;
         sample->filtered_rpm_2 = sample->rpm_2;
         return ENCODER_SPEED_READY;
     }
 
-    const float mt_rpm_1 = compute_mt_rpm(sample->delta_1, elapsed, speed_config.counts_per_rev_1,
-                                          edge.edge_tick_1, edge.has_edge_1, edge.now_tick, &mt_1);
-    const float mt_rpm_2 = compute_mt_rpm(sample->delta_2, elapsed, speed_config.counts_per_rev_2,
-                                          edge.edge_tick_2, edge.has_edge_2, edge.now_tick, &mt_2);
-    const float alpha = (float)elapsed / ((float)speed_config.filter_time_us + (float)elapsed);
-    fast_rpm_1 += alpha * (mt_rpm_1 - fast_rpm_1);
-    fast_rpm_2 += alpha * (mt_rpm_2 - fast_rpm_2);
-    sample->filtered_rpm_1 = fast_rpm_1;
-    sample->filtered_rpm_2 = fast_rpm_2;
+    const float alpha = (float)elapsed / ((float)filter_time_us + (float)elapsed);
+    sample->filtered_rpm_1 = filtered_speed(&mt_1, sample->rpm_1, rpm_us_per_count_1,
+        elapsed, edge.edge_tick_1, edge.has_edge_1, edge.now_tick, alpha);
+    sample->filtered_rpm_2 = filtered_speed(&mt_2, sample->rpm_2, rpm_us_per_count_2,
+        elapsed, edge.edge_tick_2, edge.has_edge_2, edge.now_tick, alpha);
     return ENCODER_SPEED_READY;
 }

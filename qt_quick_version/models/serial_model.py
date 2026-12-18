@@ -60,6 +60,9 @@ class SerialModel(QObject):
         self._grayscale.setActiveHigh(bool(self._ui_settings.values["activeHigh"]))
         self._worker = SerialWorker(log_directory, additional_log_directories=additional_log_directories)
         self._motor_control = MotorControlModel(self._worker)
+        self._motor_control.odometryReset.connect(self._motor.invalidate_odometry)
+        self._motor_control.stopConfirmed.connect(self._motor.confirm_stopped)
+        self._motor_control.feedbackLost.connect(self.notification)
         self._worker.motorControlReceived.connect(self._motor_control.receive)
         self._calibration = CalibrationModel(self._worker)
         self._worker.controlReceived.connect(self._calibration.receive)
@@ -309,21 +312,26 @@ class SerialModel(QObject):
     @Slot()
     def drain(self) -> None:
         self._calibration.tick()
-        self._motor_control.tick()
         chunks, dropped, at_line_boundary = self._worker.take_timed_batch(limit=200)
+        if self._connected:
+            previous = self._motor.rows[-1] if self._motor.rows else None
+            previous_motion = self._motor.motion
+            self._motor.feed_timed(chunks)
+            telemetry = self._motor.rows[-1] if self._motor.rows else None
+            fresh = (telemetry is not previous and not self._motor.stale
+                     and bool(self._motor.host_times))
+            if fresh or self._motor.motion is not previous_motion:
+                self._motor_control.observe(
+                    telemetry if fresh else None,
+                    bool(self._motor.motion and self._motor.motion['state'] == 1),
+                    self._motor.host_times[-1] if fresh else None)
+        self._motor_control.tick()
         received = sum(len(chunk) for chunk, _ in chunks)
         if chunks:
             self._rx_bytes += received
             self._rate_bytes += received
             data = b"".join(chunk for chunk, _ in chunks)
             self._imu_model.ingest(data)
-            if self._connected:
-                previous = self._motor.rows[-1] if self._motor.rows else None
-                self._motor.feed(data)
-                telemetry = self._motor.rows[-1] if self._motor.rows else None
-                if telemetry is not previous or self._motor.motion is not None:
-                    self._motor_control.observe(
-                        telemetry, self._motor.summary['motionActive'])
             # 即使暂停显示也维护增量解码状态，串口分包不能被补成新行。
             text = self._decoder.decode(data).replace("\r", "")
             if not self._display_paused:
@@ -373,7 +381,7 @@ class SerialModel(QObject):
             self._last_turn_probe_done_revision = self._motor.turn_probe_done_revision
             self._last_motor_session_revision = self._motor.session_revision
         else:
-            self._motor.stream_gap()
+            self._motor.disconnected()
         self._calibration.connection(connected, self._selected_port)
         self._grayscale.set_connected(connected)
         self._connected = connected

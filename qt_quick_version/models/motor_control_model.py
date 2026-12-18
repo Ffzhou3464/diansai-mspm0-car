@@ -6,7 +6,8 @@ from collections import deque
 from decimal import Decimal, DecimalException
 
 from PySide6.QtCore import QObject, Property, QSettings, Signal, Slot
-from backend.wheel_speed import WHEEL_DIAMETER_MM, cm_s_to_centi_rpm, rpm_to_cm_s
+from models.motor_model import MOTOR_FEEDBACK_TIMEOUT_S
+from backend.wheel_speed import DEFAULT_ENCODER_CPR, WHEEL_DIAMETER_MM, cm_s_to_centi_rpm, rpm_to_cm_s
 
 MAX_ID = 0xffffffff
 ERRORS = {
@@ -29,6 +30,29 @@ STORE_SOURCES = {
 }
 
 
+def describe_encoder_cpr(encoder, store=None, default_cpr=DEFAULT_ENCODER_CPR):
+    """返回板端实际 CPR 读数与默认 1768 的差异说明及告警等级。"""
+    if not encoder or len(encoder) < 2:
+        return f'板端编码器 CPR 待查询（默认 {default_cpr}）', 'unknown'
+    cpr_a, cpr_b = int(encoder[0]), int(encoder[1])
+    source_tag = ' · 来源：Flash' if store and store[0] == 1 else ''
+    if cpr_a == default_cpr and cpr_b == default_cpr:
+        return f'板端实际 CPR：A {cpr_a} / B {cpr_b}（与默认 {default_cpr} 一致）{source_tag}', 'match'
+
+    def _fmt_diff(actual):
+        delta = actual - default_cpr
+        pct = delta / default_cpr * 100.0
+        return f'{actual}（{delta:+d}，{pct:+.1f}%）'
+
+    max_ratio = max(abs(cpr_a - default_cpr), abs(cpr_b - default_cpr)) / default_cpr
+    detail = f'A {_fmt_diff(cpr_a)} / B {_fmt_diff(cpr_b)}'
+    if max_ratio > 0.05:
+        flash_hint = '（Flash 保留了旧参数）' if store and store[0] == 1 else ''
+        return (f'注意：板端实际 CPR 为 {detail}，与当前电机默认 {default_cpr} 差异较大'
+                f'{flash_hint}，请核对并保存'), 'mismatch'
+    return f'板端实际 CPR：{detail} · 与默认 {default_cpr} 存在微调差异{source_tag}', 'minor'
+
+
 def scaled(text, factor, minimum, maximum):
     value = Decimal(text) * factor
     if not value.is_finite() or not minimum <= value <= maximum or value != int(value):
@@ -38,6 +62,9 @@ def scaled(text, factor, minimum, maximum):
 
 class MotorControlModel(QObject):
     changed = Signal()
+    odometryReset = Signal(float)
+    stopConfirmed = Signal(float)
+    feedbackLost = Signal(str)
 
     def __init__(self, worker):
         super().__init__()
@@ -52,6 +79,8 @@ class MotorControlModel(QObject):
         self.motion_active = False
         self.next_ping = 0.
         self.start_ack_at = 0.
+        self.last_feedback_at = 0.
+        self.last_stop_at = None
         self.board = None
         self.pid = None
         self.deadzone = None
@@ -126,8 +155,13 @@ class MotorControlModel(QObject):
             store_text = f'{STORE_SOURCES.get(source, "开机来源待查询")} · 记录 {sequence or "无"} · {match_text}'
             if state == 3:
                 store_text += f' · 最近保存失败：{ERRORS.get(error, "未知错误")}（{error}）'
+        cpr_status, cpr_level = describe_encoder_cpr(self.encoder, self.store)
         return dict(
             board=board, pid=self.pid['A'] if shared else [], encoder=self.encoder or [],
+            defaultEncoderCpr=DEFAULT_ENCODER_CPR,
+            encoderCprStatus=cpr_status,
+            encoderCprLevel=cpr_level,
+            encoderCprMismatch=cpr_level == 'mismatch',
             deadzone=self.deadzone or [],
             pidSummary=pid_summary,
             legacyConflict=bool(legacy and legacy.get('A') != legacy.get('B')),
@@ -162,6 +196,7 @@ class MotorControlModel(QObject):
         self.worker.clear_motor_requests()
         self.connection_revision += 1
         self.connected, self.port = connected, port
+        self.last_stop_at = None
         self.pending = None
         self.flow.clear()
         self.restoring = self.heartbeat = False
@@ -598,13 +633,21 @@ class MotorControlModel(QObject):
         else:
             self.message += ' · 旧 PID 已合并' if migration else ' · 本机已保存'
 
-    def observe(self, telemetry, motion_active=None):
+    def observe(self, telemetry, motion_active=None, received_at: float | None = None):
+        if received_at is not None and self.last_stop_at is not None and received_at <= self.last_stop_at:
+            telemetry = None
         motion_changed = motion_active is not None and self.motion_active != bool(motion_active)
         if motion_active is not None:
             self.motion_active = bool(motion_active)
+        if telemetry is not None and self.heartbeat:
+            sample_at = time.monotonic() if received_at is None else received_at
+            if received_at is not None and sample_at < self.last_feedback_at:
+                telemetry = None
+            else:
+                self.last_feedback_at = sample_at
         # MPID 的 GUI 批次可能残留 START 前的待机帧，给回包后留出采样切换时间。
         if (self.heartbeat and not self.motion_active and telemetry and not telemetry['run']
-                and time.monotonic() - self.start_ack_at > .15):
+                and self.last_feedback_at - self.start_ack_at > .15):
             self.heartbeat = False
             self.worker.set_motor_ping(False)
             if self.board:
@@ -623,8 +666,21 @@ class MotorControlModel(QObject):
         if motion_changed:
             self.changed.emit()
 
+    def _stop_on_feedback_loss(self, now: float) -> bool:
+        # 单向断流时继续 PING 会使板端看门狗失效。只对本机已启动的任务触发一次。
+        if not self.heartbeat or now - self.last_feedback_at < MOTOR_FEEDBACK_TIMEOUT_S:
+            return False
+        self.board = None
+        self.stop()
+        self.message = '电机反馈超时，已撤销保活并请求停止，等待板端确认'
+        self.feedbackLost.emit(self.message)
+        self.changed.emit()
+        return True
+
     def tick(self):
         now = time.monotonic()
+        if self._stop_on_feedback_loss(now):
+            return
         if self.heartbeat and now >= self.next_ping:
             self.worker.set_motor_ping(True)
             self.next_ping = now + .1
@@ -782,6 +838,8 @@ class MotorControlModel(QObject):
                 self.board = None
             self.changed.emit()
             return
+        if action in ('ODOMRESET', 'SETENC'):
+            self.odometryReset.emit(received_at)
         if action == 'GETSTORE':
             self.config_revision += 1
         elif action == 'TARGET':
@@ -823,7 +881,9 @@ class MotorControlModel(QObject):
         if action in ('START', 'PROBEDZ', 'STEPID', 'PROBETURN',
                       'MOVE', 'TURN', 'TRACK', 'SEQSTART') and self.board['run']:
             self.heartbeat = True
-            self.start_ack_at = time.monotonic()
+            self.start_ack_at = self.last_feedback_at = received_at
+            if self._stop_on_feedback_loss(time.monotonic()):
+                return
             self.next_ping = self.start_ack_at + .1
             self.worker.set_motor_ping(True)
         elif action == 'START':
@@ -859,6 +919,9 @@ class MotorControlModel(QObject):
         elif action == 'PROBETURN':
             self.message = '航向极性探测进行中 · 保活已开启'
         elif action == 'STOP':
+            self.last_stop_at = received_at
+            self.motion_active = False
+            self.stopConfirmed.emit(received_at)
             self.message = '驱动已关闭 · 车轮可能继续滑行'
         if action in ('SETPID', 'SETENC', 'SETDZ', 'TARGET') and not self.restoring:
             config = self.local_config()

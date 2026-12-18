@@ -618,29 +618,24 @@ Dialog {
                 }
                 RowLayout {
                     ThemedButton {
-                        text: "JGA25 11线 (422)"
+                        objectName: "defaultEncoderPresetButton"
+                        text: "13线 34:1 默认 (1768)"
                         onClicked: {
-                            cprA.text = "422"
-                            cprB.text = "422"
+                            cprA.text = "1768"
+                            cprB.text = "1768"
                             dialog.draftsDirty = true
                         }
                     }
-                    ThemedButton {
-                        text: "JGA25 13线 (499)"
-                        onClicked: {
-                            cprA.text = "499"
-                            cprB.text = "499"
-                            dialog.draftsDirty = true
-                        }
-                    }
-                    ThemedButton {
-                        text: "MG370 32:1 (1664)"
-                        onClicked: {
-                            cprA.text = "1664"
-                            cprB.text = "1664"
-                            dialog.draftsDirty = true
-                        }
-                    }
+                }
+                Label {
+                    objectName: "encoderCprStatusLabel"
+                    Layout.fillWidth: true
+                    text: dialog.controls.encoderCprStatus || ""
+                    color: dialog.controls.encoderCprLevel === "mismatch"
+                           ? Theme.Theme.error
+                           : dialog.controls.encoderCprLevel === "minor"
+                             ? Theme.Theme.warning : Theme.Theme.secondary
+                    wrapMode: Text.WordWrap
                 }
                 RowLayout {
                     ThemedButton {

@@ -31,16 +31,22 @@ static bool latest_gray_valid;
 
 static int send_formatted(bool high, const char *line, size_t capacity, int length);
 
-/* JGA25-370 6V 620RPM (9.6:1): default output-shaft encoder count is 422 CPR. */
-#define DEFAULT_COUNTS_PER_REV 422U
 static const MotorSpeedConfig motor_speed_config = {
-    .encoder = {DEFAULT_COUNTS_PER_REV, DEFAULT_COUNTS_PER_REV, ENCODER_SPEED_FILTER_DEFAULT_US},
+    .encoder = {ENCODER_DEFAULT_CPR, ENCODER_DEFAULT_CPR, ENCODER_SPEED_FILTER_DEFAULT_US},
     .pid = {.kp = 0.8f, .ki = 4.5f, .duty_limit = 650U,
             .rpm_limit = MOTOR_MAX_TARGET_CRPM / 100.0f},
     /* 台架起始值，正反转最小有效占空比分别实测后设定。 */
     .deadzone = {.a_forward = 50, .a_reverse = 50, .b_forward = 50, .b_reverse = 50},
     .host_timeout_us = MOTOR_SPEED_DEFAULT_TIMEOUT_US,
 };
+
+static bool motion_imu_ready(uint32_t now)
+{
+    return imu.ready && imu.calibrated && imu.attitude_valid && imu.euler_cache_valid &&
+           imu.calibration_state != IMU_CAL_SAMPLING &&
+           now - imu.euler_cache_us <= MOTOR_HEADING_MAX_AGE_US &&
+           isfinite(imu.yaw_continuous_deg) && isfinite(imu.gyro_dps[2]);
+}
 
 static long scaled_motion(float value, float scale)
 {
@@ -223,17 +229,12 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
     static uint32_t last_mpid_time_us;
     static bool have_mpid_time;
     MotorSpeedSample sample;
+    const bool imu_valid = motion_imu_ready(now);
     if (!Motor_SpeedUpdate(now, &sample)) {
-        const bool imu_valid = imu.ready && imu.calibrated && imu.attitude_valid &&
-                               imu.euler_cache_valid &&
-                               imu.calibration_state != IMU_CAL_SAMPLING;
         Motion_Check(now, imu.yaw_continuous_deg, imu.attitude_losses, imu_valid);
         motion_telemetry_service(now, line, capacity);
         return;
     }
-    const bool imu_valid = imu.ready && imu.calibrated && imu.attitude_valid &&
-                           imu.euler_cache_valid &&
-                           imu.calibration_state != IMU_CAL_SAMPLING;
     const bool gray_valid = latest_gray_valid && (uint32_t)(now - latest_gray_us) <= 50000U;
     Motion_OnSample(&sample, imu.yaw_continuous_deg, imu.gyro_dps[2],
                     imu.attitude_losses, imu_valid, latest_gray_bits, gray_valid);
@@ -409,6 +410,11 @@ static void uart_service(void)
         line_start = c == '\n';
         uint32_t now = micros();
         if (motor_line) {
+            /* 一次接收可能跨越 Flash 操作，在命令真正执行时检查姿态时效。 */
+            if (line_start) {
+                MotorTest_SetImuState(&motor_protocol, imu.yaw_continuous_deg, imu.gyro_dps[2],
+                                      imu.attitude_losses, motion_imu_ready(now));
+            }
             MotorTest_Receive(&motor_protocol, c, now,
                               protocol.active || imu.calibration_state == IMU_CAL_SAMPLING,
                               tx.high_count < IMU_TX_HIGH_SLOTS);
@@ -509,13 +515,7 @@ int main(void)
         imu_cal_protocol_update(&protocol, micros());
         if (motor_ready) {
             Motor_SpeedSetHeading(imu.yaw_continuous_deg, imu.gyro_dps[2], imu.euler_cache_us,
-                                  imu.attitude_losses, imu.ready && imu.calibrated &&
-                                  imu.attitude_valid && imu.euler_cache_valid &&
-                                  imu.calibration_state != IMU_CAL_SAMPLING);
-            MotorTest_SetImuState(&motor_protocol, imu.yaw_continuous_deg, imu.gyro_dps[2],
-                                  imu.attitude_losses, imu.ready && imu.calibrated &&
-                                  imu.attitude_valid && imu.euler_cache_valid &&
-                                  imu.calibration_state != IMU_CAL_SAMPLING);
+                                  imu.attitude_losses, motion_imu_ready(micros()));
         }
         uart_service();
         now = micros();

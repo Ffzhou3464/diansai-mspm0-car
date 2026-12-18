@@ -47,7 +47,7 @@ float Encoder_MpsToRpm(float mps)
 }
 
 static const MotorSpeedConfig config = {
-    .encoder = {1664.0f, 1664.0f, 0U},
+    .encoder = {1768.0f, 1768.0f, 0U},
     .pid = {.kp = 2.0f, .ki = 1.0f, .kd = 0.0f, .duty_limit = 600U, .rpm_limit = 100.0f},
     .deadzone = {40U, 45U, 50U, 55U},
     .host_timeout_us = MOTOR_SPEED_DEFAULT_TIMEOUT_US,

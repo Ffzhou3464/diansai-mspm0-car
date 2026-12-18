@@ -197,7 +197,7 @@ def test_step_id_control_gate_heartbeat_and_qml_bindings(tmp_path):
     for action, body in (
         ('STATUS', 'OK,1,0,3,0,0,0,0,0,500'),
         ('GETPID', 'OK,A,2000,6000,0,200,20000,B,2000,6000,0,200,20000'),
-        ('GETENC', 'OK,1664,1664,0,0,0,0,0,0'),
+        ('GETENC', 'OK,1768,1768,0,0,0,0,0,0'),
         ('GETDZ', 'OK,50,50,50,50'),
         ('GETSTORE', 'OK,2,0,0,0,0,0'),
     ):

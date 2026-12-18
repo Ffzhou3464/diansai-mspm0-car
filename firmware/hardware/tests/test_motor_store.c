@@ -58,7 +58,7 @@ static MotorStorePort port(TestFlash *flash)
 static const MotorStoreValues initial = {
     .kp_m = 2000, .ki_m = 6000, .kd_m = 0, .duty_limit = 200, .rpm_limit_crpm = 20000,
     .a_forward = 45, .a_reverse = 48, .b_forward = 52, .b_reverse = 55,
-    .cpr_a = 1664, .cpr_b = 1667, .invert_mask = 2,
+    .cpr_a = 1768, .cpr_b = 1771, .invert_mask = 2,
 };
 
 static void refresh_crc(uint32_t words[MOTOR_STORE_WORDS])
@@ -103,7 +103,7 @@ int main(void)
     TestFlash baseline = flash;
     MotorStoreValues updated = initial;
     updated.kd_m = 12;
-    updated.cpr_b = 1664;
+    updated.cpr_b = 1768;
     updated.invert_mask = 1;
     for (unsigned cut = 1; cut <= 6; ++cut) {
         flash = baseline;

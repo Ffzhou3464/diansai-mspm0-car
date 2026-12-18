@@ -84,7 +84,7 @@ typedef struct {
 } MotionTaskInfo;
 
 typedef struct {
-    /* current_step 为零基索引；step_mode 描述当前原语。 */
+    /* current_step 空闲为 0，运行和终态从 1 计数，与 MSEQ 一致。 */
     MotionSeqState state;
     MotionFailure reason;
     uint8_t current_step;

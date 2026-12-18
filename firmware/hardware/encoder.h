@@ -45,6 +45,11 @@ int32_t Encoder_CountDelta(int32_t current, int32_t previous);
  * elapsed_us 使用实际采样间隔。任一换算参数为 0 时返回 false。 */
 bool Encoder_GetRpm(int32_t delta, uint32_t elapsed_us, float counts_per_rev, float *rpm);
 
+/* MG370 霍尔：13 个 A 相周期/电机轴圈，AB 双边沿解码，输出轴直驱车轮。
+ * 只用于没有有效 Flash 标定的启动配置。运行时始终使用两路各自的 CPR。 */
+#define ENCODER_MOTOR_PPR 13U
+#define ENCODER_GEAR_RATIO 34U
+#define ENCODER_DEFAULT_CPR (ENCODER_MOTOR_PPR * 4U * ENCODER_GEAR_RATIO)
 #define ENCODER_WHEEL_DIAMETER_MM 65U
 
 /* 输出轴直接带动车轮。RPM 与轮缘线速度（m/s）双向换算，保留正负方向。 */
