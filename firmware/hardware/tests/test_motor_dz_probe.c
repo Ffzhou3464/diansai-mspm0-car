@@ -157,8 +157,12 @@ static void test_four_directions_and_settle_gate(void)
     assert(result.fail_reason == MOTOR_DZ_PROBE_REASON_NONE);
     assert(result.stage == 4U && result.current_duty == 0U);
     for (unsigned i = 0; i < 4U; ++i) {
-        assert(result.breakaway[i] == thresholds[i]);
-        assert(result.recommended[i] == thresholds[i] - 10U);
+        const uint16_t b = thresholds[i];
+        const uint16_t prop = (uint16_t)((float)b * 0.85f + 0.5f);
+        const uint16_t sub = b > 8U ? (uint16_t)(b - 8U) : 0U;
+        const uint16_t expected_rec = prop > sub ? prop : sub;
+        assert(result.breakaway[i] == b);
+        assert(result.recommended[i] == expected_rec);
     }
     MotorSpeedState state = speed_state();
     assert(!state.running && state.duty_a == 0 && state.duty_b == 0);
@@ -167,12 +171,18 @@ static void test_four_directions_and_settle_gate(void)
 static void test_reverse_and_upper_limit_failures(void)
 {
     start_probe();
+    /* 单次小脉冲（< 53）不应误触发起转 */
     (void)probe_tick(16, 0);
+    assert(probe_info().state == MOTOR_DZ_PROBE_RUNNING && probe_info().stage == 0U);
+    /* 累计达标且连续 2 帧同向非零增量才触发 */
+    (void)probe_tick(30, 0);
+    (void)probe_tick(10, 0);
     unsigned settle_ticks = 0U;
     while (probe_info().stage == 0U && settle_ticks++ < 40U)
         (void)probe_tick(0, 0);
     assert(settle_ticks < 40U && probe_info().stage == 1U);
-    MotorSpeedSample sample = probe_tick(16, 0);
+    MotorSpeedSample sample = probe_tick(30, 0);
+    sample = probe_tick(30, 0);
     MotorDeadzoneProbeInfo result = probe_info();
     assert(result.state == MOTOR_DZ_PROBE_FAILED);
     assert(result.fail_reason == MOTOR_DZ_PROBE_REASON_ENCODER_REVERSE);
@@ -244,7 +254,10 @@ static void verify_forward_encoder_auto_flip(bool reverse_a, bool reverse_b,
     assert(iterations < 1400U && result.state == MOTOR_DZ_PROBE_DONE);
     assert(saw_flip && saw_retry_at_start_duty && result.flipped_mask == expected_mask);
     assert(result.breakaway[forward_stage] == thresholds[forward_stage]);
-    assert(result.recommended[forward_stage] == thresholds[forward_stage] - 10U);
+    const uint16_t b = thresholds[forward_stage];
+    const uint16_t prop = (uint16_t)((float)b * 0.85f + 0.5f);
+    const uint16_t sub = b > 8U ? (uint16_t)(b - 8U) : 0U;
+    assert(result.recommended[forward_stage] == (prop > sub ? prop : sub));
     assert(polarity_a == reverse_a && polarity_b == reverse_b);
 }
 

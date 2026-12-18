@@ -291,7 +291,7 @@ void Motor_Stop(void)
 #define SPEED_ACCEL_RPM_PER_S 120.0f
 #define SPEED_DECEL_RPM_PER_S 180.0f
 #define SPEED_REVERSE_MAX_RPM 5.0f
-#define PWM_RISE_PERMILLE_PER_S 800.0f
+#define PWM_RISE_PERMILLE_PER_S 2000.0f /* 10 ms 步进 20‰，从 0 起步到 200‰ 约需 100 ms */
 #define PWM_FALL_PERMILLE_PER_S 600.0f
 #define HEADING_KP_RPM_PER_DEG 0.35f
 #define HEADING_KI_RPM_PER_DEG_S 0.08f
@@ -358,7 +358,7 @@ static MotorDeadzoneProbeInfo deadzone_probe;
 static int32_t deadzone_progress;
 static uint32_t deadzone_last_step_us, deadzone_wait_started_us, deadzone_last_encoder_us;
 static uint16_t deadzone_max_duty;
-static uint8_t deadzone_zero_frames, deadzone_limit_periods;
+static uint8_t deadzone_zero_frames, deadzone_limit_periods, deadzone_nonzero_streak;
 static bool deadzone_waiting, deadzone_retry_stage, deadzone_telemetry_pending;
 static MotorStepIdInfo step_id;
 static int64_t step_id_progress_a, step_id_progress_b;
@@ -368,6 +368,8 @@ static MotorTurnProbeInfo turn_probe;
 static uint32_t turn_probe_started_us, turn_probe_last_step_us, turn_probe_last_encoder_us;
 static uint32_t turn_probe_start_losses;
 static float turn_probe_start_yaw;
+static int32_t turn_probe_delta_a, turn_probe_delta_b;
+static uint8_t turn_probe_gz_streak;
 static uint16_t turn_probe_safe_duty, turn_probe_offset;
 static bool turn_probe_telemetry_pending;
 
@@ -543,6 +545,7 @@ bool Motor_DeadzoneProbeStart(uint32_t now_us)
     deadzone_wait_started_us = 0U;
     deadzone_last_encoder_us = latest_speed.speed.time_us;
     deadzone_zero_frames = deadzone_limit_periods = 0U;
+    deadzone_nonzero_streak = 0U;
     deadzone_max_duty = safe_limit;
     deadzone_waiting = deadzone_retry_stage = false;
     deadzone_telemetry_pending = true;
@@ -647,6 +650,9 @@ bool Motor_HeadingDirProbeStart(uint32_t now_us)
     turn_probe_last_encoder_us = latest_speed.speed.time_us;
     turn_probe_start_losses = heading.attitude_losses;
     turn_probe_start_yaw = heading.yaw_deg;
+    turn_probe_delta_a = 0;
+    turn_probe_delta_b = 0;
+    turn_probe_gz_streak = 0U;
     last_host_us = now_us;
     turn_probe_telemetry_pending = true;
     Motor_Enable(true);
@@ -816,24 +822,49 @@ static long turn_probe_cdeg(float degrees)
     return (long)(scaled + (scaled < 0.0f ? -0.5f : 0.5f));
 }
 
-static void turn_probe_update(uint32_t now_us)
+static int32_t turn_probe_min_encoder_counts(void)
+{
+    uint16_t cpr_1 = speed_config.encoder.counts_per_rev_1;
+    uint16_t cpr_2 = speed_config.encoder.counts_per_rev_2;
+    uint16_t cpr = (cpr_1 > 0U && cpr_2 > 0U) ? (cpr_1 < cpr_2 ? cpr_1 : cpr_2)
+                 : (cpr_1 > 0U ? cpr_1 : (cpr_2 > 0U ? cpr_2 : 1768U));
+    int32_t min_counts = (int32_t)(cpr / 120U);
+    return min_counts > 12 ? min_counts : 12;
+}
+
+static void turn_probe_update(uint32_t now_us, const EncoderSpeedSample *speed)
 {
     if (!turn_probe_running()) return;
     if (!heading_is_fresh(now_us) || heading.attitude_losses != turn_probe_start_losses) {
         turn_probe_finish(MOTOR_TURN_PROBE_FAILED, MOTOR_TURN_PROBE_REASON_IMU_UNAVAILABLE);
         return;
     }
+    if (speed) {
+        turn_probe_delta_a += speed->delta_1;
+        turn_probe_delta_b += speed->delta_2;
+    }
     const float delta_yaw = remainderf(heading.yaw_deg - turn_probe_start_yaw, 360.0f);
     if (!isfinite(delta_yaw)) {
         turn_probe_finish(MOTOR_TURN_PROBE_FAILED, MOTOR_TURN_PROBE_REASON_IMU_UNAVAILABLE);
         return;
     }
+    if (fabsf(heading.gz_dps) > 1.0f && delta_yaw * heading.gz_dps > 0.0f) {
+        if (turn_probe_gz_streak < 2U) ++turn_probe_gz_streak;
+    } else {
+        turn_probe_gz_streak = 0U;
+    }
     turn_probe.delta_yaw_cdeg = (int32_t)turn_probe_cdeg(delta_yaw);
     if (fabsf(delta_yaw) >= 8.0f) {
-        speed_config.heading_invert = delta_yaw > 0.0f;
-        turn_probe.heading_invert = speed_config.heading_invert;
-        turn_probe_finish(MOTOR_TURN_PROBE_DONE, MOTOR_TURN_PROBE_REASON_NONE);
-        return;
+        const int32_t min_counts = turn_probe_min_encoder_counts();
+        const bool wheels_opposite =
+            (turn_probe_delta_a >= min_counts && turn_probe_delta_b <= -min_counts) ||
+            (turn_probe_delta_a <= -min_counts && turn_probe_delta_b >= min_counts);
+        if (turn_probe_gz_streak >= 2U && wheels_opposite) {
+            speed_config.heading_invert = delta_yaw > 0.0f;
+            turn_probe.heading_invert = speed_config.heading_invert;
+            turn_probe_finish(MOTOR_TURN_PROBE_DONE, MOTOR_TURN_PROBE_REASON_NONE);
+            return;
+        }
     }
     if (now_us - turn_probe_started_us >= 1500000U) {
         turn_probe_finish(MOTOR_TURN_PROBE_FAILED, MOTOR_TURN_PROBE_REASON_INSUFFICIENT_TURN);
@@ -1153,6 +1184,7 @@ static void deadzone_probe_update(uint32_t now_us, const EncoderSpeedSample *spe
         deadzone_waiting = false;
         deadzone_progress = 0;
         deadzone_zero_frames = deadzone_limit_periods = 0U;
+        deadzone_nonzero_streak = 0U;
         deadzone_probe.current_duty = 20U;
         deadzone_last_step_us = now_us;
         deadzone_telemetry_pending = true;
@@ -1160,18 +1192,32 @@ static void deadzone_probe_update(uint32_t now_us, const EncoderSpeedSample *spe
         return;
     }
 
+    const uint16_t stage_cpr = deadzone_probe.stage < 2U
+        ? speed_config.encoder.counts_per_rev_1
+        : speed_config.encoder.counts_per_rev_2;
+    const uint16_t effective_cpr = stage_cpr > 0U ? stage_cpr : 1768U;
+    int32_t breakaway_counts = (int32_t)((float)effective_cpr * 0.03f + 0.5f);
+    if (breakaway_counts < 16) breakaway_counts = 16;
+
     const int32_t encoder_delta = deadzone_probe.stage < 2U ? speed->delta_1 : speed->delta_2;
     const int64_t directed_delta = (deadzone_probe.stage & 1U) != 0U
         ? -(int64_t)encoder_delta : (int64_t)encoder_delta;
+    if (directed_delta > 0) {
+        if (deadzone_nonzero_streak < 2U) ++deadzone_nonzero_streak;
+    } else {
+        deadzone_nonzero_streak = 0U;
+    }
     int64_t progress = (int64_t)deadzone_progress + directed_delta;
-    if (progress > 16) progress = 16;
-    if (progress < -16) progress = -16;
+    if (progress > breakaway_counts) progress = breakaway_counts;
+    if (progress < -breakaway_counts) progress = -breakaway_counts;
     deadzone_progress = (int32_t)progress;
-    if (deadzone_progress >= 16) {
+    if (deadzone_progress >= breakaway_counts && deadzone_nonzero_streak >= 2U) {
         const unsigned stage = deadzone_probe.stage;
         const uint16_t breakaway = deadzone_probe.current_duty;
         deadzone_probe.breakaway[stage] = breakaway;
-        deadzone_probe.recommended[stage] = breakaway > 10U ? (uint16_t)(breakaway - 10U) : 0U;
+        const uint16_t prop = (uint16_t)((float)breakaway * 0.85f + 0.5f);
+        const uint16_t sub = breakaway > 8U ? (uint16_t)(breakaway - 8U) : 0U;
+        deadzone_probe.recommended[stage] = prop > sub ? prop : sub;
         Motor_SetSpeed(0, 0);
         deadzone_probe.current_duty = 0U;
         deadzone_waiting = true;
@@ -1180,7 +1226,7 @@ static void deadzone_probe_update(uint32_t now_us, const EncoderSpeedSample *spe
         deadzone_telemetry_pending = true;
         return;
     }
-    if (deadzone_progress <= -16) {
+    if (deadzone_progress <= -breakaway_counts) {
         const uint8_t flip_bit = deadzone_probe.stage == 0U ? 1U :
                                  deadzone_probe.stage == 2U ? 2U : 0U;
         if (flip_bit != 0U && (deadzone_probe.flipped_mask & flip_bit) == 0U) {
@@ -1327,7 +1373,7 @@ bool Motor_SpeedUpdate(uint32_t now_us, MotorSpeedSample *sample)
             (status != ENCODER_SPEED_WAIT && status != ENCODER_SPEED_READY)) {
             turn_probe_finish(MOTOR_TURN_PROBE_FAILED, MOTOR_TURN_PROBE_REASON_ENCODER_FAULT);
         } else {
-            turn_probe_update(now_us);
+            turn_probe_update(now_us, status == ENCODER_SPEED_READY ? &speed : NULL);
         }
     }
     if (status == ENCODER_SPEED_WAIT) {

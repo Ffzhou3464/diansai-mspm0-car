@@ -5,6 +5,8 @@
 #include <stdio.h>
 
 static uint32_t encoder_time_us;
+static int32_t mock_delta_a, mock_delta_b;
+static float mock_gz_dps;
 static uint32_t now_us;
 static uint32_t last_keepalive_us;
 static EncoderSpeedStatus encoder_status = ENCODER_SPEED_READY;
@@ -22,6 +24,8 @@ EncoderSpeedStatus Encoder_SpeedUpdate(uint32_t time_us, EncoderSpeedSample *sam
         *sample = (EncoderSpeedSample){
             .time_us = time_us,
             .interval_us = time_us - encoder_time_us,
+            .delta_1 = mock_delta_a,
+            .delta_2 = mock_delta_b,
         };
         encoder_time_us = time_us;
     }
@@ -85,7 +89,7 @@ static void prepare(void)
 static void tick(float yaw, uint32_t losses, bool valid, bool keepalive)
 {
     now_us += ENCODER_SPEED_PERIOD_US;
-    Motor_SpeedSetHeading(yaw, 0.0f, now_us, losses, valid);
+    Motor_SpeedSetHeading(yaw, mock_gz_dps, now_us, losses, valid);
     if (keepalive && now_us - last_keepalive_us >= 100000U) {
         assert(Motor_SpeedKeepAlive(now_us));
         last_keepalive_us = now_us;
@@ -106,6 +110,9 @@ static void test_turn_sign_and_safe_duty(void)
 
     for (unsigned i = 1U; i <= 12U && info().state == MOTOR_TURN_PROBE_RUNNING; ++i) {
         float yaw = i < 3U ? 3.0f : 8.246f;
+        mock_delta_a = 10;
+        mock_delta_b = -10;
+        mock_gz_dps = 25.0f;
         tick(yaw, 1U, true, false);
         if (i == 12U) break;
     }
@@ -120,10 +127,34 @@ static void test_turn_sign_and_safe_duty(void)
 
     prepare();
     assert(Motor_HeadingDirProbeStart(now_us));
+    mock_delta_a = 10;
+    mock_delta_b = -10;
+    mock_gz_dps = -25.0f;
+    tick(-4.0f, 1U, true, false);
     tick(-8.246f, 1U, true, false);
     probe = info();
     assert(probe.state == MOTOR_TURN_PROBE_DONE);
     assert(!probe.heading_invert && probe.delta_yaw_cdeg == -825);
+
+    /* gz_dps 与 delta_yaw 反号不应误判完成 */
+    prepare();
+    assert(Motor_HeadingDirProbeStart(now_us));
+    mock_delta_a = 10;
+    mock_delta_b = -10;
+    mock_gz_dps = -25.0f;
+    tick(8.5f, 1U, true, false);
+    tick(8.5f, 1U, true, false);
+    assert(info().state == MOTOR_TURN_PROBE_RUNNING);
+
+    /* 单轮未动不应误判完成 */
+    prepare();
+    assert(Motor_HeadingDirProbeStart(now_us));
+    mock_delta_a = 20;
+    mock_delta_b = 0;
+    mock_gz_dps = 25.0f;
+    tick(8.5f, 1U, true, false);
+    tick(8.5f, 1U, true, false);
+    assert(info().state == MOTOR_TURN_PROBE_RUNNING);
 }
 
 static void test_turn_ramp_and_timeout_paths(void)

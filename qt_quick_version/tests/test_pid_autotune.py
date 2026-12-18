@@ -89,10 +89,18 @@ def test_imc_styles_are_monotonic_and_shared_gain_is_conservative():
         assert result['ki'] == round(min(result['ki_a'], result['ki_b']), 3)
         assert result['kd'] == 0.0
         assert '差异超过 25%' in result['warning']
-    assert results['balanced']['lambda_a'] == pytest.approx(max(2.5 * model_a.L, 0.8 * model_a.tau))
-    assert results['balanced']['lambda_b'] == pytest.approx(max(2.5 * model_b.L, 0.8 * model_b.tau))
-    assert results['conservative']['lambda_a'] == pytest.approx(max(3.5 * model_a.L, 1.3 * model_a.tau))
-    assert results['conservative']['lambda_b'] == pytest.approx(max(3.5 * model_b.L, 1.3 * model_b.tau))
+    assert results['balanced']['lambda_a'] == pytest.approx(max(2.0 * model_a.L, 0.25 * model_a.tau))
+    assert results['balanced']['method'] == 'SIMC'
+
+    # 当 tau 相对 L 较大时，SIMC 积分时间应由 4*(lam+L) 主导而非退化为 tau
+    lag_dominant = FopdtModel('a', 0.08, 0.60, 0.02, 20.0, 32.8, 100, 260)
+    lag_b = FopdtModel('b', 0.08, 0.60, 0.02, 20.0, 32.8, 100, 260)
+    simc_lag = compute_imc_pi(lag_dominant, lag_b, 'aggressive')
+    assert simc_lag['ti_a'] < lag_dominant.tau
+    assert simc_lag['ti_mode'] == '4(lam+L)'
+    assert results['balanced']['lambda_b'] == pytest.approx(max(2.0 * model_b.L, 0.25 * model_b.tau))
+    assert results['conservative']['lambda_a'] == pytest.approx(max(4.0 * model_a.L, 0.5 * model_a.tau))
+    assert results['conservative']['lambda_b'] == pytest.approx(max(4.0 * model_b.L, 0.5 * model_b.tau))
     assert results['balanced']['ti_a'] == pytest.approx(min(model_a.tau, 4.0 * (
         results['balanced']['lambda_a'] + model_a.L)))
 
@@ -243,3 +251,37 @@ def test_step_id_control_gate_heartbeat_and_qml_bindings(tmp_path):
     assert '填入推荐 PID' in source
     assert 'pidTuneRecommendation' in source
     assert 'closedLoopTextA' in source and 'closedLoopTextB' in source
+
+
+def test_fopdt_huber_rejects_single_outlier():
+    samples, low, high = synthetic_open_loop_samples(1_000_000)
+    # 注入单帧打滑/编码器毛刺离群点
+    samples[30]['filtered_a'] += 35.0
+    model = identify_fopdt(samples, 1_000_000, low, high, 'a')
+    assert model.outlier_count >= 1
+    assert model.K == pytest.approx(0.08, abs=0.005)
+    assert model.tau == pytest.approx(0.25, abs=0.01)
+    assert model.L == pytest.approx(0.08, abs=0.01)
+
+
+def test_closed_loop_advice_branches():
+    # 1. 超调 > 15%
+    rows = [
+        (0, 100.0, 0.0, 0),
+        (100_000, 100.0, 0.0, 1),
+        (200_000, 100.0, 60.0, 1),
+        (300_000, 100.0, 125.0, 1),
+        (400_000, 100.0, 101.0, 1),
+        (500_000, 100.0, 100.0, 1),
+    ]
+    samples = [dict(t_us=t, target_a=tgt, filtered_a=v, run=r, enc=1) for t, tgt, v, r in rows]
+    m1 = evaluate_closed_loop_step(samples, 100.0, 'a')
+    assert '超调超过 15%' in m1['advice']
+
+    # 2. 净上升 > 0.35 s 且超调 < 3%
+    rows_slow = [(0, 100.0, 0.0, 0)] + [
+        (100_000 + i * 100_000, 100.0, min(100.0, i * 6.0), 1) for i in range(1, 18)
+    ]
+    samples_slow = [dict(t_us=t, target_a=tgt, filtered_a=v, run=r, enc=1) for t, tgt, v, r in rows_slow]
+    m2 = evaluate_closed_loop_step(samples_slow, 100.0, 'a')
+    assert '提高 Kp' in m2['advice']

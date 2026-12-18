@@ -29,6 +29,7 @@ class FopdtModel:
     y_inf_cm_s: float = field(default=0.0)
     fit_warning: str = field(default='')
     coverage_warning: str = field(default='')
+    outlier_count: int = field(default=0)
 
 
 STYLE_NAMES = {
@@ -100,46 +101,42 @@ def _fopdt_response(t, y0, K, tau, L, delta_u):
     return y0 + K * delta_u * (1.0 - exp(-min(60.0, (t - L) / tau)))
 
 
-def _fit_fopdt(points, y0, delta_u, initial_K, initial_tau, initial_L):
-    """Levenberg-Marquardt fit of (K, tau, L) over the whole step response."""
-    params = [max(initial_K, 1e-4), max(initial_tau, 0.02), max(initial_L, 0.0)]
+def _fit_fopdt_lm(points, y0, delta_u, init_params, weights=None):
+    """Weighted Levenberg-Marquardt fit of (K, tau, L) with piecewise analytic Jacobian."""
+    params = [max(init_params[0], 1e-4), max(init_params[1], 0.02), max(init_params[2], 0.0)]
     damping = 1e-3
+    if weights is None:
+        weights = [1.0] * len(points)
 
-    def sse(current):
+    def weighted_sse(current):
         total = 0.0
-        for t, value in points:
+        for (t, value), w in zip(points, weights):
             residual = _fopdt_response(t, y0, current[0], current[1], current[2], delta_u) - value
-            total += residual * residual
+            total += w * residual * residual
         return total
 
-    best = sse(params)
-    steps = (1e-4, 1e-4, 1e-5)
+    best = weighted_sse(params)
     for _ in range(80):
-        jacobian = []
-        residual = []
-        for t, value in points:
-            prediction = _fopdt_response(t, y0, params[0], params[1], params[2], delta_u)
-            residual.append(prediction - value)
-            row = []
-            for index in range(3):
-                upper = list(params)
-                lower = list(params)
-                upper[index] += steps[index]
-                lower[index] -= steps[index]
-                upper[1] = max(upper[1], 0.005)
-                lower[1] = max(lower[1], 0.005)
-                upper[2] = max(upper[2], 0.0)
-                lower[2] = max(lower[2], 0.0)
-                row.append((_fopdt_response(t, y0, *upper, delta_u)
-                            - _fopdt_response(t, y0, *lower, delta_u)) / (2 * steps[index]))
-            jacobian.append(row)
         normal = [[0.0] * 3 for _ in range(3)]
         gradient = [0.0] * 3
-        for row, error in zip(jacobian, residual):
+        K, tau, L = params
+        for (t, value), w in zip(points, weights):
+            prediction = _fopdt_response(t, y0, K, tau, L, delta_u)
+            error = prediction - value
+            if t <= L:
+                row = (0.0, 0.0, 0.0)
+            else:
+                dt = t - L
+                e = exp(-min(60.0, dt / tau))
+                row = (
+                    delta_u * (1.0 - e),
+                    -K * delta_u * e * dt / (tau * tau),
+                    -K * delta_u * e / tau,
+                )
             for i in range(3):
-                gradient[i] -= row[i] * error
+                gradient[i] -= w * row[i] * error
                 for j in range(3):
-                    normal[i][j] += row[i] * row[j]
+                    normal[i][j] += w * row[i] * row[j]
         for i in range(3):
             normal[i][i] += damping * max(normal[i][i], 1e-6)
         delta = _solve3(normal, gradient)
@@ -154,7 +151,7 @@ def _fit_fopdt(points, y0, delta_u, initial_K, initial_tau, initial_L):
                 and 0.0 <= candidate[2] <= STEP_RESPONSE_END_S):
             damping *= 10.0
             continue
-        candidate_sse = sse(candidate)
+        candidate_sse = weighted_sse(candidate)
         if candidate_sse < best:
             params, best = candidate, candidate_sse
             damping = max(damping / 4.0, 1e-12)
@@ -163,6 +160,41 @@ def _fit_fopdt(points, y0, delta_u, initial_K, initial_tau, initial_L):
         if damping > 1e8:
             break
     return params, best
+
+
+def _fit_fopdt(points, y0, delta_u, initial_K, initial_tau, initial_L):
+    """Coarse L grid search + Huber IRLS LM fit of (K, tau, L)."""
+    best_L = max(0.0, initial_L)
+    best_grid_sse = float('inf')
+    k0 = max(initial_K, 1e-4)
+    tau0 = max(initial_tau, 0.02)
+    candidates_L = [best_L] + [i * 0.01 for i in range(16)]
+    for cand_L in candidates_L:
+        total = 0.0
+        for t, value in points:
+            r = _fopdt_response(t, y0, k0, tau0, cand_L, delta_u) - value
+            total += r * r
+        if total < best_grid_sse:
+            best_grid_sse = total
+            best_L = cand_L
+
+    params, _ = _fit_fopdt_lm(points, y0, delta_u, (k0, tau0, best_L))
+    residuals = [
+        abs(_fopdt_response(t, y0, params[0], params[1], params[2], delta_u) - value)
+        for t, value in points
+    ]
+    rmse = sqrt(fmean(r * r for r in residuals)) if residuals else 0.0
+    threshold = max(1.5, 2.0 * rmse)
+    weights = [1.0 if r <= threshold else threshold / r for r in residuals]
+    outlier_count = sum(1 for w in weights if w < 1.0)
+    if outlier_count > 0:
+        params, _ = _fit_fopdt_lm(points, y0, delta_u, params, weights=weights)
+
+    unweighted_sse = sum(
+        (_fopdt_response(t, y0, params[0], params[1], params[2], delta_u) - value) ** 2
+        for t, value in points
+    )
+    return params, unweighted_sse, outlier_count
 
 
 def identify_fopdt(samples, step_t_us, low_duty, high_duty, channel):
@@ -216,8 +248,8 @@ def identify_fopdt(samples, step_t_us, low_duty, high_duty, channel):
     initial_L = max(0.01, t63 - initial_tau)
 
     # 两点法提供初值，随后用全段阶跃点做 (K, tau, L) 非线性最小二乘。
-    fitted, error = _fit_fopdt(response, y0, delta_u,
-                               delta_y / delta_u, initial_tau, initial_L)
+    fitted, error, outlier_count = _fit_fopdt(response, y0, delta_u,
+                                              delta_y / delta_u, initial_tau, initial_L)
     K, tau, delay = fitted
     mean_y = fmean(value for _, value in response)
     sst = sum((value - mean_y) ** 2 for _, value in response)
@@ -251,16 +283,17 @@ def identify_fopdt(samples, step_t_us, low_duty, high_duty, channel):
         y_inf_cm_s=y_inf_cm_s,
         fit_warning=fit_warning,
         coverage_warning=coverage_warning,
+        outlier_count=outlier_count,
     )
 
 
 def _lambda(model, style):
     if style == 'conservative':
-        return max(3.5 * model.L, 1.3 * model.tau)
+        return max(4.0 * model.L, 0.5 * model.tau)
     if style == 'balanced':
-        return max(2.5 * model.L, 0.8 * model.tau)
+        return max(2.0 * model.L, 0.25 * model.tau)
     if style == 'aggressive':
-        return max(1.5 * model.L, 0.45 * model.tau)
+        return max(1.0 * model.L, 0.15 * model.tau)
     raise ValueError(f'未知整定风格：{style}')
 
 
@@ -281,9 +314,16 @@ def compute_imc_pi(model_a, model_b, style='balanced'):
         denominator = model.K * (lam + model.L)
         kp = model.tau / denominator
         # SIMC: Ti = min(tau, 4(lambda + L))，避免积分时间超过过程时间常数。
-        ti = min(model.tau, 4.0 * (lam + model.L))
+        ti_simc = 4.0 * (lam + model.L)
+        if ti_simc < model.tau:
+            ti = ti_simc
+            ti_mode = '4(lam+L)'
+        else:
+            ti = model.tau
+            ti_mode = 'tau'
         values[f'lambda_{channel}'] = lam
         values[f'ti_{channel}'] = ti
+        values[f'ti_mode_{channel}'] = ti_mode
         values[f'kp_{channel}'] = kp
         values[f'ki_{channel}'] = kp / ti
 
@@ -302,6 +342,11 @@ def compute_imc_pi(model_a, model_b, style='balanced'):
         warning = (warning + ' ' if warning else '') + '；'.join(limits) + '。'
     values.update(
         style=style,
+        method='SIMC',
+        ti_mode=(values['ti_mode_a'] if values['ti_mode_a'] == values['ti_mode_b']
+                 else f"{values['ti_mode_a']}/{values['ti_mode_b']}"),
+        pwm_rise_limit=2000.0,
+        feedforward_assumed=True,
         kp=_bounded(raw_kp, 0.001, 20.0),
         ki=_bounded(raw_ki, 0.0, 50.0),
         kd=0.0,
@@ -413,6 +458,16 @@ def evaluate_closed_loop_step(samples, target_rpm, channel):
         f"超调 {overshoot:.1f}% · 稳态误差 "
         f"{'—' if steady_cm_s is None else f'{steady_cm_s:+.2f} cm/s'}"
     )
+    advice_items = []
+    if overshoot > 15.0:
+        advice_items.append('超调超过 15%，建议降低 Kp 或切换更保守整定档位')
+    if net_rise > 0.35 and overshoot < 3.0:
+        advice_items.append('净上升偏慢且无超调，建议适当提高 Kp')
+    if steady_cm_s is not None and abs(steady_cm_s) > 0.8 and net_settling is None:
+        advice_items.append('稳态误差偏大且未进入 ±5% 带，建议检查前馈/死区补偿或适当提高 Ki')
+    if net_settling is None and not advice_items:
+        advice_items.append('系统未稳定收敛，建议降低 Ki 或 Kp')
+    advice = '；'.join(advice_items) if advice_items else '闭环跟踪良好，可保持当前参数。'
     return {
         'channel': channel,
         'target_rpm': target_rpm,
@@ -428,4 +483,5 @@ def evaluate_closed_loop_step(samples, target_rpm, channel):
         'rise_time_ex_ramp_s': net_rise,
         'settling_time_ex_ramp_s': net_settling,
         'diagnosis': diagnosis,
+        'advice': advice,
     }
