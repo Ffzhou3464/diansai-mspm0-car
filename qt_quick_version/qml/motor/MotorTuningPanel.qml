@@ -8,6 +8,29 @@ ColumnLayout {
     property var controls: serialModel.motorControl.view
     property bool advancedOpen: false
 
+    function syncFromBoard() {
+        const pid = root.controls.pid
+        if (pid && pid.A && pid.A.length >= 3) {
+            kpField.text = (Number(pid.A[0]) / 1000.0).toFixed(3)
+            kiField.text = (Number(pid.A[1]) / 1000.0).toFixed(3)
+        }
+        const ff = root.controls.feedforward
+        if (ff && ff.length >= 2) {
+            ffAField.text = Number(ff[0]).toFixed(2)
+            ffBField.text = Number(ff[1]).toFixed(2)
+        }
+        const dz = root.controls.deadzone
+        if (dz && dz.length >= 4) {
+            dzAField.text = String(dz[0])
+            dzBField.text = String(dz[2])
+        }
+    }
+
+    Connections {
+        target: serialModel.motorControl
+        function onChanged() { root.syncFromBoard() }
+    }
+
     spacing: Theme.Theme.spaceSm
 
     RowLayout {
@@ -77,6 +100,9 @@ ColumnLayout {
         variant: "primary"
         enabled: root.controls.canEdit
         onClicked: {
+            const dzA = Number(dzAField.text || 50)
+            const dzB = Number(dzBField.text || 50)
+            serialModel.motorControl.setDeadzone(dzA, dzA, dzB, dzB, false)
             serialModel.motorControl.applyAllAndSave(
                 Number(kpField.text || 0.8),
                 Number(kiField.text || 4.5),

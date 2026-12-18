@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Dialogs
 import "../theme" as Theme
 import "../components" as Components
 
@@ -9,12 +10,19 @@ Item {
     readonly property var controls: serialModel.motorControl.view
     property int inspectorTab: 0
 
+    FileDialog {
+        id: exportDialog
+        title: "导出电机遥测 CSV"
+        fileMode: FileDialog.SaveFile
+        nameFilters: ["CSV 文件 (*.csv)"]
+        onAccepted: serialModel.motor.exportCsv(selectedFile)
+    }
+
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: Theme.Theme.pagePadding
         spacing: Theme.Theme.spaceMd
 
-        // 顶部紧凑工具条
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.Theme.spaceSm
@@ -28,7 +36,7 @@ Item {
                     const speeds = ["20", "30", "40"]
                     targetSpeedField.text = speeds[idx]
                     if (page.controls.canTarget) {
-                        serialModel.motorControl.setLinearTargets(Number(speeds[idx]), Number(speeds[idx]))
+                        serialModel.motorControl.target(speeds[idx], speeds[idx], true)
                     }
                 }
             }
@@ -41,7 +49,7 @@ Item {
                 fieldWidth: 68
                 onAccepted: {
                     if (page.controls.canTarget) {
-                        serialModel.motorControl.setLinearTargets(Number(text), Number(text))
+                        serialModel.motorControl.target(String(text), String(text), true)
                     }
                 }
             }
@@ -61,11 +69,10 @@ Item {
                 text: "导出 CSV"
                 variant: "ghost"
                 enabled: page.summary.hasPlotData === true
-                onClicked: serialModel.motor.exportCsv()
+                onClicked: exportDialog.open()
             }
         }
 
-        // CPR 不一致告警条
         Rectangle {
             Layout.fillWidth: true
             visible: Boolean(page.controls.cprMismatchWarning)
@@ -85,7 +92,6 @@ Item {
             }
         }
 
-        // 主体：左侧大波形 + 右侧固定 340px Inspector
         RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true

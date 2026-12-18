@@ -12,7 +12,6 @@ ColumnLayout {
 
     spacing: Theme.Theme.spaceMd
 
-    // 顶部双 KPI 卡片（电机 A & 电机 B）
     RowLayout {
         Layout.fillWidth: true
         spacing: Theme.Theme.spaceMd
@@ -33,7 +32,7 @@ ColumnLayout {
                         font.pixelSize: Theme.Theme.fontCaption
                     }
                     Text {
-                        text: root.summary.speedTextA !== undefined ? root.summary.speedTextA : "-- cm/s"
+                        text: root.summary.a !== undefined ? Number(root.summary.a).toFixed(1) + " cm/s" : "-- cm/s"
                         color: Theme.Theme.text
                         font.family: Theme.Theme.fontMono
                         font.pixelSize: Theme.Theme.fontKpi
@@ -44,13 +43,13 @@ ColumnLayout {
                 ColumnLayout {
                     spacing: 2
                     Text {
-                        text: "目标: " + (root.summary.targetTextA !== undefined ? root.summary.targetTextA : "--")
+                        text: "目标: " + (root.summary.targetA !== undefined ? Number(root.summary.targetA).toFixed(1) : "--")
                         color: Theme.Theme.secondary
                         font.family: Theme.Theme.fontMono
                         font.pixelSize: Theme.Theme.fontCaption
                     }
                     Text {
-                        text: "PWM: " + (root.summary.pwmTextA !== undefined ? root.summary.pwmTextA : "0 ‰")
+                        text: "PWM: " + (root.summary.dutyA !== undefined ? root.summary.dutyA + " ‰" : "0 ‰")
                         color: Theme.Theme.secondary
                         font.family: Theme.Theme.fontMono
                         font.pixelSize: Theme.Theme.fontCaption
@@ -75,7 +74,7 @@ ColumnLayout {
                         font.pixelSize: Theme.Theme.fontCaption
                     }
                     Text {
-                        text: root.summary.speedTextB !== undefined ? root.summary.speedTextB : "-- cm/s"
+                        text: root.summary.b !== undefined ? Number(root.summary.b).toFixed(1) + " cm/s" : "-- cm/s"
                         color: Theme.Theme.text
                         font.family: Theme.Theme.fontMono
                         font.pixelSize: Theme.Theme.fontKpi
@@ -86,13 +85,13 @@ ColumnLayout {
                 ColumnLayout {
                     spacing: 2
                     Text {
-                        text: "目标: " + (root.summary.targetTextB !== undefined ? root.summary.targetTextB : "--")
+                        text: "目标: " + (root.summary.targetB !== undefined ? Number(root.summary.targetB).toFixed(1) : "--")
                         color: Theme.Theme.secondary
                         font.family: Theme.Theme.fontMono
                         font.pixelSize: Theme.Theme.fontCaption
                     }
                     Text {
-                        text: "PWM: " + (root.summary.pwmTextB !== undefined ? root.summary.pwmTextB : "0 ‰")
+                        text: "PWM: " + (root.summary.dutyB !== undefined ? root.summary.dutyB + " ‰" : "0 ‰")
                         color: Theme.Theme.secondary
                         font.family: Theme.Theme.fontMono
                         font.pixelSize: Theme.Theme.fontCaption
@@ -102,7 +101,6 @@ ColumnLayout {
         }
     }
 
-    // 速度跟踪波形
     Components.SurfaceCard {
         Layout.fillWidth: true
         Layout.fillHeight: true
@@ -110,12 +108,11 @@ ColumnLayout {
         Pages.TelemetryChart {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            model: serialModel.motor
-            seriesMode: "speed"
+            plotSource: serialModel.motor
+            plotData: serialModel.motor.plotAxes
         }
     }
 
-    // PWM 输出波形
     Components.SurfaceCard {
         Layout.fillWidth: true
         Layout.preferredHeight: 190
@@ -123,8 +120,9 @@ ColumnLayout {
         Pages.TelemetryChart {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            model: serialModel.motor
-            seriesMode: "pwm"
+            plotSource: serialModel.motor
+            plotData: serialModel.motor.pwmPlotAxes
+            pwmPlot: true
         }
     }
 }

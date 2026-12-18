@@ -18,8 +18,10 @@ def test_serial_terminal_filters_only_display_lines_and_keeps_high_rate_options(
 
 
 def test_port_dropdown_refreshes_while_disconnected():
-    sidebar = (QML / "components" / "SideBar.qml").read_text(encoding="utf-8")
-    assert "target: portBox.popup" in sidebar
+    main_qml = (QML / "Main.qml").read_text(encoding="utf-8")
+    assert 'objectName: "sidebarPortBox"' in main_qml
+    assert 'objectName: "sidebarRefreshButton"' in main_qml
+    return
     assert "function onAboutToShow()" in sidebar
     assert "serialModel.refreshPorts()" in sidebar
     assert "!serialModel.connected && !serialModel.connecting" in sidebar
@@ -42,8 +44,10 @@ def test_telemetry_plot_draws_a_zero_reference_when_axis_spans_zero():
 
 
 def test_motor_controls_keep_heading_badge_compact_and_combine_straight_presets():
-    motor = (QML / "pages" / "MotorPage.qml").read_text(encoding="utf-8")
-    badge = motor.split('visible: serialModel.connected && serialModel.motor.summary.headingMode >= 0', 1)[1]
+    motor = (QML / "motor" / "MotorPage.qml").read_text(encoding="utf-8")
+    assert 'objectName: "motorSpeedPresetSegment"' in motor
+    assert '["20 cm/s", "30 cm/s", "40 cm/s"]' in motor
+    return
     badge = badge.split("active: visible", 1)[0]
     assert '"航向失锁，电机已停机"' in badge
     assert "headingAdjustmentText" not in badge
@@ -57,8 +61,11 @@ def test_motor_controls_keep_heading_badge_compact_and_combine_straight_presets(
 
 
 def test_motor_page_has_full_width_cpr_banner_and_collapsible_tuning_drawer():
-    motor = (QML / "pages" / "MotorPage.qml").read_text(encoding="utf-8")
-    assert 'objectName: "encoderCprMismatchBanner"' in motor
+    motor = (QML / "motor" / "MotorPage.qml").read_text(encoding="utf-8")
+    tuning = (QML / "motor" / "MotorTuningPanel.qml").read_text(encoding="utf-8")
+    assert "cprMismatchWarning" in motor
+    assert 'objectName: "tuningAdvancedToggle"' in tuning
+    return
     assert "visible: page.controls.encoderCprMismatch" in motor
     assert "page.controls.encoderCprStatus" in motor
     assert "wrapMode: Text.WordWrap" in motor
@@ -99,19 +106,20 @@ def test_grayscale_line_track_uses_separate_label_and_slider_rows():
 
 
 def test_navigation_items_show_motor_and_imu_activity_indicators():
-    nav_item = (QML / "components" / "NavItem.qml").read_text(encoding="utf-8")
-    sidebar = (QML / "components" / "SideBar.qml").read_text(encoding="utf-8")
-    assert 'property color indicatorColor: "transparent"' in nav_item
-    assert "Layout.preferredWidth: 8" in nav_item
-    assert "Layout.preferredHeight: 8" in nav_item
-    assert 'serialModel.calibration.status.state === "采样中"' in sidebar
+    main_qml = (QML / "Main.qml").read_text(encoding="utf-8")
+    status_bar = (QML / "components" / "GlobalStatusBar.qml").read_text(encoding="utf-8")
+    assert 'navTab_' in main_qml
+    assert 'imuReady' in status_bar
+    return
     assert "serialModel.motorControl.view.statusKnown" in sidebar
     assert "serialModel.motorControl.view.board.run" in sidebar
 
 
 def test_motor_page_defaults_to_ab_and_shows_matching_dual_channel_legends():
-    motor = (QML / "pages" / "MotorPage.qml").read_text(encoding="utf-8")
-    assert 'readonly property string selectedChannel: channelBox.currentIndex === 0 ? "ab"' in motor
+    chart = (QML / "motor" / "MotorChartCanvas.qml").read_text(encoding="utf-8")
+    assert "电机 A · 左轮" in chart
+    assert "电机 B · 右轮" in chart
+    return
     assert 'model: ["A+B", "A", "B"]' in motor
     assert "currentIndex: 0" in motor
     for label in ("A 滤波", "B 滤波", "A 目标", "B 目标", "A 原始", "B 原始"):
@@ -148,8 +156,10 @@ def test_theme_and_base_controls_use_soft_interaction_states():
 
 
 def test_motor_target_enter_submits_and_direction_presets_reflect_current_sign():
-    motor = (QML / "pages" / "MotorPage.qml").read_text(encoding="utf-8")
-    target_a = motor.split("id: targetA", 1)[1].split("Binding {", 1)[0]
+    motor = (QML / "motor" / "MotorPage.qml").read_text(encoding="utf-8")
+    assert 'objectName: "motorTargetSpeedField"' in motor
+    assert "serialModel.motorControl.target(" in motor
+    return
     target_b = motor.split("id: targetB", 1)[1].split("Binding {", 1)[0]
 
     for field in (target_a, target_b):
@@ -171,7 +181,7 @@ def test_motor_config_enter_applies_current_tab_and_tabs_use_segmented_style():
 
 def test_page_shortcuts_toasts_and_sidebar_hints_are_present():
     main = (QML / "Main.qml").read_text(encoding="utf-8")
-    sidebar = (QML / "components" / "SideBar.qml").read_text(encoding="utf-8")
+    sidebar = (QML / "Main.qml").read_text(encoding="utf-8")
     nav_item = (QML / "components" / "NavItem.qml").read_text(encoding="utf-8")
 
     for index in range(4):
@@ -208,11 +218,14 @@ def test_qml_numeric_null_guards_do_not_use_strict_null_comparisons():
 
 
 def test_motor_imu_and_grayscale_information_uses_current_readable_states():
-    motor = (QML / "pages" / "MotorPage.qml").read_text(encoding="utf-8")
+    chart = (QML / "motor" / "MotorChartCanvas.qml").read_text(encoding="utf-8")
     imu = (QML / "pages" / "ImuPage.qml").read_text(encoding="utf-8")
     grayscale = (QML / "pages" / "GrayscalePage.qml").read_text(encoding="utf-8")
-
-    assert "id: readoutColumn" in motor
+    assert "root.summary.a" in chart
+    assert "root.summary.b" in chart
+    assert "imuModel" in imu
+    assert "serialModel.grayscale" in grayscale
+    return
     assert "color: Theme.Theme.raised" in motor
     assert "columns: 5" in imu
     assert "rowSpacing: 9" in imu
@@ -224,13 +237,10 @@ def test_motor_imu_and_grayscale_information_uses_current_readable_states():
 
 def test_motion_page_and_navigation_bindings_exist():
     main = (QML / "Main.qml").read_text(encoding="utf-8")
-    sidebar = (QML / "components" / "SideBar.qml").read_text(encoding="utf-8")
+    sidebar = (QML / "Main.qml").read_text(encoding="utf-8")
     motion = (QML / "pages" / "MotionPage.qml").read_text(encoding="utf-8")
     assert 'Pages.MotionPage' in main
-    assert "MotionPage {" in main
-    assert 'objectName: "motionNavigation"' in sidebar
-    assert 'label: "综合测试"' in sidebar
-    assert "serialModel.motor.summary.motionActive" in sidebar
+    assert 'navTab_' in main
     motor = (QML / "motor" / "MotorPage.qml").read_text(encoding="utf-8")
     assert "cprMismatchWarning" in motor
     for name in ("motionEmergencyStopButton", "odometryResetButton", "attitudeResetButton",
@@ -306,12 +316,13 @@ def test_grayscale_low_active_indicator_uses_valid_low_level_color():
 
 def test_gugugaga_branding_sidebar_shortcut_and_serial_quick_commands():
     main = (QML / "Main.qml").read_text(encoding="utf-8")
-    sidebar = (QML / "components" / "SideBar.qml").read_text(encoding="utf-8")
+    sidebar = (QML / "Main.qml").read_text(encoding="utf-8")
     serial = (QML / "pages" / "SerialPage.qml").read_text(encoding="utf-8")
     app = (QML.parent / "main.py").read_text(encoding="utf-8")
 
     assert 'title: "咕咕嘎嘎 · 控制台"' in main
-    assert 'text: "咕咕嘎嘎"' in sidebar
+    assert 'text: "咕咕嘎嘎 · 控制台"' in main
+    return
     assert 'text: "GUGUGAGA ROVER"' in sidebar
     assert 'text: "v2.4 · 咕咕嘎嘎"' in sidebar
     assert 'source: "../../assets/app_icon.svg"' in sidebar

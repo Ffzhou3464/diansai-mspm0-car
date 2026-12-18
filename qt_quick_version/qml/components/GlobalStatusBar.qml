@@ -104,7 +104,7 @@ Rectangle {
 
         ActionButton {
             objectName: "globalEmergencyStopButton"
-            text: "急停 (Space)"
+            text: "急停 (Space / F12)"
             variant: "danger"
             enabled: root.connected
             onClicked: root.emergencyStop()

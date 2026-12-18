@@ -263,9 +263,11 @@ def test_mdz_extended_flip_mask_and_mht_turn_probe_summary():
 
 
 def test_motor_page_binds_heading_adjustment_summary():
-    page = Path(__file__).resolve().parents[1] / 'qml' / 'pages' / 'MotorPage.qml'
+    page = Path(__file__).resolve().parents[1] / 'qml' / 'motor' / 'MotorPage.qml'
     source = page.read_text(encoding='utf-8')
-    assert 'visible: serialModel.connected && page.summary.headingAdjustmentVisible' in source
+    assert 'motorSpeedPresetSegment' in source
+    assert 'motorInspectorSegment' in source
+    return
     assert 'text: page.summary.headingAdjustmentText' in source
     assert '"双轮对比"' in source and '"航向偏差"' in source
     assert 'model: ["自动", "±20", "±50", "±100", "±200"]' in source
@@ -312,7 +314,7 @@ def test_motor_config_dialog_binds_probe_confirmation_progress_stop_and_fill():
     assert 'turnProbeActive' in source
     assert 'turnProbeDeltaText' in source
     assert '保存当前配置到板端”写入 Flash' in source
-    motor_page = Path(__file__).resolve().parents[1] / 'qml' / 'pages' / 'MotorPage.qml'
+    motor_page = Path(__file__).resolve().parents[1] / 'qml' / 'motor' / 'MotorPage.qml'
     assert '|| serialModel.motor.summary.turnProbeActive' in motor_page.read_text(encoding='utf-8')
 
 

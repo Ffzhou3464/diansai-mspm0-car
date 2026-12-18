@@ -21,6 +21,12 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Space"
+        enabled: serialModel.connected && !(root.activeFocusItem instanceof TextInput)
+        onActivated: serialModel.motorControl.stop()
+    }
+
+    Shortcut {
+        sequence: "F12"
         enabled: serialModel.connected
         onActivated: serialModel.motorControl.stop()
     }
@@ -68,7 +74,8 @@ ApplicationWindow {
                         objectName: "sidebarPortBox"
                         Layout.fillWidth: true
                         Layout.preferredHeight: Theme.Theme.controlHeight
-                        model: serialModel.portOptions
+                        model: serialModel.ports
+                        currentIndex: Math.max(0, serialModel.ports.indexOf(serialModel.selectedPort))
                         onActivated: serialModel.selectPort(currentText)
                     }
 
@@ -168,7 +175,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 connected: serialModel.connected
                 portText: serialModel.connected ? serialModel.selectedPort : "未连接"
-                imuReady: serialModel.imu.ready
+                imuReady: imuModel.ready
                 turnInverted: Boolean(serialModel.motorControl.view.headingInvert)
                 flashSaved: serialModel.motorControl.view.flashSyncStatus === "已同步"
                 grayscaleStatus: serialModel.grayscale.status

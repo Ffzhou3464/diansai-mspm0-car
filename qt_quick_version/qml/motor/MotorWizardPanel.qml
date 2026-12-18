@@ -10,9 +10,8 @@ ColumnLayout {
     property var controls: serialModel.motorControl.view
     property string selectedStyle: "balanced"
 
-    spacing: Theme.Theme.spaceMd
+    spacing: Theme.Theme.spaceSm
 
-    // 4 步进度指示
     RowLayout {
         Layout.fillWidth: true
         spacing: 4
@@ -44,7 +43,6 @@ ColumnLayout {
         }
     }
 
-    // 小场地防撞开关
     RowLayout {
         Layout.fillWidth: true
         Text {
@@ -61,7 +59,6 @@ ColumnLayout {
         }
     }
 
-    // 动态主按钮 + 取消
     RowLayout {
         Layout.fillWidth: true
         spacing: Theme.Theme.spaceSm
@@ -81,13 +78,14 @@ ColumnLayout {
                     serialModel.motorControl.continueCalibrationWizard()
                 } else if (serialModel.motorControl.wizardState === "done" && root.summary.pidTuneReady) {
                     const rec = root.summary.pidTuneRecommendation
-                    const mA = root.summary.stepIdModelA || {}
-                    const mB = root.summary.stepIdModelB || {}
+                    const models = root.summary.stepIdModels || {}
+                    const mA = models.a || {}
+                    const mB = models.b || {}
                     const ffA = mA.kv > 0 ? Math.min(8.0, Math.max(0.3, Number(mA.kv))) : 2.8
                     const ffB = mB.kv > 0 ? Math.min(8.0, Math.max(0.3, Number(mB.kv))) : 2.8
                     serialModel.motorControl.applyAllAndSave(
                         Number(rec.kp), Number(rec.ki), Number(rec.kd),
-                        600, 40, ffA, ffB
+                        600.0, 40.0, ffA, ffB
                     )
                 } else {
                     serialModel.motorControl.startMotorCalibrationWizard(pauseSwitch.checked, 40, 160)
@@ -104,7 +102,6 @@ ColumnLayout {
         }
     }
 
-    // 状态提示
     Text {
         Layout.fillWidth: true
         visible: serialModel.motorControl.wizardMessage.length > 0
@@ -115,7 +112,6 @@ ColumnLayout {
         wrapMode: Text.WordWrap
     }
 
-    // 3 行精简拟合摘要
     Rectangle {
         Layout.fillWidth: true
         implicitHeight: fitCol.implicitHeight + 16
@@ -131,7 +127,8 @@ ColumnLayout {
             spacing: 4
             Text {
                 text: {
-                    const mA = root.summary.stepIdModelA
+                    const models = root.summary.stepIdModels || {}
+                    const mA = models.a
                     return mA && mA.r2 !== undefined
                         ? ("左轮 R²=" + Number(mA.r2).toFixed(3) + "  Kv=" + Number(mA.kv).toFixed(2))
                         : "左轮：等待辨识"
@@ -142,7 +139,8 @@ ColumnLayout {
             }
             Text {
                 text: {
-                    const mB = root.summary.stepIdModelB
+                    const models = root.summary.stepIdModels || {}
+                    const mB = models.b
                     return mB && mB.r2 !== undefined
                         ? ("右轮 R²=" + Number(mB.r2).toFixed(3) + "  Kv=" + Number(mB.kv).toFixed(2))
                         : "右轮：等待辨识"
@@ -166,7 +164,6 @@ ColumnLayout {
         }
     }
 
-    // 风格切换
     Components.SegmentedControl {
         objectName: "wizardStyleSegment"
         Layout.fillWidth: true
@@ -179,6 +176,16 @@ ColumnLayout {
                 serialModel.motor.setPidTuneStyle(root.selectedStyle)
             }
         }
+    }
+
+    Text {
+        visible: (root.summary.closedLoopHistory || []).length > 0
+        text: "最近闭环阶跃：" + ((root.summary.closedLoopHistory || [])[0] ? String((root.summary.closedLoopHistory || [])[0].summary || "") : "")
+        color: Theme.Theme.secondary
+        font.family: Theme.Theme.fontCaption
+        font.pixelSize: Theme.Theme.fontCaption
+        wrapMode: Text.WordWrap
+        Layout.fillWidth: true
     }
 
     Item { Layout.fillHeight: true }
