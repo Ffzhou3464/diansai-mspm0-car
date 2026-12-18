@@ -1,0 +1,191 @@
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Controls.Basic
+import "../theme" as Theme
+import "../components" as Components
+
+ColumnLayout {
+    id: root
+    property var summary: serialModel.motor.summary
+    property var controls: serialModel.motorControl.view
+    property var grayscale: serialModel.grayscale.snapshot
+
+    signal clearTrajectoryRequested(bool waitForReset)
+
+    function startTrack(speedCms, kp, kd, lostMs, stopJunctions) {
+        if (resetBeforeTrackCheck.checked) {
+            if (imuModel.ready) {
+                serialModel.calibration.resetAttitude()
+            }
+            root.clearTrajectoryRequested(true)
+        }
+        serialModel.motorControl.startLineTrack(
+            Number(speedCms), Number(kp), Number(kd),
+            trackActiveHigh.checked, trackInvertSteer.checked,
+            Number(lostMs), Number(stopJunctions),
+            trackAdaptive.checked, resetBeforeTrackCheck.checked
+        )
+    }
+
+    function currentTrackStep() {
+        return {
+            type: "TRACK",
+            speedCms: Number(trackSpeedInput.text),
+            kp: Number(trackKpInput.text),
+            kd: Number(trackKdInput.text),
+            activeHigh: trackActiveHigh.checked,
+            invertSteer: trackInvertSteer.checked,
+            adaptive: trackAdaptive.checked,
+            lostMs: Number(trackLostInput.text),
+            stopJunctions: 1
+        }
+    }
+
+    spacing: Theme.Theme.spaceMd
+
+    // 参数行
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: Theme.Theme.spaceSm
+        Components.CompactField {
+            id: trackSpeedInput
+            objectName: "trackSpeedInput"
+            label: "速度 (cm/s)"
+            text: String(serialModel.uiSettings.trackSpeed || "5")
+            fieldWidth: 68
+            validator: IntValidator { bottom: 3; top: 100 }
+            onTextEdited: serialModel.saveUiSetting("trackSpeed", text)
+            onAccepted: startTrackBtn.clicked()
+        }
+        Components.CompactField {
+            id: trackKpInput
+            objectName: "trackKpInput"
+            label: "Kp"
+            text: String(serialModel.uiSettings.trackKp || "12.0")
+            fieldWidth: 68
+            validator: DoubleValidator { bottom: 0; top: 50; decimals: 2 }
+            onTextEdited: serialModel.saveUiSetting("trackKp", text)
+            onAccepted: startTrackBtn.clicked()
+        }
+        Components.CompactField {
+            id: trackKdInput
+            objectName: "trackKdInput"
+            label: "Kd"
+            text: String(serialModel.uiSettings.trackKd || "1.0")
+            fieldWidth: 68
+            validator: DoubleValidator { bottom: 0; top: 20; decimals: 2 }
+            onTextEdited: serialModel.saveUiSetting("trackKd", text)
+            onAccepted: startTrackBtn.clicked()
+        }
+        Components.CompactField {
+            id: trackLostInput
+            objectName: "trackLostInput"
+            label: "丢线超时 (ms)"
+            text: String(serialModel.uiSettings.trackLostMs || "600")
+            fieldWidth: 72
+            validator: IntValidator { bottom: 100; top: 3000 }
+            onTextEdited: serialModel.saveUiSetting("trackLostMs", text)
+            onAccepted: startTrackBtn.clicked()
+        }
+        Components.CompactField {
+            id: trackJunctionInput
+            objectName: "trackJunctionInput"
+            label: "停路口"
+            text: String(serialModel.uiSettings.trackJunctions || "0")
+            fieldWidth: 56
+            validator: IntValidator { bottom: 0; top: 20 }
+            onTextEdited: serialModel.saveUiSetting("trackJunctions", text)
+            onAccepted: startTrackBtn.clicked()
+        }
+        Item { Layout.fillWidth: true }
+        Components.ActionButton {
+            id: startTrackBtn
+            objectName: "startLineTrackButton"
+            text: "启动循迹"
+            variant: "primary"
+            enabled: root.controls.canRunMotion && root.grayscale.status === "live"
+            onClicked: root.startTrack(trackSpeedInput.text, trackKpInput.text, trackKdInput.text, trackLostInput.text, trackJunctionInput.text)
+        }
+    }
+
+    // 勾选与快捷预设行
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: Theme.Theme.spaceMd
+        CheckBox {
+            id: trackActiveHigh
+            objectName: "trackActiveHighCheckBox"
+            text: "高电平=黑线"
+            checked: serialModel.grayscale.activeHigh
+            onToggled: {
+                serialModel.grayscale.setActiveHigh(checked)
+                serialModel.saveUiSetting("activeHigh", checked)
+            }
+        }
+        CheckBox {
+            id: trackInvertSteer
+            objectName: "trackInvertSteerCheckBox"
+            text: "反向转向"
+            checked: Boolean(serialModel.uiSettings.trackInvertSteer)
+            onToggled: serialModel.saveUiSetting("trackInvertSteer", checked)
+        }
+        CheckBox {
+            id: trackAdaptive
+            objectName: "trackAdaptiveCheckBox"
+            text: "自适应 PID"
+            checked: Boolean(serialModel.uiSettings.trackAdaptive)
+            onToggled: serialModel.saveUiSetting("trackAdaptive", checked)
+        }
+        CheckBox {
+            id: resetBeforeTrackCheck
+            objectName: "resetBeforeTrackCheckBox"
+            text: "启动前清零里程计与姿态"
+            checked: true
+        }
+        Item { Layout.fillWidth: true }
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: Theme.Theme.spaceSm
+        Components.ActionButton {
+            objectName: "trackSlowPresetButton"
+            text: "慢速调试 25 cm/s"
+            variant: "secondary"
+            enabled: root.controls.canRunMotion && root.grayscale.status === "live"
+            onClicked: root.startTrack(25, trackKpInput.text, trackKdInput.text, trackLostInput.text, 0)
+        }
+        Components.ActionButton {
+            objectName: "trackOneJunctionButton"
+            text: "运行至 1 路口"
+            variant: "secondary"
+            enabled: root.controls.canRunMotion && root.grayscale.status === "live"
+            onClicked: root.startTrack(trackSpeedInput.text, trackKpInput.text, trackKdInput.text, trackLostInput.text, 1)
+        }
+        Components.ActionButton {
+            objectName: "trackTwoJunctionButton"
+            text: "运行至 2 路口"
+            variant: "secondary"
+            enabled: root.controls.canRunMotion && root.grayscale.status === "live"
+            onClicked: root.startTrack(trackSpeedInput.text, trackKpInput.text, trackKdInput.text, trackLostInput.text, 2)
+        }
+        Item { Layout.fillWidth: true }
+    }
+
+    Rectangle { Layout.fillWidth: true; height: 1; color: Theme.Theme.border }
+
+    Text {
+        objectName: "lineTrackTelemetryText"
+        Layout.fillWidth: true
+        text: "线位 " + (root.summary.trackPosText || "—")
+              + " · 纠偏 " + (root.summary.trackDiffText || "—")
+              + " · 丢线 " + (root.summary.trackLostMs == null ? "—" : root.summary.trackLostMs + " ms")
+              + " · 路口 " + (root.summary.trackJunctions == null ? "—" : root.summary.trackJunctions)
+              + " · 命中 " + (root.summary.trackActiveCount == null ? "—" : root.summary.trackActiveCount + "/8")
+        color: root.summary.motionState === 3 && root.summary.motionMode === 3 ? Theme.Theme.error : Theme.Theme.secondary
+        font.family: Theme.Theme.fontMono
+        font.pixelSize: Theme.Theme.fontCaption
+    }
+
+    Item { Layout.fillHeight: true }
+}

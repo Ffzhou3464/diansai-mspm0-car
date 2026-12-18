@@ -5,6 +5,7 @@ import "theme" as Theme
 import "components" as Components
 import "pages" as Pages
 import "motor" as Motor
+import "motion" as Motion
 
 ApplicationWindow {
     id: root
@@ -190,7 +191,7 @@ ApplicationWindow {
                 currentIndex: root.currentTab
 
                 Motor.MotorPage { id: motorPage }
-                Pages.MotionPage { id: motionPage }
+                Motion.MotionPage { id: motionPage }
                 Pages.ImuPage { id: imuPage }
 
                 // 第 4 页：串口与传感（分段切换 SerialPage / GrayscalePage）

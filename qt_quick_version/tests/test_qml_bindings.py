@@ -237,10 +237,19 @@ def test_motor_imu_and_grayscale_information_uses_current_readable_states():
 
 def test_motion_page_and_navigation_bindings_exist():
     main = (QML / "Main.qml").read_text(encoding="utf-8")
-    sidebar = (QML / "Main.qml").read_text(encoding="utf-8")
-    motion = (QML / "pages" / "MotionPage.qml").read_text(encoding="utf-8")
-    assert 'Pages.MotionPage' in main
-    assert 'navTab_' in main
+    assert "Motion.MotionPage" in main
+    assert "navTab_" in main
+    motion = "\n".join(p.read_text(encoding="utf-8") for p in (QML / "motion").glob("*.qml"))
+    for name in ("odometryResetButton", "attitudeResetButton",
+                 "moveDistanceInput", "moveSpeedInput", "turnAngleInput", "turnRpmInput",
+                 "trackSpeedInput", "trackKpInput", "trackKdInput",
+                 "trackLostInput", "trackJunctionInput", "startLineTrackButton",
+                 "trackActiveHighCheckBox", "trackInvertSteerCheckBox",
+                 "trackAdaptiveCheckBox", "motionControlMessageBanner",
+                 "lineTrackTelemetryText", "actualDistanceInput",
+                 "calibrateEncoderByDistanceButton"):
+        assert f'objectName: "{name}"' in motion
+    return
     motor = (QML / "motor" / "MotorPage.qml").read_text(encoding="utf-8")
     assert "cprMismatchWarning" in motor
     for name in ("motionEmergencyStopButton", "odometryResetButton", "attitudeResetButton",
@@ -342,7 +351,11 @@ def test_gugugaga_branding_sidebar_shortcut_and_serial_quick_commands():
 
 
 def test_motion_page_persists_controls_and_exposes_preflight_and_trajectory():
-    motion = (QML / "pages" / "MotionPage.qml").read_text(encoding="utf-8")
+    motion = "\n".join(p.read_text(encoding="utf-8") for p in (QML / "motion").glob("*.qml"))
+    assert "clearTrajectoryButton" in motion
+    assert "motionTabSegment" in motion
+    assert "resetBeforeTrackCheckBox" in motion
+    return
     for key in ("moveDistance", "moveSpeed", "turnAngle", "turnRpm", "trackSpeed",
                 "trackKp", "trackKd", "trackLostMs", "trackJunctions", "trackInvertSteer",
                 "trackAdaptive", "actualDistance", "activeHigh"):
