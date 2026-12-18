@@ -1,13 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#2563EB"/>
-      <stop offset="1" stop-color="#1D4ED8"/>
-    </linearGradient>
-  </defs>
-  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bg)"/>
-  <path d="M25 75c0-17 12-30 29-30 11 0 20 5 25 14 6-5 12-7 20-7-5 5-8 10-9 16 7 7 10 15 10 25H34c-6-4-9-10-9-18Z" fill="#fff"/>
-  <circle cx="67" cy="57" r="3" fill="#1D4ED8"/>
-  <path d="m82 29 23-8-8 23-3-10-12 12-5-5 12-12-7 0Z" fill="#fff"/>
-  <path d="M39 84c8-8 18-11 29-8" fill="none" stroke="#BFDBFE" stroke-linecap="round" stroke-width="5"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- 深石墨圆角方砖底色 + 1px 柔和浅灰内描边 -->
+  <rect x="8" y="8" width="240" height="240" rx="52" ry="52" fill="#181B20" stroke="#374151" stroke-width="2"/>
+  <!-- 上条：钴蓝 S 形阶跃响应曲线 -->
+  <path d="M 42 162 C 88 162, 102 74, 152 74 L 214 74"
+        fill="none" stroke="#2563EB" stroke-width="14" stroke-linecap="round"/>
+  <!-- 下条：沉稳青 S 形阶跃响应曲线 -->
+  <path d="M 42 190 C 96 190, 114 104, 166 104 L 214 104"
+        fill="none" stroke="#0F766E" stroke-width="14" stroke-linecap="round"/>
+  <!-- 居中白色斜向控制切线 -->
+  <line x1="88" y1="184" x2="168" y2="72"
+        stroke="#F9FAFB" stroke-width="6" stroke-linecap="round" opacity="0.9"/>
+  <!-- 中心高光圆点 -->
+  <circle cx="128" cy="128" r="10" fill="#FFFFFF" stroke="#181B20" stroke-width="3"/>
 </svg>

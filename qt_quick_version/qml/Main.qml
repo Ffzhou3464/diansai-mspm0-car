@@ -11,15 +11,64 @@ import "serial_sensor" as SerialSensor
 ApplicationWindow {
     id: root
     visible: true
-    width: 1180
-    height: 760
+    width: typeof appRuntime !== "undefined" && appRuntime ? appRuntime.windowWidth : 1180
+    height: typeof appRuntime !== "undefined" && appRuntime ? appRuntime.windowHeight : 760
     minimumWidth: 1024
     minimumHeight: 680
-    title: "咕咕嘎嘎 · 控制台"
+    title: "TraceLine · 迹线"
     color: Theme.Theme.background
 
     property int currentTab: 0
+    property bool forceCloseApproved: false
+    property string toastMessage: ""
     readonly property var navItems: ["电机与标定", "运动与循迹", "姿态与校准", "串口与传感"]
+
+    function showToast(msg) { if (!msg) return; toastMessage = msg; toastTimer.restart() }
+    Timer { id: toastTimer; interval: 3000; onTriggered: root.toastMessage = "" }
+    Connections { target: serialModel; function onNotification(msg) { root.showToast(msg) } }
+    onClosing: function(close) {
+        if (typeof appRuntime !== "undefined" && appRuntime)
+            appRuntime.saveWindowState(root.x, root.y, root.width, root.height, root.visibility === Window.Maximized, root.currentTab)
+        const active = serialModel.connected && (serialModel.motor.summary.motionActive || serialModel.motorControl.wizardState === "running")
+        if (active && !root.forceCloseApproved) { close.accepted = false; closeConfirmDialog.open() }
+    }
+
+    Dialog {
+        id: closeConfirmDialog
+        objectName: "closeConfirmDialog"
+        title: "安全退出确认"
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onAccepted: {
+            serialModel.motorControl.stop()
+            root.forceCloseApproved = true
+            root.close()
+        }
+        contentItem: Text {
+            text: "电机正在运行或标定进行中，是否急停并退出 TraceLine？"
+            color: Theme.Theme.text
+            font.family: Theme.Theme.fontBody
+            font.pixelSize: Theme.Theme.fontText
+        }
+    }
+
+    Dialog {
+        id: aboutDialog
+        objectName: "aboutDialog"
+        title: "关于 TraceLine · 迹线"
+        modal: true
+        standardButtons: Dialog.Close
+        contentItem: ColumnLayout {
+            spacing: 8
+            Text { text: "TraceLine · 迹线控制台  v" + (typeof appRuntime !== "undefined" && appRuntime ? appRuntime.appVersion : "1.0.0"); font.family: Theme.Theme.fontBody; font.pixelSize: Theme.Theme.fontSection; font.weight: Font.DemiBold; color: Theme.Theme.text }
+            Text { text: "快捷键：Space / F12 急停 · Enter 确认当前参数"; font.family: Theme.Theme.fontBody; font.pixelSize: Theme.Theme.fontCaption; color: Theme.Theme.secondary }
+            Components.ActionButton {
+                text: "打开日志目录"
+                variant: "secondary"
+                onClicked: if (typeof appRuntime !== "undefined" && appRuntime) appRuntime.openLogDir()
+            }
+        }
+    }
 
     Shortcut {
         sequence: "Space"
@@ -37,7 +86,6 @@ ApplicationWindow {
         anchors.fill: parent
         spacing: 0
 
-        // 左侧 176px 固定导航栏
         Rectangle {
             Layout.preferredWidth: 176
             Layout.fillHeight: true
@@ -56,9 +104,8 @@ ApplicationWindow {
                 anchors.margins: 12
                 spacing: 12
 
-                // 品牌区
                 Text {
-                    text: "咕咕嘎嘎 · 控制台"
+                    text: "TraceLine · 迹线"
                     color: Theme.Theme.text
                     font.family: Theme.Theme.fontBody
                     font.pixelSize: Theme.Theme.fontTitle
@@ -66,7 +113,6 @@ ApplicationWindow {
                     Layout.fillWidth: true
                 }
 
-                // 紧凑串口连接区
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 6
@@ -108,26 +154,17 @@ ApplicationWindow {
                         text: serialModel.connected ? "断开串口" : "连接串口"
                         variant: serialModel.connected ? "secondary" : "primary"
                         onClicked: {
-                            if (serialModel.connected) {
-                                serialModel.closePort()
-                            } else {
-                                serialModel.openPort(serialModel.selectedPort, serialModel.baudRate)
-                            }
+                            if (serialModel.connected) serialModel.closePort()
+                            else serialModel.openPort(serialModel.selectedPort, serialModel.baudRate)
                         }
                     }
                 }
 
-                Rectangle {
-                    Layout.fillWidth: true
-                    height: 1
-                    color: Theme.Theme.border
-                }
+                Rectangle { Layout.fillWidth: true; height: 1; color: Theme.Theme.border }
 
-                // 4 项主导航
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 4
-
                     Repeater {
                         model: root.navItems
                         delegate: Button {
@@ -154,8 +191,7 @@ ApplicationWindow {
 
                             background: Rectangle {
                                 radius: Theme.Theme.radiusSmall
-                                color: active ? Theme.Theme.surface
-                                              : (parent.hovered ? Theme.Theme.surfaceHover : "transparent")
+                                color: active ? Theme.Theme.surface : (parent.hovered ? Theme.Theme.surfaceHover : "transparent")
                                 border.width: active ? 1 : 0
                                 border.color: Theme.Theme.border
                             }
@@ -164,10 +200,17 @@ ApplicationWindow {
                 }
 
                 Item { Layout.fillHeight: true }
+
+                Components.ActionButton {
+                    objectName: "aboutButton"
+                    Layout.fillWidth: true
+                    text: "关于 TraceLine"
+                    variant: "ghost"
+                    onClicked: aboutDialog.open()
+                }
             }
         }
 
-        // 右侧主体：固定 GlobalStatusBar + 页面容器
         ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -196,6 +239,30 @@ ApplicationWindow {
                 Imu.ImuPage { id: imuPage }
                 SerialSensor.SerialSensorPage { id: serialSensorPage }
             }
+        }
+    }
+
+    // 右上角 Toast 轻提示条
+    Rectangle {
+        id: toastBanner
+        objectName: "toastBanner"
+        visible: root.toastMessage.length > 0
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.topMargin: 48
+        anchors.rightMargin: 16
+        width: Math.min(360, toastText.implicitWidth + 24)
+        height: 32
+        radius: Theme.Theme.radiusSmall
+        color: Theme.Theme.segmentActive
+        z: 100
+        Text {
+            id: toastText
+            anchors.centerIn: parent
+            text: root.toastMessage
+            color: "#FFFFFF"
+            font.family: Theme.Theme.fontBody
+            font.pixelSize: Theme.Theme.fontCaption
         }
     }
 }

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import os
 import sys
 from pathlib import Path
@@ -14,35 +15,62 @@ from PySide6.QtGui import QFont, QGuiApplication, QIcon
 from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterType
 from PySide6.QtQuickControls2 import QQuickStyle
 
+from backend.profile_store import ProfileStore
 from models.app_fonts import AppFonts
+from models.app_runtime import AppRuntime, SingleInstanceGuard, install_crash_handlers
 from models.imu_model import ImuModel
 from models.telemetry_plot import TelemetryPlot
 from models.serial_model import SerialModel
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 WORKSPACE = ROOT.parent
-PAGES = ("serial", "imu", "motor", "gray", "motion")
-LOG_DIRECTORIES = (ROOT / "logs", WORKSPACE / "串口监测助手" / "logs")
+PAGES = ("motor", "motion", "imu", "serial")
+LOCAL_APP_DATA = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "TraceLine"
+LOG_DIRECTORIES = (ROOT / "logs", WORKSPACE / "串口监测助手" / "logs", LOCAL_APP_DATA / "logs")
+
+
+def _set_windows_app_id() -> None:
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("TraceLine.Studio.Desktop")
+        except Exception:
+            pass
 
 
 def run() -> int:
-    parser = argparse.ArgumentParser(description="咕咕嘎嘎 · MSPM0 智能车控制台")
+    parser = argparse.ArgumentParser(description="TraceLine · 迹线控制台")
     parser.add_argument("--preview", action="store_true", help="显示明确标记的离线演示数据")
-    parser.add_argument("--page", choices=PAGES, default="serial", help="启动时打开的工作页")
+    parser.add_argument("--page", choices=PAGES, default="motor", help="启动时打开的工作页")
     parser.add_argument("--screenshot", type=Path, help="保存离线预览截图并自动退出")
     parser.add_argument("--quit-after", type=int, default=0, help="应用启动后延时退出，单位毫秒")
     args = parser.parse_args()
 
+    _set_windows_app_id()
+    install_crash_handlers(LOG_DIRECTORIES[0])
+
+    guard: SingleInstanceGuard | None = None
+    if args.quit_after <= 0 and not args.screenshot:
+        guard = SingleInstanceGuard()
+        if not guard.try_acquire():
+            print("TraceLine 已在运行中，请勿重复启动。", file=sys.stderr)
+            return 1
+
     QQuickStyle.setStyle("Basic")
     qmlRegisterType(TelemetryPlot, "CompetitionMonitor.Controls", 1, 0, "TelemetryPlot")
     app = QGuiApplication(sys.argv[:1])
-    app.setApplicationName("咕咕嘎嘎")
-    app.setWindowIcon(QIcon(str(ROOT / "assets" / "app_icon.svg")))
-    app.setOrganizationName("CompetitionMonitor")
+    app.setApplicationName("TraceLine")
+    app.setOrganizationName("TraceLine")
+
+    ico_path = ROOT / "assets" / "app_icon.ico"
+    svg_path = ROOT / "assets" / "app_icon.svg"
+    app.setWindowIcon(QIcon(str(ico_path if ico_path.exists() else svg_path)))
+
     engine = QQmlApplicationEngine()
     fonts = AppFonts()
     app.setFont(QFont(fonts.ui, 10))
+    app_runtime = AppRuntime(LOG_DIRECTORIES[0])
+    profile_store = ProfileStore()
     imu_model = ImuModel()
     serial_model = SerialModel(
         imu_model,
@@ -51,6 +79,8 @@ def run() -> int:
         additional_log_directories=LOG_DIRECTORIES[1:],
     )
     engine.rootContext().setContextProperty("AppFonts", fonts)
+    engine.rootContext().setContextProperty("appRuntime", app_runtime)
+    engine.rootContext().setContextProperty("profileStore", profile_store)
     engine.rootContext().setContextProperty("serialModel", serial_model)
     engine.rootContext().setContextProperty("imuModel", imu_model)
 
@@ -58,11 +88,22 @@ def run() -> int:
     engine.load(QUrl.fromLocalFile(str(main_qml)))
     if not engine.rootObjects():
         serial_model.shutdown()
+        if guard:
+            guard.release()
         return 2
 
     window = engine.rootObjects()[0]
-    window.setProperty("currentPage", PAGES.index(args.page))
-    app.aboutToQuit.connect(serial_model.shutdown)
+    if args.page != "motor" or app_runtime.lastTab == 0:
+        window.setProperty("currentTab", PAGES.index(args.page) if args.page != "motor" else app_runtime.lastTab)
+    else:
+        window.setProperty("currentTab", app_runtime.lastTab)
+
+    def _on_quit() -> None:
+        serial_model.shutdown()
+        if guard:
+            guard.release()
+
+    app.aboutToQuit.connect(_on_quit)
 
     if args.preview:
         imu_model.loadDemoData()

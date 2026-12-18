@@ -334,8 +334,8 @@ def test_gugugaga_branding_sidebar_shortcut_and_serial_quick_commands():
     serial = (QML / "serial_sensor" / "SerialDebugTab.qml").read_text(encoding="utf-8")
     app = (QML.parent / "main.py").read_text(encoding="utf-8")
 
-    assert 'title: "咕咕嘎嘎 · 控制台"' in main
-    assert 'text: "咕咕嘎嘎 · 控制台"' in main
+    assert 'title: "TraceLine · 迹线"' in main
+    assert 'text: "TraceLine · 迹线"' in main
     return
     assert 'text: "GUGUGAGA ROVER"' in sidebar
     assert 'text: "v2.4 · 咕咕嘎嘎"' in sidebar

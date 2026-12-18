@@ -100,6 +100,11 @@ class SerialModel(QObject):
         self._timer.start()
         if not demo_mode:
             self.refreshPorts()
+        self._hotplug_timer = QTimer(self)
+        self._hotplug_timer.setInterval(1500)
+        self._hotplug_timer.timeout.connect(self._check_hotplug)
+        if not demo_mode:
+            self._hotplug_timer.start()
 
     @Property("QStringList", notify=changed)
     def ports(self) -> list[str]:
@@ -209,6 +214,25 @@ class SerialModel(QObject):
         if remembered in found:
             self._selected_port = remembered
         elif self._selected_port not in found:
+            self._selected_port = found[0] if found else ""
+        self.changed.emit()
+
+    def _check_hotplug(self) -> None:
+        if self._demo_mode:
+            return
+        try:
+            found = [item.device for item in list_ports.comports()]
+        except Exception:
+            return
+        if found == self._ports:
+            return
+        prev_port = self._selected_port
+        self._ports = found
+        if self._connected and prev_port and prev_port not in found:
+            self.closePort()
+            self.notification.emit(f"串口已拔出并断开：{prev_port}")
+            return
+        if self._selected_port not in found:
             self._selected_port = found[0] if found else ""
         self.changed.emit()
     @Slot(str)
