@@ -110,6 +110,8 @@ class MotorControlModel(QObject):
         self._wizard_pause_before_step_id = True
         self._wizard_base_delta = 40
         self._wizard_step_delta = 160
+        self._wizard_cmd_action = ''
+        self._wizard_cmd_sent_at = 0.0
 
     def key(self, field):
         return self.port.encode('utf8').hex() + '/' + field
@@ -502,6 +504,14 @@ class MotorControlModel(QObject):
     def wizardMessage(self):
         return self.wizard_message
 
+    def _wizard_enqueue(self, action, args=()):
+        self._wizard_cmd_action = action
+        self._wizard_cmd_sent_at = time.monotonic()
+        if self.pending or self.flow:
+            self.flow.append((action, args))
+        else:
+            self.issue(action, args)
+
     @Slot(bool, int, int)
     @Slot()
     def startMotorCalibrationWizard(self, pause_before_step_id=True, base_delta=40, step_delta=160):
@@ -517,8 +527,7 @@ class MotorControlModel(QObject):
         self.wizard_state = 'running'
         self.wizard_step = 1
         self.wizard_message = '步骤 1/4：正在探测死区...'
-        self.flow.clear()
-        self.issue('PROBEDZ')
+        self._wizard_enqueue('PROBEDZ')
         self.changed.emit()
 
     @Slot()
@@ -527,7 +536,7 @@ class MotorControlModel(QObject):
             return
         self.wizard_state = 'running'
         self.wizard_message = '步骤 3/4：正在执行阶跃辨识 (STEPID)...'
-        self.startStepId(self._wizard_base_delta, self._wizard_step_delta)
+        self._wizard_enqueue('STEPID', (self._wizard_base_delta, self._wizard_step_delta))
         self.changed.emit()
 
     @Slot()
@@ -823,11 +832,13 @@ class MotorControlModel(QObject):
         if self.wizard_step == 1:
             dz = telemetry.get('deadzone_probe') if isinstance(telemetry, dict) else None
             if dz:
+                if dz.get('state') == 1 and self._wizard_cmd_action == 'PROBEDZ':
+                    self._wizard_cmd_action = ''
                 if dz.get('state') == 2 and dz.get('recommended'):
                     self.wizard_step = 2
                     self.wizard_message = '步骤 2/4：正在下发推荐死区并探测左右转向...'
-                    self.flow.append(('PROBETURN', ()))
-                    self.issue('SETDZ', tuple(int(v) for v in dz['recommended']))
+                    self._wizard_enqueue('SETDZ', tuple(int(v) for v in dz['recommended']))
+                    self._wizard_enqueue('PROBETURN')
                     self.changed.emit()
                 elif dz.get('state') in (3, 4):
                     self.wizard_state = 'failed'
@@ -836,6 +847,8 @@ class MotorControlModel(QObject):
         elif self.wizard_step == 2:
             tp = telemetry.get('turn_probe') if isinstance(telemetry, dict) else None
             if tp:
+                if tp.get('state') == 1 and self._wizard_cmd_action == 'PROBETURN':
+                    self._wizard_cmd_action = ''
                 if tp.get('state') == 2:
                     self.wizard_step = 3
                     if self._wizard_pause_before_step_id:
@@ -843,7 +856,7 @@ class MotorControlModel(QObject):
                         self.wizard_message = '请确认前方空间或托起车轮后点击「继续 STEPID」'
                     else:
                         self.wizard_message = '步骤 3/4：正在执行阶跃辨识 (STEPID)...'
-                        self.startStepId(self._wizard_base_delta, self._wizard_step_delta)
+                        self._wizard_enqueue('STEPID', (self._wizard_base_delta, self._wizard_step_delta))
                     self.changed.emit()
                 elif tp.get('state') in (3, 4):
                     self.wizard_state = 'failed'
@@ -853,6 +866,8 @@ class MotorControlModel(QObject):
             sid = telemetry.get('step_id') if isinstance(telemetry, dict) else None
             final = telemetry.get('step_id_analysis_final', True) if isinstance(telemetry, dict) else True
             if sid:
+                if sid.get('state') == 1 and self._wizard_cmd_action == 'STEPID':
+                    self._wizard_cmd_action = ''
                 if sid.get('state') == 2 and final:
                     self.wizard_step = 4
                     self.wizard_state = 'done'
@@ -883,6 +898,14 @@ class MotorControlModel(QObject):
             self.next_ping = now + .1
         if self.ff_sync_pending:
             self._flushFeedforwardSync()
+        if (self.wizard_state == 'running' and self._wizard_cmd_action
+                and self._wizard_cmd_sent_at > 0.0
+                and now - self._wizard_cmd_sent_at >= 3.0):
+            failed_cmd = self._wizard_cmd_action
+            self._wizard_cmd_action = ''
+            self.wizard_state = 'failed'
+            self.wizard_message = f'步骤 {self.wizard_step}/4 超时：{failed_cmd} 未在 3 s 内启动'
+            self.changed.emit()
         if not self.pending:
             return
         _, action, started = self.pending
@@ -1043,6 +1066,10 @@ class MotorControlModel(QObject):
                 self.flow.clear()
             self.restoring = False
             self.message = f'{action} · {ERRORS.get(code, "未知错误")}（{code}）'
+            if self.wizard_state == 'running' and action in ('PROBEDZ', 'SETDZ', 'PROBETURN', 'STEPID'):
+                self._wizard_cmd_action = ''
+                self.wizard_state = 'failed'
+                self.wizard_message = f'步骤 {self.wizard_step}/4 失败：{self.message}'
             if legacy_ff:
                 self.ff_supported = False
                 self.ff = None

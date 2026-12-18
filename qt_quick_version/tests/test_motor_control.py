@@ -716,6 +716,7 @@ def test_calibration_wizard_flow_pause_continue_and_apply_all(tmp_path):
     assert motor.wizardState == 'running' and motor.wizardStep == 1
     assert motor.pending is not None and motor.pending[1] == 'PROBEDZ'
     reply(motor, 'PROBEDZ', 'OK')
+    motor.pending = None
 
     motor.observe({'enc': 1, 'run': 0, 'fault': 0, 'deadzone_probe': {'state': 2, 'recommended': [80, 82, 84, 86]}})
     assert motor.pending is not None and motor.pending[1] == 'SETDZ'
@@ -759,6 +760,7 @@ def test_serial_model_end_to_end_wizard_from_raw_frames(tmp_path):
     mc.startMotorCalibrationWizard(True, 40, 160)
     assert mc.wizardState == 'running' and mc.wizardStep == 1
     reply(mc, 'PROBEDZ', 'OK')
+    mc.pending = None
 
     # 模拟真实串口收到 MDZ DONE 帧触发 MotorModel.changed
     sm._motor.deadzone_probe = {'state': 2, 'recommended': [80, 82, 84, 86]}
@@ -768,8 +770,34 @@ def test_serial_model_end_to_end_wizard_from_raw_frames(tmp_path):
 
     # 模拟 MDZ FAILED 立即报失败退出
     mc.pending = None
+    mc.flow.clear()
     mc.startMotorCalibrationWizard(True, 40, 160)
     reply(mc, 'PROBEDZ', 'OK')
     sm._motor.deadzone_probe = {'state': 3, 'fail_reason': 2}
     sm._motor.changed.emit()
     assert mc.wizardState == 'failed' and '失败' in mc.wizardMessage
+
+
+def test_wizard_queues_stepid_behind_pending_getstore_and_fails_on_err(tmp_path):
+    _, motor = ready_link(tmp_path)
+    motor.wizard_state = 'paused'
+    motor.wizard_step = 3
+    motor._wizard_base_delta = 40
+    motor._wizard_step_delta = 160
+
+    # 模拟 pending 正在执行 GETSTORE 时点击继续 STEPID
+    motor.issue('GETSTORE')
+    assert motor.pending is not None and motor.pending[1] == 'GETSTORE'
+
+    motor.continueCalibrationWizard()
+    assert motor.wizardState == 'running'
+    assert motor.pending[1] == 'GETSTORE'
+    assert any(a == 'STEPID' for a, _ in motor.flow)
+
+    # GETSTORE 完成后队列自动发出 STEPID
+    reply(motor, 'GETSTORE', 'OK,2,0,0,0,0,0')
+    assert motor.pending is not None and motor.pending[1] == 'STEPID'
+
+    # 模拟 STEPID 收到 ERR 回包，向导立即置为 failed
+    reply(motor, 'STEPID', 'ERR,3')
+    assert motor.wizardState == 'failed' and '失败' in motor.wizardMessage
