@@ -2,22 +2,22 @@ pragma Singleton
 import QtQuick
 
 QtObject {
-    // Linear 浅色 Ash 表面与边框令牌
-    readonly property color sidebar: "#F3F4F6"
-    readonly property color background: "#F8F9FB"
-    readonly property color navigation: "#F3F4F6"
-    readonly property color surface: "#FFFFFF"
-    readonly property color raised: "#F3F4F6"
-    readonly property color plotArea: "#FFFFFF"
-    readonly property color border: "#E5E7EB"
-    readonly property color borderHover: "#D1D5DB"
-    readonly property color surfaceHover: "#F9FAFB"
-    readonly property color grid: "#E5E7EB"
+    // 柔雾护眼浅灰表面与边框令牌
+    readonly property color sidebar: "#E6E9EE"
+    readonly property color background: "#EFF1F4"
+    readonly property color navigation: "#E6E9EE"
+    readonly property color surface: "#F7F8FA"
+    readonly property color raised: "#EAECEF"
+    readonly property color plotArea: "#F4F6F8"
+    readonly property color border: "#D5DBE3"
+    readonly property color borderHover: "#BDC5D1"
+    readonly property color surfaceHover: "#ECEFF3"
+    readonly property color grid: "#D5DBE3"
 
-    // 文字层级
-    readonly property color text: "#111827"
-    readonly property color secondary: "#4B5563"
-    readonly property color muted: "#9CA3AF"
+    // 高对比度文字层级
+    readonly property color text: "#111622"
+    readonly property color secondary: "#2D3748"
+    readonly property color muted: "#5A6577"
 
     // 主操作与分段选中
     readonly property color accent: "#1D4ED8"
@@ -44,11 +44,11 @@ QtObject {
     // 字体与字号令牌
     readonly property string fontBody: "Microsoft YaHei UI"
     readonly property string fontMono: "Cascadia Mono"
-    readonly property int fontTitle: 15
-    readonly property int fontSection: 13
-    readonly property int fontText: 12
-    readonly property int fontCaption: 11
-    readonly property int fontKpi: 20
+    readonly property int fontTitle: 16
+    readonly property int fontSection: 14
+    readonly property int fontText: 13
+    readonly property int fontCaption: 12
+    readonly property int fontKpi: 21
 
     // 尺寸、圆角与间距令牌
     readonly property int controlHeight: 30

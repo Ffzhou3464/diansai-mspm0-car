@@ -139,10 +139,10 @@ def test_theme_and_base_controls_use_soft_interaction_states():
     field = (QML / "components" / "ThemedTextField.qml").read_text(encoding="utf-8")
     metric = (QML / "components" / "MetricCard.qml").read_text(encoding="utf-8")
 
-    assert 'background: "#F8F9FB"' in theme
-    assert 'surface: "#FFFFFF"' in theme
-    assert 'plotArea: "#FFFFFF"' in theme
-    for token, color in (("borderHover", "#D1D5DB"), ("surfaceHover", "#F9FAFB"),
+    assert 'background: "#EFF1F4"' in theme
+    assert 'surface: "#F7F8FA"' in theme
+    assert 'plotArea: "#F4F6F8"' in theme
+    for token, color in (("borderHover", "#BDC5D1"), ("surfaceHover", "#ECEFF3"),
                          ("successSoft", "#ECFDF5"), ("warningSoft", "#FFFBEB"),
                          ("errorSoft", "#FEF2F2")):
         assert f'{token}: "{color}"' in theme
