@@ -111,10 +111,16 @@ Item {
     }
 
     function startTrack(speedCms, kp, kd, lostMs, stopJunctions) {
+        if (resetBeforeTrackCheck.checked) {
+            if (serialModel.imu.ready) {
+                serialModel.calibration.resetAttitude()
+            }
+            serialModel.motor.clearOdometryTrail()
+        }
         serialModel.motorControl.startLineTrack(Number(speedCms), Number(kp), Number(kd),
                                                 trackActiveHigh.checked, trackInvertSteer.checked,
                                                 Number(lostMs), Number(stopJunctions),
-                                                trackAdaptive.checked)
+                                                trackAdaptive.checked, resetBeforeTrackCheck.checked)
     }
 
     function submitTrack() {
@@ -856,6 +862,12 @@ Item {
                             font.pointSize: 9
                             ToolTip.visible: hovered
                             ToolTip.text: "按循迹速度调度 Kp/Kd，并根据偏心方向变化抑制蛇形振荡"
+                        }
+                        CheckBox {
+                            id: resetBeforeTrackCheck
+                            objectName: "resetBeforeTrackCheckBox"
+                            text: "启动前清零里程计与姿态"
+                            checked: true
                         }
                         Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 22; color: Theme.Theme.border }
                         ThemedButton {

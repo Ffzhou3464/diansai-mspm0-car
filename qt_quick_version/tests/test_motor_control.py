@@ -801,3 +801,18 @@ def test_wizard_queues_stepid_behind_pending_getstore_and_fails_on_err(tmp_path)
     # 模拟 STEPID 收到 ERR 回包，向导立即置为 failed
     reply(motor, 'STEPID', 'ERR,3')
     assert motor.wizardState == 'failed' and '失败' in motor.wizardMessage
+
+
+def test_start_line_track_with_and_without_reset(tmp_path):
+    _, motor = ready_link(tmp_path)
+    motor.observe({'enc': 1, 'run': 0, 'fault': 0})
+    # 勾选启动前清零：先发 ODOMRESET，再发 TRACK
+    motor.startLineTrack(25, 1.2, 0.2, True, False, 500, 1, False, True)
+    assert motor.pending is not None and motor.pending[1] == 'ODOMRESET'
+    assert any(a == 'TRACK' for a, _ in motor.flow)
+
+    # 未勾选：直接发 TRACK
+    motor.pending = None
+    motor.flow.clear()
+    motor.startLineTrack(25, 1.2, 0.2, True, False, 500, 1, False, False)
+    assert motor.pending is not None and motor.pending[1] == 'TRACK'

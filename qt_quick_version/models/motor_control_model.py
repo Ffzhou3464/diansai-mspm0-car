@@ -402,8 +402,9 @@ class MotorControlModel(QObject):
 
     @Slot(int, float, float, bool, bool, int, int)
     @Slot(int, float, float, bool, bool, int, int, bool)
+    @Slot(int, float, float, bool, bool, int, int, bool, bool)
     def startLineTrack(self, speed_cms, kp, kd, active_high, invert_steer,
-                       lost_ms, stop_junctions, adaptive=False):
+                       lost_ms, stop_junctions, adaptive=False, reset_before_start=False):
         if not self.view['canRunMotion']:
             return
         try:
@@ -417,7 +418,16 @@ class MotorControlModel(QObject):
             return
         flags = ((1 if active_high else 0) | (2 if invert_steer else 0) |
                  (4 if adaptive else 0))
-        self.issue('TRACK', (speed_cms, kp_c, kd_c, flags, lost_ms, stop_junctions))
+        track_args = (speed_cms, kp_c, kd_c, flags, lost_ms, stop_junctions)
+        if reset_before_start:
+            if self.pending or self.flow:
+                self.flow.append(('ODOMRESET', ()))
+                self.flow.append(('TRACK', track_args))
+            else:
+                self.flow.append(('TRACK', track_args))
+                self.issue('ODOMRESET')
+        else:
+            self.issue('TRACK', track_args)
 
     @Slot('QVariantList')
     def runSequence(self, steps):
