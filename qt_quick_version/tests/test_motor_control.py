@@ -745,3 +745,31 @@ def test_calibration_wizard_flow_pause_continue_and_apply_all(tmp_path):
     motor.startMotorCalibrationWizard(True, 40, 160)
     motor.cancelCalibrationWizard()
     assert motor.wizardState == 'idle' and motor.wizardStep == 0
+
+
+def test_serial_model_end_to_end_wizard_from_raw_frames(tmp_path):
+    from models.imu_model import ImuModel
+    from models.serial_model import SerialModel
+    sm = SerialModel(ImuModel(), tmp_path)
+    mc = sm._motor_control
+    mc.connected = True
+    mc.deadzone = [50, 50, 50, 50]
+    mc.encoder = [1768, 1768, 0, 0, 0, 0, 0, 0]
+
+    mc.startMotorCalibrationWizard(True, 40, 160)
+    assert mc.wizardState == 'running' and mc.wizardStep == 1
+    reply(mc, 'PROBEDZ', 'OK')
+
+    # 模拟真实串口收到 MDZ DONE 帧触发 MotorModel.changed
+    sm._motor.deadzone_probe = {'state': 2, 'recommended': [80, 82, 84, 86]}
+    sm._motor.changed.emit()
+    assert mc.wizardStep == 2
+    assert mc.pending is not None and mc.pending[1] == 'SETDZ'
+
+    # 模拟 MDZ FAILED 立即报失败退出
+    mc.pending = None
+    mc.startMotorCalibrationWizard(True, 40, 160)
+    reply(mc, 'PROBEDZ', 'OK')
+    sm._motor.deadzone_probe = {'state': 3, 'fail_reason': 2}
+    sm._motor.changed.emit()
+    assert mc.wizardState == 'failed' and '失败' in mc.wizardMessage

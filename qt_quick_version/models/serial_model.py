@@ -64,6 +64,7 @@ class SerialModel(QObject):
         self._motor_control.stopConfirmed.connect(self._motor.confirm_stopped)
         self._motor_control.feedbackLost.connect(self.notification)
         self._motor.stepDone.connect(self._motor_control.queueFeedforwardSync)
+        self._motor.changed.connect(self._sync_motor_probes_to_control)
         self._motor_control.stepIdIssued.connect(self._motor.note_step_id)
         self._worker.motorControlReceived.connect(self._motor_control.receive)
         self._calibration = CalibrationModel(self._worker)
@@ -123,6 +124,14 @@ class SerialModel(QObject):
     @Property(QObject, constant=True)
     def motorControl(self) -> QObject:
         return self._motor_control
+
+    def _sync_motor_probes_to_control(self) -> None:
+        self._motor_control.observeProbes(
+            self._motor.deadzone_probe,
+            self._motor.turn_probe,
+            self._motor.step_id,
+            self._motor.step_id_analysis_final,
+        )
 
     @Property("QStringList", constant=True)
     def baudOptions(self) -> list[str]:

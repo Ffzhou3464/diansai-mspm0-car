@@ -805,6 +805,16 @@ class MotorControlModel(QObject):
         if motion_changed:
             self.changed.emit()
 
+    def observeProbes(self, deadzone_probe, turn_probe, step_id, step_id_analysis_final=True):
+        if self.wizard_state != 'running':
+            return
+        self._advance_wizard_from_telemetry({
+            'deadzone_probe': deadzone_probe,
+            'turn_probe': turn_probe,
+            'step_id': step_id,
+            'step_id_analysis_final': step_id_analysis_final,
+        })
+
     def _advance_wizard_from_telemetry(self, telemetry):
         if self.wizard_step == 1:
             dz = telemetry.get('deadzone_probe') if isinstance(telemetry, dict) else None
@@ -815,9 +825,9 @@ class MotorControlModel(QObject):
                     self.flow.append(('PROBETURN', ()))
                     self.issue('SETDZ', tuple(int(v) for v in dz['recommended']))
                     self.changed.emit()
-                elif dz.get('state') == 3:
+                elif dz.get('state') in (3, 4):
                     self.wizard_state = 'failed'
-                    self.wizard_message = f"步骤 1/4 死区探测失败 (reason={dz.get('fail_reason', '?')})"
+                    self.wizard_message = f"步骤 1/4 死区探测失败/取消 (reason={dz.get('fail_reason', '?')})"
                     self.changed.emit()
         elif self.wizard_step == 2:
             tp = telemetry.get('turn_probe') if isinstance(telemetry, dict) else None
@@ -831,21 +841,22 @@ class MotorControlModel(QObject):
                         self.wizard_message = '步骤 3/4：正在执行阶跃辨识 (STEPID)...'
                         self.startStepId(self._wizard_base_delta, self._wizard_step_delta)
                     self.changed.emit()
-                elif tp.get('state') == 3:
+                elif tp.get('state') in (3, 4):
                     self.wizard_state = 'failed'
-                    self.wizard_message = f"步骤 2/4 转向探测失败 (reason={tp.get('fail_reason', '?')})"
+                    self.wizard_message = f"步骤 2/4 转向探测失败/取消 (reason={tp.get('fail_reason', '?')})"
                     self.changed.emit()
         elif self.wizard_step == 3:
             sid = telemetry.get('step_id') if isinstance(telemetry, dict) else None
+            final = telemetry.get('step_id_analysis_final', True) if isinstance(telemetry, dict) else True
             if sid:
-                if sid.get('state') == 2:
+                if sid.get('state') == 2 and final:
                     self.wizard_step = 4
                     self.wizard_state = 'done'
                     self.wizard_message = '步骤 3/4 完成，请确认推荐参数后点击「一键应用全部并保存」'
                     self.changed.emit()
-                elif sid.get('state') == 3:
+                elif sid.get('state') in (3, 4):
                     self.wizard_state = 'failed'
-                    self.wizard_message = f"步骤 3/4 STEPID 失败 (reason={sid.get('fail_reason', '?')})"
+                    self.wizard_message = f"步骤 3/4 STEPID 失败/取消 (reason={sid.get('fail_reason', '?')})"
                     self.changed.emit()
 
     def _stop_on_feedback_loss(self, now: float) -> bool:
