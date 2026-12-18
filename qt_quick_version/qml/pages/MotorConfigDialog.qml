@@ -147,12 +147,23 @@ Dialog {
                 Layout.fillWidth: true
                 visible: dialog.controls.connected
                 spacing: 8
-                SectionCard {
+                Rectangle {
                     Layout.fillWidth: true
-                    title: "一键电机标定（1.死区 → 2.转向 → 3.PID辨识 → 4.应用并保存）"
+                    implicitHeight: wizardCardCol.implicitHeight + 16
+                    color: Theme.Theme.surface
+                    border.color: Theme.Theme.border
+                    border.width: 1
+                    radius: 6
                     ColumnLayout {
-                        Layout.fillWidth: true
+                        id: wizardCardCol
+                        anchors.fill: parent
+                        anchors.margins: 8
                         spacing: 6
+                        Label {
+                            text: "一键电机标定（1.死区 → 2.转向 → 3.PID辨识 → 4.应用并保存）"
+                            font.bold: true
+                            color: Theme.Theme.text
+                        }
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 6
