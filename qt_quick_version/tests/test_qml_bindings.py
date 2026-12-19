@@ -110,11 +110,11 @@ def test_theme_and_base_controls_use_soft_interaction_states():
     field = (QML / "components" / "ThemedTextField.qml").read_text(encoding="utf-8")
     metric = (QML / "components" / "MetricCard.qml").read_text(encoding="utf-8")
 
-    assert 'background: darkMode ? "#1B1F26" : "#EFF1F4"' in theme
-    assert 'surface: darkMode ? "#222731" : "#F7F8FA"' in theme
-    assert 'plotArea: darkMode ? "#181C22" : "#F4F6F8"' in theme
-    for token, color in (("borderHover", 'darkMode ? "#475266" : "#BDC5D1"'),
-                         ("surfaceHover", 'darkMode ? "#303846" : "#ECEFF3"'),
+    assert 'background: darkMode ? "#0C0D10" : "#EFF1F4"' in theme
+    assert 'surface: darkMode ? "#14161B" : "#F7F8FA"' in theme
+    assert 'plotArea: darkMode ? "#090A0D" : "#F4F6F8"' in theme
+    for token, color in (("borderHover", 'darkMode ? "#323744" : "#BDC5D1"'),
+                         ("surfaceHover", 'darkMode ? "#222630" : "#ECEFF3"'),
                          ("successSoft", 'darkMode ? "#142D27" : "#ECFDF5"'),
                          ("warningSoft", 'darkMode ? "#332915" : "#FFFBEB"'),
                          ("errorSoft", 'darkMode ? "#351C21" : "#FEF2F2"')):

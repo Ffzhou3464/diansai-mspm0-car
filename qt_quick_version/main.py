@@ -25,7 +25,7 @@ from models.serial_model import SerialModel
 
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 WORKSPACE = ROOT.parent
-PAGES = ("motor", "motion", "imu", "serial")
+PAGES = ("motor", "motion", "imu", "serial", "competition_h")
 LOCAL_APP_DATA = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "TraceLine"
 FROZEN = bool(getattr(sys, "frozen", False))
 PRIMARY_LOG_DIR = LOCAL_APP_DATA / "logs" if FROZEN else ROOT / "logs"
@@ -104,10 +104,8 @@ def run() -> int:
 
     window = engine.rootObjects()[0]
     app_runtime.attach_window(window)
-    if args.page != "motor" or app_runtime.lastTab == 0:
-        window.setProperty("currentTab", PAGES.index(args.page) if args.page != "motor" else app_runtime.lastTab)
-    else:
-        window.setProperty("currentTab", app_runtime.lastTab)
+    explicit_page = any(arg == "--page" or arg.startswith("--page=") for arg in sys.argv[1:])
+    window.setProperty("currentTab", PAGES.index(args.page) if explicit_page else app_runtime.lastTab)
 
     def _on_quit() -> None:
         serial_model.shutdown()

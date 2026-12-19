@@ -20,7 +20,7 @@ foreach ($test in $tests) {
         if ([System.IO.Path]::IsPathRooted($source)) { $args += $source }
         else { $args += (Join-Path $base $source) }
     }
-    $exe = Join-Path $env:TEMP ('mspm0_' + $test.Name + '_test.exe')
+    $exe = Join-Path $env:TEMP ('mspm0_dmx_' + $test.Name + '_test.exe')
     & gcc @args -lm -o $exe
     if ($LASTEXITCODE -ne 0) { throw "Compile failed: $($test.Name)" }
     & $exe

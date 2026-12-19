@@ -1,7 +1,6 @@
 """QML 可绑定的串口状态；UI 只按定时器批量取有界队列。"""
 from __future__ import annotations
 
-import codecs
 import os
 import time
 from pathlib import Path
@@ -36,7 +35,6 @@ def encode_payload(text: str, mode: str, ending: str) -> bytes:
 
 class SerialModel(QObject):
     changed = Signal()
-    displayText = Signal(str)
     notification = Signal(str)
     logCleanupChanged = Signal()
     uiSettingsChanged = Signal()
@@ -100,7 +98,6 @@ class SerialModel(QObject):
         self._demo_mode = demo_mode
         self._last_rate_time = time.monotonic()
         self._rate_bytes = 0
-        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="backslashreplace")
         self._timer = QTimer(self)
         # 串口仍在独立线程采集与落盘；GUI 每 16 ms 合并批量解析。
         self._timer.setInterval(16)
@@ -158,12 +155,13 @@ class SerialModel(QObject):
         if track_running and self._motor._track_seq != self._last_track_seq:
             self._last_track_seq = self._motor._track_seq
             trk = self._motor.track or {}
-            hdg = self._motor.heading or {}
+            imu_last = self._imu_model.history.last
+            gz_dps = float(imu_last.gz) if imu_last is not None else 0.0
             self._track_autotuner.record_sample(
                 trk.get('positionC', 0) / 100.0,
                 trk.get('diffCrpm', 0) / 100.0,
                 trk.get('lostMs', 0),
-                hdg.get('gzDps', 0.0) if isinstance(hdg, dict) else 0.0,
+                gz_dps,
                 trk.get('activeCount', 0),
             )
         if not track_running and self._track_was_running:
@@ -332,7 +330,6 @@ class SerialModel(QObject):
         self._connecting = True
         self._status_text = f"正在连接 {port}"
         self._last_error = ""
-        self._decoder.reset()
         self.changed.emit()
         self._worker.request_open(port, baud)
 

@@ -47,7 +47,7 @@ Rectangle {
                     font.family: Theme.Theme.fontBody
                     font.pixelSize: Theme.Theme.fontText
                     font.weight: isActive ? Font.DemiBold : Font.Normal
-                    color: isActive ? "#FFFFFF" : Theme.Theme.secondary
+                    color: isActive ? Theme.Theme.text : Theme.Theme.secondary
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                 }
@@ -56,6 +56,8 @@ Rectangle {
                     radius: Theme.Theme.radiusSmall - 2
                     color: isActive ? Theme.Theme.segmentActive
                                     : (parent.hovered ? Theme.Theme.surfaceHover : "transparent")
+                    border.width: isActive ? 1 : 0
+                    border.color: Theme.Theme.borderHover
                 }
             }
         }

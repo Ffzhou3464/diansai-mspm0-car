@@ -5,7 +5,7 @@ import "../theme" as Theme
 Rectangle {
     id: root
     property string title: ""
-    property int padding: Theme.Theme.spaceMd
+    property int padding: 14
     default property alias content: bodyColumn.data
 
     color: Theme.Theme.surface

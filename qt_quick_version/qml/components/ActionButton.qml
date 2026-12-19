@@ -36,7 +36,7 @@ Button {
                 return root.down || root.hovered ? Theme.Theme.accentHover : Theme.Theme.accent
             }
             if (root.variant === "danger") {
-                return root.down || root.hovered ? "#B91C1C" : Theme.Theme.error
+                return root.down || root.hovered ? "#DC2626" : "#B91C1C"
             }
             if (root.variant === "ghost") {
                 return root.hovered ? Theme.Theme.raised : "transparent"
