@@ -110,6 +110,7 @@ ColumnLayout {
             Layout.fillHeight: true
             plotSource: serialModel.motor
             plotData: serialModel.motor.plotAxes
+            axisLabel: "时间 / s     ·     速度 / cm/s"
         }
     }
 
@@ -122,6 +123,7 @@ ColumnLayout {
             Layout.fillHeight: true
             plotSource: serialModel.motor
             plotData: serialModel.motor.pwmPlotAxes
+            axisLabel: "时间 / s     ·     PWM / ‰"
             pwmPlot: true
         }
     }

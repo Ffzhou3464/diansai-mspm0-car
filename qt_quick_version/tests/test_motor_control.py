@@ -854,3 +854,21 @@ def test_apply_all_and_save_wizard_step4_fails_on_err(tmp_path):
         assert motor.wizardState == 'failed'
         assert motor._wizard_cmd_action == ''
         assert '步骤 4/4 失败' in motor.wizardMessage
+
+
+def test_apply_all_and_save_with_deadzone_serial_queue(tmp_path):
+    worker, motor = ready_link(tmp_path)
+    motor.applyAllAndSave(0.8, 25.0, 0.0, 600, 40.0, 3.27, 3.27, 75, 75, 80, 80)
+    assert motor.wizardState == 'running' and motor.wizardStep == 4
+    assert motor.pending is not None and motor.pending[1] == 'SETDZ'
+    assert b',SETDZ,75,75,80,80' in worker._motor_command[0]
+    reply(motor, 'SETDZ', 'OK,75,75,80,80')
+    assert motor.pending is not None and motor.pending[1] == 'SETPID'
+    assert b',SETPID,AB,' in worker._motor_command[0]
+    reply(motor, 'SETPID', 'OK,A,800,25000,0,600,1175,B,800,25000,0,600,1175')
+    assert motor.pending is not None and motor.pending[1] == 'SETFF'
+    reply(motor, 'SETFF', 'OK,3270,3270')
+    assert motor.pending is not None and motor.pending[1] == 'SAVE'
+    reply(motor, 'SAVE', 'OK,5,2')
+    assert motor.wizardState == 'done'
+    assert '步骤 4/4 完成' in motor.wizardMessage

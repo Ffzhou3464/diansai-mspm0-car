@@ -231,6 +231,9 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
     static uint32_t last_turn_probe_us;
     static uint32_t last_mpid_time_us;
     static bool have_mpid_time;
+    static uint32_t last_mpid_report_us;
+    static bool reported_running;
+    static bool have_mpid_report;
     MotorSpeedSample sample;
     const bool imu_valid = motion_imu_ready(now);
     if (!Motor_SpeedUpdate(now, &sample)) {
@@ -264,13 +267,23 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
     const bool duplicate_time_transition = have_mpid_time &&
         sample.speed.time_us == last_mpid_time_us &&
         (probe_state_changed || step_state_changed || turn_state_changed);
+    const bool run_state_changed = !have_mpid_report || sample.running != reported_running;
+    const bool immediate_mpid = probe_state_changed || step_state_changed ||
+                                turn_state_changed || run_state_changed;
+    const bool motor_active = sample.running || sample.duty_a != 0 || sample.duty_b != 0;
+    const uint32_t mpid_period_us = motor_active ? 20000U : 50000U;
+    const bool periodic_mpid = have_mpid_report &&
+        (uint32_t)(now - last_mpid_report_us) >= mpid_period_us;
     uint16_t length;
-    if (!duplicate_time_transition) {
+    if (!duplicate_time_transition && (immediate_mpid || periodic_mpid)) {
         length = Motor_SpeedFormatTelemetry(&sample, motor_sequence++, line, capacity);
         if (length != 0U && imu_tx_enqueue(&tx, false, line, length) == 0) {
             ++motor_frames_queued;
             last_mpid_time_us = sample.speed.time_us;
             have_mpid_time = true;
+            last_mpid_report_us = now;
+            reported_running = sample.running;
+            have_mpid_report = true;
         }
     }
     const bool heading_lost_transition = sample.heading_mode == MOTOR_HEADING_LOST &&
@@ -524,8 +537,8 @@ int main(void)
         uart_service();
         now = micros();
         if (motor_ready) motor_telemetry_service(now, line, sizeof line);
-        if (imu.ready && (uint32_t)(now - last_imu) >= 10000U) {
-            last_imu += ((uint32_t)(now - last_imu) / 10000U) * 10000U;
+        if (imu.ready && (uint32_t)(now - last_imu) >= 20000U) {
+            last_imu += ((uint32_t)(now - last_imu) / 20000U) * 20000U;
             uint16_t n = imu660rb_format_telemetry(&imu, sequence, line, sizeof line);
             if (n && imu_tx_enqueue(&tx, false, line, n) == 0) ++sequence;
         }

@@ -10,14 +10,14 @@ ColumnLayout {
 
     function syncFromBoard() {
         const pid = root.controls.pid
-        if (pid && pid.A && pid.A.length >= 3) {
-            kpField.text = (Number(pid.A[0]) / 1000.0).toFixed(3)
-            kiField.text = (Number(pid.A[1]) / 1000.0).toFixed(3)
+        if (pid && pid.length >= 3) {
+            kpField.text = (Number(pid[0]) / 1000.0).toFixed(3)
+            kiField.text = (Number(pid[1]) / 1000.0).toFixed(3)
         }
         const ff = root.controls.feedforward
         if (ff && ff.length >= 2) {
-            ffAField.text = Number(ff[0]).toFixed(2)
-            ffBField.text = Number(ff[1]).toFixed(2)
+            ffAField.text = (Number(ff[0]) / 1000.0).toFixed(2)
+            ffBField.text = (Number(ff[1]) / 1000.0).toFixed(2)
         }
         const dz = root.controls.deadzone
         if (dz && dz.length >= 4) {
@@ -25,6 +25,8 @@ ColumnLayout {
             dzBField.text = String(dz[2])
         }
     }
+
+    Component.onCompleted: root.syncFromBoard()
 
     Connections {
         target: serialModel.motorControl
@@ -102,7 +104,6 @@ ColumnLayout {
         onClicked: {
             const dzA = Number(dzAField.text || 50)
             const dzB = Number(dzBField.text || 50)
-            serialModel.motorControl.setDeadzone(dzA, dzA, dzB, dzB, false)
             serialModel.motorControl.applyAllAndSave(
                 Number(kpField.text || 0.8),
                 Number(kiField.text || 4.5),
@@ -110,7 +111,8 @@ ColumnLayout {
                 Number(advancedSection.dutyLimitValue || 600),
                 Number(advancedSection.speedLimitValue || 40),
                 Number(ffAField.text || 2.8),
-                Number(ffBField.text || 2.8)
+                Number(ffBField.text || 2.8),
+                dzA, dzA, dzB, dzB
             )
         }
     }

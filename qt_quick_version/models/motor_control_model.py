@@ -588,7 +588,9 @@ class MotorControlModel(QObject):
         self.changed.emit()
 
     @Slot(float, float, float, float, float, float, float)
-    def applyAllAndSave(self, kp, ki, kd, duty_limit, speed_limit_cm_s, ff_a, ff_b):
+    @Slot(float, float, float, float, float, float, float, int, int, int, int)
+    def applyAllAndSave(self, kp, ki, kd, duty_limit, speed_limit_cm_s, ff_a, ff_b,
+                        dz_af=-1, dz_ar=-1, dz_bf=-1, dz_br=-1):
         if not self.connected:
             self.wizard_state = 'failed'
             self.wizard_message = '串口未连接，无法应用并保存'
@@ -607,15 +609,25 @@ class MotorControlModel(QObject):
             self.wizard_message = '参数格式无效，请检查输入'
             self.bad_input()
             return
+        with_dz = dz_af >= 0 and dz_ar >= 0 and dz_bf >= 0 and dz_br >= 0
         self.pending = None
         self.flow.clear()
-        self.flow.append(('SETFF', (ff_a_i, ff_b_i)))
-        self.flow.append(('SAVE', ()))
+        pid_args = ('AB', kp_i, ki_i, kd_i, duty_i, max(100, rpm_limit_i))
         self.save_status = '正在应用 PID + 前馈并保存到 Flash...'
         self.wizard_state = 'running'
         self.wizard_step = 4
-        self.wizard_message = '步骤 4/4：正在串行下发 SETPID → SETFF → SAVE...'
-        self.issue('SETPID', ('AB', kp_i, ki_i, kd_i, duty_i, max(100, rpm_limit_i)))
+        if with_dz:
+            dz_args = tuple(max(0, min(1000, int(v))) for v in (dz_af, dz_ar, dz_bf, dz_br))
+            self.flow.append(('SETPID', pid_args))
+            self.flow.append(('SETFF', (ff_a_i, ff_b_i)))
+            self.flow.append(('SAVE', ()))
+            self.wizard_message = '步骤 4/4：正在串行下发 SETDZ → SETPID → SETFF → SAVE...'
+            self.issue('SETDZ', dz_args)
+        else:
+            self.flow.append(('SETFF', (ff_a_i, ff_b_i)))
+            self.flow.append(('SAVE', ()))
+            self.wizard_message = '步骤 4/4：正在串行下发 SETPID → SETFF → SAVE...'
+            self.issue('SETPID', pid_args)
         self.changed.emit()
 
     @Slot()

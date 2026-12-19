@@ -107,7 +107,7 @@ def test_offscreen_main_qml_loads_zero_warnings_and_clicks_work(tmp_path):
         assert tuning_btn is not None
         tuning_btn.clicked.emit()
         app.processEvents()
-        assert mc.pending is not None and mc.pending[1] == "SETPID"
+        assert mc.pending is not None and mc.pending[1] == "SETDZ"
         assert any(a == "SETFF" for a, _ in mc.flow)
         assert any(a == "SAVE" for a, _ in mc.flow)
 

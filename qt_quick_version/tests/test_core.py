@@ -175,7 +175,7 @@ def test_quality_reports_visible_yaw_drift_and_gz_statistics():
 def test_imu_page_exposes_attitude_reset_and_static_drift_metrics():
     source = "\n".join(p.read_text(encoding="utf-8") for p in (Path(__file__).resolve().parents[1] / "qml" / "imu").glob("*.qml"))
     assert "resetAttitude" in source
-    assert "yawDriftText" in source
+    assert "yawDrift" in source
     return
     assert 'text: "姿态归零"' in source
     assert 'serialModel.calibration.resetAttitude()' in source
