@@ -1,11 +1,11 @@
-# MSPM0G3507 电赛小车
+# 嘉立创·地猛星（MSPM0G3507 LQFP-48）电赛小车
 
-仓库是电赛小车固件与「咕咕嘎嘎」PySide6/Qt Quick 上位机的统一开发入口。
+本仓库为 **嘉立创·地猛星（MSPM0G3507 LQFP-48）版本** 归档与维护入口（后续天猛星 LQFP-64 将在独立仓库开发），包含固件源码与「TraceLine · 迹线」PySide6/Qt Quick 上位机。
 
 ## 项目结构
 
 - `firmware/`：CCS 工程、MSPM0G3507 主程序、IMU660RB、双路电机/编码器、`motion.h/.c` 运动任务与序列、`line_track.h/.c` 八路灰度循迹，以及主机测试和硬件文档。
-- `qt_quick_version/`：「咕咕嘎嘎」新版上位机，包含串口后端、状态模型、QML 与离线测试。主界面共 5 页：串口调试、IMU 监控、电机 PID、灰度循迹、综合测试。
+- `qt_quick_version/`：「TraceLine · 迹线」上位机，包含串口后端、状态模型、QML 与离线测试。主界面共 5 个工作区：**电机调参（电机与标定）**、**运动与循迹**、**IMU 监控（姿态与校准）**、**串口与灰度（串口与传感）**、**26电赛H题**。
 - 旧版 `上位机/串口监测助手/` 不属于新版运行入口。
 
 ## 文档导航
@@ -50,6 +50,12 @@ powershell -ExecutionPolicy Bypass -File .\firmware\hardware\IMU660RB\tools\buil
 3. 在真实比赛地面低速检查四向死区；再完成转向方向/角度校准，最后整定速度 PID。每步确认写入状态与回读参数。
 4. 先用低速 MOVE、TURN、TRACK 验证方向、急停、丢线和路口停车；再运行综合任务序列，检查每一步进度及错误原因。离线测试通过不等于实车动作已经验收。
 
-## 运行新版上位机
+## 运行与打包「TraceLine · 迹线」上位机
 
-详见 [`qt_quick_version/README.md`](qt_quick_version/README.md)。参数记忆保存在本机 `.user_profile.json`，不作为设备状态或仓库配置。
+详见 [`qt_quick_version/README.md`](qt_quick_version/README.md)。独立无黑框桌面端 `TraceLine.exe` 可通过 `.\qt_quick_version\tools\build_desktop.ps1` 构建（输出至 `dist\TraceLine\TraceLine.exe`）。参数记忆保存在本机 `.user_profile.json`，不作为设备状态或仓库配置。
+
+## 保留里程碑标签
+
+- `基础循迹`：MG370 1768CPR、Flash v2/GETFF/SETFF、一键电机标定、IMU660RB 稳态与基础灰度循迹跑通基线。
+- `ui-v1-linear-ash`：Linear Ash UI 全站重排完成基线。
+- `dimengxing-v1`：嘉立创·地猛星（MSPM0G3507 LQFP-48）最终归档与 26 电赛 H 题专用工作区完成基线。

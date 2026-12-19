@@ -1,6 +1,6 @@
-# 咕咕嘎嘎 · MSPM0 智能车控制台
+# TraceLine · 迹线 控制台
 
-新版 PySide6 + Qt Quick/QML 上位机，连接 MSPM0G3507 电赛车。默认串口 460800 baud、8N1。主界面包含串口调试、IMU 监控、电机 PID、灰度循迹、综合测试五页。
+PySide6 + Qt Quick/QML 上位机，连接 MSPM0G3507 电赛车。默认串口 460800 baud、8N1。主界面包含 5 个工作区：**电机调参（电机与标定）**、**运动与循迹**、**IMU 监控（姿态与校准）**、**串口与灰度（串口与传感）**、**26电赛H题**。
 
 ## 启动
 
@@ -12,7 +12,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe .\main.py
 ```
 
-依赖已安装后也可双击 `启动新版.bat`，或使用桌面「咕咕嘎嘎」快捷方式。
+依赖已安装后也可双击 `启动新版.bat`、运行 `.\tools\build_desktop.ps1` 构建独立 `dist\TraceLine\TraceLine.exe`，或使用桌面「TraceLine 迹线」快捷方式。
 
 ## 操作速查
 

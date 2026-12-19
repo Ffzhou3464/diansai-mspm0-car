@@ -14,20 +14,21 @@
 | `START` / `STOP` / `PING` | 启动、停止、保活 | START 要求反馈就绪且非零目标；保活超时会停机 |
 | `GETENC` / `SETENC` | SETENC: `cpr_a,cpr_b,invert_a,invert_b` | CPR 100..10000；反相标志 0/1；待机修改 |
 | `GETDZ` / `SETDZ` | SETDZ: `a_fwd,a_rev,b_fwd,b_rev` | 各死区必须低于 PWM duty limit；待机修改 |
-| `SAVE` / `GETSTORE` | 写入 / 查询电机参数 Flash 状态 | SAVE 在运动中拒绝；保持现有 12-word Flash 格式 |
+| `GETFF` / `SETFF` | SETFF: `kv_a_m,kv_b_m` | 前馈速度常数（定点 ×1000，范围 300..8000）；待机修改 |
+| `SAVE` / `GETSTORE` | 写入 / 查询电机参数 Flash 状态 | SAVE 在运动中拒绝；保持现有 14-word Flash v2 格式 |
 | `GETSPEED` | 读取速度快照 | 返回设备时间、采样间隔、编码器状态及两轮目标/原始/滤波速度 |
 | `PROBEDZ` | 自动四向死区探测 | IMU 未忙、速度环停机且反馈就绪；探测期间禁止调参/启动，STOP 可中止 |
 | `STEPID` | `base_delta,step_delta` | 阶跃辨识；无符号 16 位范围，需待机和反馈就绪 |
 | `PROBETURN` | 无附加字段 | 探测转向方向；要求 IMU/编码器与待机条件满足 |
 | `ODOMRESET` | 里程计归零 | 仅非电机/运动任务运行时接受 |
-| `MOVE` | `distance_mm,speed_cms` | 距离 -5000..5000 且非零；速度 5..120 cm/s |
+| `MOVE` | `distance_mm,speed_cms[,target_yaw_cdeg]` | 距离 -5000..5000 且非零；速度 5..120 cm/s；可选第 7 字段绝对航向 `-36000..36000` cdeg（需有效 IMU） |
 | `TURN` | `delta_cdeg,max_rpm` | 角度 ±36000 cdeg、绝对值至少 100 cdeg；10..150 RPM；需有效 IMU |
-| `TRACK` | `speed_cms,kp_c,kd_c,flags,lost_ms,stop_junctions` | 3..100、0..5000、0..2000、0..7、100..3000 ms、0..20；编码器与灰度新鲜度须就绪，和 IMU 校准互斥 |
+| `TRACK` | `speed_cms,kp_c,kd_c,flags,lost_ms,stop_junctions[,corner_advance_mm]` | 3..100、0..5000、0..2000、`flags` 0..31（拒绝 24）、100..3000 ms、0..20；可选第 11 字段直角前移 `0..200` mm（默认 70）；编码器与灰度新鲜度须就绪，和 IMU 校准互斥 |
 | `SEQCLEAR` | 清空待执行序列 | 序列/运动运行中拒绝 |
 | `SEQADD` | `type,...`，MOVE/TURN/TRACK/WAIT 参数同各自步骤 | 静态队列最多 8 步；复用原语范围校验；WAIT 50..3000 ms |
 | `SEQSTART` | 启动已配置序列 | 空队列、IMU 忙或编码器未就绪时拒绝；成功后进入运行态并需持续保活 |
 
-TRACK 的 flags：bit0 为高电平有效，bit1 为转向反相，bit2 为自适应 PID。SEQADD 字段分别为 `MOVE,distance_mm,speed_cms`、`TURN,delta_cdeg,max_rpm`、`TRACK,speed_cms,kp_c,kd_c,flags,lost_ms,stop_junctions`、`WAIT,duration_ms`。
+TRACK 的 flags：bit0 为高电平有效，bit1 为转向反相，bit2 为自适应 PID，bit3（8）为正方形直角 90° 转向模式，bit4（16）为操场跑道无直道模式（bit3 与 bit4 互斥，同时置位即 `flags & 24 == 24` 时拒绝）。SEQADD 字段分别为 `MOVE,distance_mm,speed_cms`、`TURN,delta_cdeg,max_rpm`、`TRACK,speed_cms,kp_c,kd_c,flags,lost_ms,stop_junctions[,corner_advance_mm]`、`WAIT,duration_ms`。
 
 MCTL 错误码：1 格式错误；2 协议版本不支持；3 请求 ID 过期/冲突；4 动作不支持；5 资源未就绪；6 参数范围错误；7 正在运行；8 IMU 校准占用；9 反馈未就绪；10 目标速度为零；11 Flash 擦除失败；12 Flash 编程失败；13 Flash 读取/ECC 错误；14 写后校验失败；15 未知 Flash 版本拒绝覆盖。
 
@@ -59,8 +60,8 @@ MCTL 错误码：1 格式错误；2 协议版本不支持；3 请求 ID 过期/�
 
 - **速度环与电机输出**：A/B 轮分别维护 PID 状态；四向死区分别补偿正反转，目标变化经过斜率限制；零速制动使用驱动器短接制动接口。运行、反馈、故障与保活状态通过 MPID/MCTL 对齐。
 - **直线航向保持**：有效 IMU 航向锁定后以偏航误差产生差速修正；航向模式与误差通过 MHD 报告。IMU 失锁会进入明确的停机状态。
-- **MOVE/TURN**：按距离或角度闭环，接近目标使用平方根减速并结合停止迟滞/静止确认，避免终点持续振荡；失败路径统一停机并恢复航向保持许可。
-- **TRACK**：八路传感器加权线位，路口进入/退出带时间迟滞，丢线有定时寻线及超时停车；自适应模式按偏心和速度调整差速增益、微分权重及基准速度，并优先保留差速后限制轮速。
+- **MOVE/TURN**：`MOVE` 支持 6 字段（沿当前航向）与 7 字段（指定绝对航向 `target_yaw_cdeg`），具备软起加速度斜坡（8 cm/s 起步、35 cm/s²）、沿目标航向投影进度与 Stanley 横向侧偏（CTE，纠偏限幅 ±15°）闭环、`±240 RPM/s` 差速限斜率；`TURN` 接近目标使用平方根减速并叠加 `±240 RPM/s` 限斜率及迟滞静止确认；失败路径统一停机并恢复航向保持许可。
+- **TRACK**：八路传感器加权线位，路口进入/退出带时间迟滞，丢线有定时寻线及超时停车；具备 `6 cm/s` 软起步与在线 `±240 RPM/s` / 丢线 `±480 RPM/s` 差速限斜率；支持 `TRACK_FLAG_RUNWAY_GAP`（跑道无直道 IMU 航向桥接）与 `TRACK_FLAG_CORNER_90`（L 形直角检测 + 可配 `corner_advance_mm` 前移 + 90° 平滑转向）。
 - **IMU 姿态**：加速度计 ±8 g 量程；静止提示和低角速率触发 ZUPT 零速锁定。接近重力模长且角速度较小时使用完整互补反馈和水平误差积分，动态时降低加速度反馈权重、暂停积分，减轻线加速度污染。
 
 ## 4. 参考源码
