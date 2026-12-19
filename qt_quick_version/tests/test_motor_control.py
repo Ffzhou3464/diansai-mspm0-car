@@ -816,3 +816,39 @@ def test_start_line_track_with_and_without_reset(tmp_path):
     motor.flow.clear()
     motor.startLineTrack(25, 1.2, 0.2, True, False, 500, 1, False, False)
     assert motor.pending is not None and motor.pending[1] == 'TRACK'
+
+
+def test_apply_all_and_save_wizard_step4_done(tmp_path):
+    _, motor = ready_link(tmp_path)
+    motor.applyAllAndSave(0.8, 25.0, 0.0, 600, 40.0, 3.27, 3.27)
+    assert motor.wizardState == 'running' and motor.wizardStep == 4
+    assert motor.pending is not None and motor.pending[1] == 'SETPID'
+    reply(motor, 'SETPID', 'OK,A,800,25000,0,600,1175,B,800,25000,0,600,1175')
+    assert motor.pending is not None and motor.pending[1] == 'SETFF'
+    reply(motor, 'SETFF', 'OK,3270,3270')
+    assert motor.pending is not None and motor.pending[1] == 'SAVE'
+    reply(motor, 'SAVE', 'OK,4,2')
+    assert motor.wizardState == 'done'
+    assert motor._wizard_cmd_action == ''
+    assert '步骤 4/4 完成' in motor.wizardMessage
+    # 完成后可再次启动标定向导
+    motor.startMotorCalibrationWizard(True, 40, 160)
+    assert motor.wizardState == 'running' and motor.wizardStep == 1
+
+
+def test_apply_all_and_save_wizard_step4_fails_on_err(tmp_path):
+    for fail_action in ('SETPID', 'SETFF', 'SAVE'):
+        _, motor = ready_link(tmp_path)
+        motor.applyAllAndSave(0.8, 25.0, 0.0, 600, 40.0, 3.27, 3.27)
+        if fail_action == 'SETPID':
+            reply(motor, 'SETPID', 'ERR,3')
+        elif fail_action == 'SETFF':
+            reply(motor, 'SETPID', 'OK,A,800,25000,0,600,1175,B,800,25000,0,600,1175')
+            reply(motor, 'SETFF', 'ERR,3')
+        else:
+            reply(motor, 'SETPID', 'OK,A,800,25000,0,600,1175,B,800,25000,0,600,1175')
+            reply(motor, 'SETFF', 'OK,3270,3270')
+            reply(motor, 'SAVE', 'ERR,7')
+        assert motor.wizardState == 'failed'
+        assert motor._wizard_cmd_action == ''
+        assert '步骤 4/4 失败' in motor.wizardMessage

@@ -1105,7 +1105,9 @@ class MotorControlModel(QObject):
                 self.flow.clear()
             self.restoring = False
             self.message = f'{action} · {ERRORS.get(code, "未知错误")}（{code}）'
-            if self.wizard_state == 'running' and action in ('PROBEDZ', 'SETDZ', 'PROBETURN', 'STEPID'):
+            if self.wizard_state == 'running' and action in (
+                'PROBEDZ', 'SETDZ', 'PROBETURN', 'STEPID', 'SETPID', 'SETFF', 'SAVE'
+            ):
                 self._wizard_cmd_action = ''
                 self.wizard_state = 'failed'
                 self.wizard_message = f'步骤 {self.wizard_step}/4 失败：{self.message}'
@@ -1172,6 +1174,10 @@ class MotorControlModel(QObject):
             self.save_status = f'已保存到板端 · Flash 记录 {sequence}'
             if state == 2:
                 self.save_status += ' · 已核对相同记录'
+            if self.wizard_state == 'running' and self.wizard_step == 4:
+                self._wizard_cmd_action = ''
+                self.wizard_state = 'done'
+                self.wizard_message = f'步骤 4/4 完成：{self.save_status}'
         elif action in ('SETPID', 'SETDZ', 'SETENC', 'SETFF') and self.store:
             self.store[1] = None
         if action == 'STOP' and (self.board['run'] or self.board['duty_a'] or self.board['duty_b']):
