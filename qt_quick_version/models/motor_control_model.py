@@ -414,9 +414,10 @@ class MotorControlModel(QObject):
     @Slot(int, float, float, bool, bool, int, int, bool)
     @Slot(int, float, float, bool, bool, int, int, bool, bool)
     @Slot(int, float, float, bool, bool, int, int, bool, bool, int)
+    @Slot(int, float, float, bool, bool, int, int, bool, bool, int, int)
     def startLineTrack(self, speed_cms, kp, kd, active_high, invert_steer,
                        lost_ms, stop_junctions, adaptive=False, reset_before_start=False,
-                       track_mode=0):
+                       track_mode=0, corner_advance_mm=70):
         if not self.view['canRunMotion']:
             return
         try:
@@ -425,16 +426,22 @@ class MotorControlModel(QObject):
                 raise ValueError('track range')
             if int(track_mode) not in (0, 1, 2):
                 raise ValueError('track mode')
+            adv = int(corner_advance_mm)
+            if not 0 <= adv <= 200:
+                raise ValueError('corner advance')
             kp_c = scaled(str(kp), 100, 0, 5000)
             kd_c = scaled(str(kd), 100, 0, 2000)
         except (DecimalException, ValueError):
-            self.bad_input('循迹参数超出范围：速度 3～100 cm/s、丢线超时 100～3000 ms、停车路口 0～20')
+            self.bad_input('循迹参数超出范围：速度 3～100 cm/s、丢线超时 100～3000 ms、停车路口 0～20、直角前移 0～200 mm')
             return
         mode_flag = 16 if int(track_mode) == 1 else (8 if int(track_mode) == 2 else 0)
         flags = ((1 if active_high else 0) | (2 if invert_steer else 0) |
                  (4 if adaptive else 0) | mode_flag)
         self.last_track_params = (float(speed_cms), float(kp), float(kd))
-        track_args = (speed_cms, kp_c, kd_c, flags, lost_ms, stop_junctions)
+        if adv == 70:
+            track_args = (speed_cms, kp_c, kd_c, flags, lost_ms, stop_junctions)
+        else:
+            track_args = (speed_cms, kp_c, kd_c, flags, lost_ms, stop_junctions, adv)
         if reset_before_start:
             if self.pending or self.flow:
                 self.flow.append(('ODOMRESET', ()))
@@ -501,7 +508,11 @@ class MotorControlModel(QObject):
                              (4 if adaptive else 0) | mode_flag)
                     lost_ms = integer(item.get('lostMs'), 100, 3000)
                     junctions = integer(item.get('stopJunctions'), 0, 20)
-                    args = ('TRACK', speed, kp, kd, flags, lost_ms, junctions)
+                    adv = integer(item.get('cornerAdvanceMm', 70), 0, 200)
+                    if adv == 70:
+                        args = ('TRACK', speed, kp, kd, flags, lost_ms, junctions)
+                    else:
+                        args = ('TRACK', speed, kp, kd, flags, lost_ms, junctions, adv)
                 else:
                     raise ValueError('sequence type')
                 commands.append(('SEQADD', args))

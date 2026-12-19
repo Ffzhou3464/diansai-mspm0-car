@@ -74,6 +74,7 @@ static TrackSubState track_sub_state;
 static float track_gap_target_yaw_deg, track_gap_start_dist_mm;
 static float track_gap_elapsed_ms, track_gap_reacquire_ms;
 static int8_t track_corner_sign;
+static float track_corner_advance_mm;
 static float track_corner_advance_start_mm, track_corner_start_yaw_deg;
 static float track_corner_target_yaw_deg, track_corner_turn_elapsed_ms;
 static float track_corner_cooldown_ms;
@@ -164,6 +165,7 @@ void Motion_Init(void)
     track_gap_target_yaw_deg = track_gap_start_dist_mm = 0.0f;
     track_gap_elapsed_ms = track_gap_reacquire_ms = 0.0f;
     track_corner_sign = 0;
+    track_corner_advance_mm = TRACK_CORNER_ADVANCE_MM;
     track_corner_advance_start_mm = track_corner_start_yaw_deg = 0.0f;
     track_corner_target_yaw_deg = track_corner_turn_elapsed_ms = 0.0f;
     track_corner_cooldown_ms = 0.0f;
@@ -231,7 +233,8 @@ static bool valid_sequence_step(const MotionSeqStep *step)
                step->track_kp_c <= 5000U && step->track_kd_c <= 2000U &&
                step->track_flags <= 31U && (step->track_flags & 24U) != 24U &&
                step->track_lost_ms >= 100U &&
-               step->track_lost_ms <= 3000U && step->stop_junctions <= 20U;
+               step->track_lost_ms <= 3000U && step->stop_junctions <= 20U &&
+               step->corner_advance_mm <= 200U;
     case SEQ_STEP_WAIT:
         return step->duration_ms >= 50U && step->duration_ms <= 3000U;
     default:
@@ -385,12 +388,20 @@ bool Motion_StartTurn(int32_t delta_cdeg, uint32_t max_rpm, uint32_t now_us,
 bool Motion_StartTrack(uint32_t speed_cms, uint32_t kp_c, uint32_t kd_c, uint32_t flags,
                        uint32_t lost_ms, uint32_t stop_junctions, uint32_t now_us)
 {
+    return Motion_StartTrackEx(speed_cms, kp_c, kd_c, flags, lost_ms, stop_junctions,
+                               (uint32_t)TRACK_CORNER_ADVANCE_MM, now_us);
+}
+
+bool Motion_StartTrackEx(uint32_t speed_cms, uint32_t kp_c, uint32_t kd_c, uint32_t flags,
+                         uint32_t lost_ms, uint32_t stop_junctions,
+                         uint32_t corner_advance_mm, uint32_t now_us)
+{
     MotorSpeedState state;
     MotorSpeedConfig config;
     if (speed_cms < 3U || speed_cms > 100U || kp_c > 5000U || kd_c > 2000U ||
         (flags & ~31U) != 0U || (flags & 24U) == 24U ||
         lost_ms < 100U || lost_ms > 3000U ||
-        stop_junctions > 20U || Motion_IsRunning() ||
+        stop_junctions > 20U || corner_advance_mm > 200U || Motion_IsRunning() ||
         !gray_is_fresh(now_us) ||
         !Motor_SpeedReadState(now_us, &state) || !Motor_SpeedReadConfig(&config) ||
         state.running || !state.feedback_ready ||
@@ -431,6 +442,7 @@ bool Motion_StartTrack(uint32_t speed_cms, uint32_t kp_c, uint32_t kd_c, uint32_
     track_gap_target_yaw_deg = track_gap_start_dist_mm = 0.0f;
     track_gap_elapsed_ms = track_gap_reacquire_ms = 0.0f;
     track_corner_sign = 0;
+    track_corner_advance_mm = (float)corner_advance_mm;
     track_corner_advance_start_mm = track_corner_start_yaw_deg = 0.0f;
     track_corner_target_yaw_deg = track_corner_turn_elapsed_ms = 0.0f;
     track_corner_cooldown_ms = TRACK_CORNER_COOLDOWN_MS;
@@ -459,9 +471,10 @@ static bool start_sequence_step(uint8_t index, uint32_t now_us)
                                  latest_motion_yaw_deg, latest_motion_losses,
                                  imu_is_fresh(now_us));
     case SEQ_STEP_TRACK:
-        return Motion_StartTrack(step->track_speed_cms, step->track_kp_c,
-                                 step->track_kd_c, step->track_flags,
-                                 step->track_lost_ms, step->stop_junctions, now_us);
+        return Motion_StartTrackEx(step->track_speed_cms, step->track_kp_c,
+                                   step->track_kd_c, step->track_flags,
+                                   step->track_lost_ms, step->stop_junctions,
+                                   step->corner_advance_mm, now_us);
     case SEQ_STEP_WAIT:
         if (!Motor_SpeedSetTargets(0.0f, 0.0f) || !start_drive(now_us)) {
             stop_drive();
@@ -839,7 +852,7 @@ static void update_track(const MotorSpeedSample *sample, float current_yaw_deg, 
 
     if (track_sub_state == TRACK_SUB_CORNER_ADVANCE) {
         const float adv_mm = fabsf(odometry.dist_mm - track_corner_advance_start_mm);
-        if (adv_mm >= TRACK_CORNER_ADVANCE_MM) {
+        if (adv_mm >= track_corner_advance_mm) {
             track_sub_state = TRACK_SUB_CORNER_TURN;
             track_corner_turn_elapsed_ms = 0.0f;
             track_corner_has_imu = imu_valid && isfinite(current_yaw_deg);
@@ -944,8 +957,21 @@ static void update_track(const MotorSpeedSample *sample, float current_yaw_deg, 
     track_corner_cooldown_ms = fminf(1000.0f, track_corner_cooldown_ms + dt_ms);
     if ((track_flags_cfg & TRACK_FLAG_CORNER_90) != 0U &&
         result.corner_dir != 0 && track_corner_cooldown_ms >= TRACK_CORNER_COOLDOWN_MS) {
-        track_sub_state = TRACK_SUB_CORNER_ADVANCE;
         track_corner_sign = result.corner_dir;
+        if (track_corner_advance_mm <= 0.0f) {
+            track_sub_state = TRACK_SUB_CORNER_TURN;
+            track_corner_turn_elapsed_ms = 0.0f;
+            track_corner_has_imu = imu_valid && isfinite(current_yaw_deg);
+            track_corner_start_yaw_deg = track_corner_has_imu ? current_yaw_deg : 0.0f;
+            const float yaw_dir = track_steer_sign * (track_heading_invert ? 1.0f : -1.0f);
+            track_corner_target_yaw_deg = wrap_deg_180(
+                track_corner_start_yaw_deg + (float)track_corner_sign * yaw_dir * 90.0f);
+            track_common_rpm = 0.0f;
+            apply_track_drive(0.0f, track_steer_sign * (float)track_corner_sign * 20.0f,
+                              TRACK_SLEW_ONLINE_RPM_S, dt_s);
+            return;
+        }
+        track_sub_state = TRACK_SUB_CORNER_ADVANCE;
         track_corner_advance_start_mm = odometry.dist_mm;
         const float adv_rpm = fminf(cms_to_rpm(fminf(track_speed_cms_cfg, 18.0f)),
                                     track_rpm_limit);

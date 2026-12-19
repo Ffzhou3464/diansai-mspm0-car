@@ -246,6 +246,20 @@ def test_track_modes_flags_and_profile_compat(tmp_path):
     legacy = store.loadProfile("旧配置")
     assert legacy["trackMode"] == 0 and legacy["track_mode"] == 0
 
-    store.saveProfile("正方形", {"trackSpeed": "20", "trackMode": 2})
+    store.saveProfile("正方形", {"trackSpeed": "20", "trackMode": 2, "cornerAdvanceMm": 45})
     sq = store.loadProfile("正方形")
     assert sq["trackMode"] == 2 and sq["track_mode"] == 2
+    assert sq["cornerAdvanceMm"] == 45 and sq["corner_advance_mm"] == 45
+    assert legacy["cornerAdvanceMm"] == 70 and legacy["corner_advance_mm"] == 70
+
+    # 自定义直角前移 45 mm / 0 mm 下发 11 字段 TRACK，201 被拒绝
+    sent.clear()
+    sm.motorControl.startLineTrack(25, 12.0, 1.0, True, False, 600, 0, False, False, 2, 45)
+    assert any(b",TRACK,25,1200,100,9,600,0,45\n" in p for p in sent), sent
+    _reply("TRACK", "OK,1,1,1,0,5800,5800,0,0,500")
+    sm.motorControl.stop()
+    _reply("STOP", "OK,1,0,1,0,2000,2000,0,0,500")
+
+    sent.clear()
+    sm.motorControl.startLineTrack(25, 12.0, 1.0, True, False, 600, 0, False, False, 2, 201)
+    assert not sent

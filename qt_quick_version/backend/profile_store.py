@@ -64,6 +64,15 @@ class ProfileStore(QObject):
                 mode = 0
             data["trackMode"] = mode
             data["track_mode"] = mode
+            raw_adv = data.get("cornerAdvanceMm", data.get("corner_advance_mm", 70))
+            try:
+                adv = int(raw_adv)
+            except (TypeError, ValueError):
+                adv = 70
+            if not 0 <= adv <= 200:
+                adv = 70
+            data["cornerAdvanceMm"] = adv
+            data["corner_advance_mm"] = adv
             return data
         except Exception:
             return {}

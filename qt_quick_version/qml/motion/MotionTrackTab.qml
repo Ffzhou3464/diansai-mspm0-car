@@ -25,7 +25,7 @@ ColumnLayout {
             trackActiveHigh.checked, trackInvertSteer.checked,
             Number(lostMs), Number(stopJunctions),
             trackAdaptive.checked, resetBeforeTrackCheck.checked,
-            root.trackMode
+            root.trackMode, Number(cornerAdvanceInput.text)
         )
     }
 
@@ -39,6 +39,7 @@ ColumnLayout {
             invertSteer: trackInvertSteer.checked,
             adaptive: trackAdaptive.checked,
             trackMode: root.trackMode,
+            cornerAdvanceMm: Number(cornerAdvanceInput.text),
             lostMs: Number(trackLostInput.text),
             stopJunctions: 1
         }
@@ -55,7 +56,9 @@ ColumnLayout {
             trackAdaptive: trackAdaptive.checked,
             activeHigh: trackActiveHigh.checked,
             trackMode: root.trackMode,
-            track_mode: root.trackMode
+            track_mode: root.trackMode,
+            cornerAdvanceMm: cornerAdvanceInput.text,
+            corner_advance_mm: Number(cornerAdvanceInput.text)
         }
     }
 
@@ -72,6 +75,10 @@ ColumnLayout {
         const loadedMode = data.trackMode !== undefined ? Number(data.trackMode) : (data.track_mode !== undefined ? Number(data.track_mode) : 0)
         root.trackMode = (loadedMode === 1 || loadedMode === 2) ? loadedMode : 0
         serialModel.saveUiSetting("trackMode", root.trackMode)
+        const loadedAdv = data.cornerAdvanceMm !== undefined ? Number(data.cornerAdvanceMm) : (data.corner_advance_mm !== undefined ? Number(data.corner_advance_mm) : 70)
+        const validAdv = (isFinite(loadedAdv) && loadedAdv >= 0 && loadedAdv <= 200) ? Math.round(loadedAdv) : 70
+        cornerAdvanceInput.text = String(validAdv)
+        serialModel.saveUiSetting("cornerAdvanceMm", cornerAdvanceInput.text)
     }
 
     spacing: Theme.Theme.spaceMd
@@ -197,6 +204,17 @@ ColumnLayout {
                 root.trackMode = idx
                 serialModel.saveUiSetting("trackMode", idx)
             }
+        }
+        Components.CompactField {
+            id: cornerAdvanceInput
+            objectName: "cornerAdvanceInput"
+            visible: root.trackMode === 2
+            label: "直角前移 (mm)"
+            text: String(serialModel.uiSettings.cornerAdvanceMm !== undefined ? serialModel.uiSettings.cornerAdvanceMm : "70")
+            fieldWidth: 60
+            validator: IntValidator { bottom: 0; top: 200 }
+            onTextEdited: serialModel.saveUiSetting("cornerAdvanceMm", text)
+            onAccepted: startTrackBtn.clicked()
         }
         Item { Layout.fillWidth: true }
     }

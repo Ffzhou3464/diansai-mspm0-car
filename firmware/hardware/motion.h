@@ -34,6 +34,7 @@ typedef struct {
     uint32_t track_flags;
     uint32_t track_lost_ms;
     uint32_t stop_junctions;
+    uint32_t corner_advance_mm;
     uint32_t duration_ms;
 } MotionSeqStep;
 
@@ -118,6 +119,9 @@ bool Motion_StartTurn(int32_t delta_cdeg, uint32_t max_rpm, uint32_t now_us,
                       float current_yaw_deg, uint32_t attitude_losses, bool imu_valid);
 bool Motion_StartTrack(uint32_t speed_cms, uint32_t kp_c, uint32_t kd_c, uint32_t flags,
                        uint32_t lost_ms, uint32_t stop_junctions, uint32_t now_us);
+bool Motion_StartTrackEx(uint32_t speed_cms, uint32_t kp_c, uint32_t kd_c, uint32_t flags,
+                         uint32_t lost_ms, uint32_t stop_junctions,
+                         uint32_t corner_advance_mm, uint32_t now_us);
 bool Motion_SeqClear(void);
 bool Motion_SeqAddStep(const MotionSeqStep *step);
 bool Motion_SeqStart(uint32_t now_us);

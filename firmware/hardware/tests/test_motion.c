@@ -777,6 +777,36 @@ static void test_track_square_corner_90_advance_turn_and_reacquire(void)
     Motion_Abort(MOTION_REASON_STOPPED);
 }
 
+static void test_track_custom_corner_advance_zero_and_range(void)
+{
+    setup();
+    Motion_SetGrayInput(0x18U, 0U, true);
+    assert(!Motion_StartTrackEx(25U, 1000U, 0U, 9U, 600U, 0U, 201U, 0U));
+
+    /* corner_advance_mm = 45：前移 245 脉冲(≈50.0mm >= 45mm)即进入 90° 转向。 */
+    assert(Motion_ResetOdometry(0.0f, true));
+    assert(Motion_StartTrackEx(25U, 1000U, 0U, 9U, 600U, 0U, 45U, 0U));
+    test_gray_bits = 0x70U;
+    sample(10000U, 10, 10, 0.0f, 0.0f, 0U, true);
+    sample(20000U, 10, 10, 0.0f, 0.0f, 0U, true);
+    test_gray_bits = 0U;
+    sample(30000U, 245, 245, 0.0f, 0.0f, 0U, true);
+    sample(40000U, 0, 0, 0.0f, 0.0f, 0U, true);
+    assert(Motion_IsRunning() && fabsf(target_a + target_b) < 0.01f && fabsf(target_a) > 0.5f);
+    Motion_Abort(MOTION_REASON_STOPPED);
+
+    /* corner_advance_mm = 0：跳过前移，检测到直角立刻进入 90° 转向。 */
+    setup();
+    Motion_SetGrayInput(0x18U, 0U, true);
+    assert(Motion_ResetOdometry(0.0f, true));
+    assert(Motion_StartTrackEx(25U, 1000U, 0U, 9U, 600U, 0U, 0U, 0U));
+    test_gray_bits = 0x70U;
+    sample(10000U, 10, 10, 0.0f, 0.0f, 0U, true);
+    sample(20000U, 10, 10, 0.0f, 0.0f, 0U, true);
+    assert(Motion_IsRunning() && fabsf(target_a + target_b) < 0.01f && fabsf(target_a) > 0.5f);
+    Motion_Abort(MOTION_REASON_STOPPED);
+}
+
 int main(void)
 {
     test_odometry_integrates_and_resets();
@@ -805,6 +835,7 @@ int main(void)
     test_wait_transition_faults_and_current_heading();
     test_track_runway_gap_straight_and_reacquire();
     test_track_square_corner_90_advance_turn_and_reacquire();
+    test_track_custom_corner_advance_zero_and_range();
     puts("motion host tests passed");
     return 0;
 }
