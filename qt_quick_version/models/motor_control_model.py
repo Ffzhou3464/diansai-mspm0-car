@@ -615,7 +615,7 @@ class MotorControlModel(QObject):
         self.wizard_state = 'running'
         self.wizard_step = 4
         self.wizard_message = '步骤 4/4：正在串行下发 SETPID → SETFF → SAVE...'
-        self.issue('SETPID', (kp_i, ki_i, kd_i, duty_i, max(100, rpm_limit_i)))
+        self.issue('SETPID', ('AB', kp_i, ki_i, kd_i, duty_i, max(100, rpm_limit_i)))
         self.changed.emit()
 
     @Slot()
