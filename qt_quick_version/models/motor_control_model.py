@@ -817,6 +817,8 @@ class MotorControlModel(QObject):
             steps.append(('SETDZ', final_deadzone))
         if 'encoder' in config:
             steps.append(('SETENC', config['encoder']))
+        if 'feedforward' in config and self.ff_supported is not False:
+            steps.append(('SETFF', tuple(config['feedforward'])))
         steps.append(('TARGET', targets))
         self.restoring = True
         self.save_status = ''
@@ -1255,7 +1257,7 @@ class MotorControlModel(QObject):
         if self.ff_sync_complete:
             self.message = self.ff_sync_message
             self.ff_sync_complete = False
-        if action in ('SETPID', 'SETENC', 'SETDZ', 'TARGET') and not self.restoring:
+        if action in ('SETPID', 'SETENC', 'SETDZ', 'SETFF', 'TARGET') and not self.restoring:
             config = self.local_config()
             if action == 'SETPID':
                 config.pop('pid', None)
@@ -1268,6 +1270,8 @@ class MotorControlModel(QObject):
                     self.wizard_step = 2
                     self.wizard_message = '步骤 2/4：正在探测左右转向...'
                     self.flow.append(('PROBETURN', ()))
+            elif action == 'SETFF' and self.ff:
+                config['feedforward'] = list(self.ff)
             else:
                 config['targets'] = [self.board['a'], self.board['b']]
             self.save_config(config)

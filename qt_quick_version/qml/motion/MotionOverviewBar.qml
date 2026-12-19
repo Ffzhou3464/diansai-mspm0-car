@@ -38,18 +38,23 @@ ColumnLayout {
 
             RowLayout {
                 Layout.fillWidth: true
-                spacing: Theme.Theme.spaceLg
+                spacing: 24
                 ColumnLayout {
+                    Layout.minimumWidth: 108
                     spacing: 2
                     Text { text: "累计里程"; color: Theme.Theme.secondary; font.family: Theme.Theme.fontBody; font.pixelSize: Theme.Theme.fontCaption }
                     Text { text: root.distanceValue + " cm"; color: Theme.Theme.text; font.family: Theme.Theme.fontMono; font.pixelSize: Theme.Theme.fontKpi; font.weight: Font.DemiBold }
                 }
+                Rectangle { width: 1; Layout.preferredHeight: 32; Layout.alignment: Qt.AlignVCenter; color: Theme.Theme.border }
                 ColumnLayout {
+                    Layout.minimumWidth: 140
                     spacing: 2
                     Text { text: "平面坐标 (X / Y)"; color: Theme.Theme.secondary; font.family: Theme.Theme.fontBody; font.pixelSize: Theme.Theme.fontCaption }
                     Text { text: root.xValue + " / " + root.yValue + " cm"; color: Theme.Theme.text; font.family: Theme.Theme.fontMono; font.pixelSize: Theme.Theme.fontSection; font.weight: Font.DemiBold }
                 }
+                Rectangle { width: 1; Layout.preferredHeight: 32; Layout.alignment: Qt.AlignVCenter; color: Theme.Theme.border }
                 ColumnLayout {
+                    Layout.minimumWidth: 112
                     spacing: 2
                     Text { text: "IMU 航向 Yaw"; color: Theme.Theme.secondary; font.family: Theme.Theme.fontBody; font.pixelSize: Theme.Theme.fontCaption }
                     Text { text: root.yawValue + " °"; color: Theme.Theme.text; font.family: Theme.Theme.fontMono; font.pixelSize: Theme.Theme.fontKpi; font.weight: Font.DemiBold }

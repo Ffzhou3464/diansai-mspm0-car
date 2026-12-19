@@ -31,8 +31,8 @@ ColumnLayout {
             Text {
                 objectName: "grayscaleStateText"
                 text: "状态：" + (root.snapshot.trackState || "待机")
-                      + " · 线位：" + (root.snapshot.positionText || "—")
-                      + " · 掩码：" + (root.snapshot.maskText || "0x00")
+                      + " · 线位：" + (root.snapshot.linePosition || "—")
+                      + " · 掩码：" + (root.snapshot.maskText || "—")
                 color: Theme.Theme.secondary
                 font.family: Theme.Theme.fontMono
                 font.pixelSize: Theme.Theme.fontCaption
@@ -105,7 +105,7 @@ ColumnLayout {
             border.color: Theme.Theme.border
 
             Rectangle {
-                readonly property real pos: root.snapshot.position != null ? Number(root.snapshot.position) : 0.0
+                readonly property real pos: root.snapshot.linePositionValue != null ? Number(root.snapshot.linePositionValue) : 0.0
                 readonly property real norm: Math.min(1.0, Math.max(0.0, (pos + 3.5) / 7.0))
                 width: 14
                 height: 14

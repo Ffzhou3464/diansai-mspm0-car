@@ -778,6 +778,7 @@ class MotorModel(QObject):
             return f'{value / 100:+.2f}°'
 
         data = dict(received=self.received, lost=self.lost, invalid=self.invalid,
+                    hasPlotData=bool(self.rows),
                     boardDropped=str(self.stats[3]) if self.stats else '—', scale=self.scale,
                     headingMode=heading_mode,
                     headingState=HEADING[heading_mode] if heading_mode >= 0 else '等待航向状态',

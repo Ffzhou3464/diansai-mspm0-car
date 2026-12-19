@@ -152,6 +152,17 @@ class ImuModel(QObject):
             return "数据超时"
         return "姿态有效"
 
+    @Property(bool, notify=changed)
+    def ready(self) -> bool:
+        frame = self.history.last
+        return bool(
+            not self._awaiting
+            and frame is not None
+            and frame.calibrated
+            and frame.valid
+            and not self._stale_notified
+        )
+
     @Property(str, notify=changed)
     def statusText(self) -> str:
         if self._demo:

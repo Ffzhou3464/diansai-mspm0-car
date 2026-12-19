@@ -74,25 +74,29 @@ Components.SurfaceCard {
             label: "ZSCALE"
             text: "1.0000"
             fieldWidth: 74
+            Connections {
+                target: serialModel.calibration
+                function onChanged() {
+                    const zs = serialModel.calibration.status.zScale
+                    if (zs && !zscaleField.activeFocus) zscaleField.text = String(zs)
+                }
+            }
         }
 
         Components.ActionButton {
             objectName: "imuReadZScaleButton"
             text: "读取"
             variant: "ghost"
-            enabled: serialModel.connected
-            onClicked: serialModel.send("ICAL,GET_ZSCALE,1", "UTF-8", "LF")
+            enabled: serialModel.calibration.status.canQuery
+            onClicked: serialModel.calibration.getZScale()
         }
 
         Components.ActionButton {
             objectName: "imuWriteZScaleButton"
             text: "写入"
             variant: "secondary"
-            enabled: serialModel.connected
-            onClicked: {
-                const scaled = Math.round(Math.min(2.0, Math.max(0.5, Number(zscaleField.text || 1.0))) * 10000)
-                serialModel.send("ICAL,SET_ZSCALE,2," + scaled, "UTF-8", "LF")
-            }
+            enabled: serialModel.calibration.status.canQuery
+            onClicked: serialModel.calibration.setZScale(String(zscaleField.text || "1.0000"))
         }
     }
 }

@@ -104,15 +104,18 @@ ColumnLayout {
         onClicked: {
             const dzA = Number(dzAField.text || 50)
             const dzB = Number(dzBField.text || 50)
+            const boardDz = root.controls.deadzone
+            const dzARev = (boardDz && boardDz.length >= 4) ? Number(boardDz[1]) : dzA
+            const dzBRev = (boardDz && boardDz.length >= 4) ? Number(boardDz[3]) : dzB
             serialModel.motorControl.applyAllAndSave(
                 Number(kpField.text || 0.8),
                 Number(kiField.text || 4.5),
                 Number(advancedSection.kdValue || 0.0),
                 Number(advancedSection.dutyLimitValue || 600),
-                Number(advancedSection.speedLimitValue || 40),
+                Number(advancedSection.speedLimitValue || 120),
                 Number(ffAField.text || 2.8),
                 Number(ffBField.text || 2.8),
-                dzA, dzA, dzB, dzB
+                dzA, dzARev, dzB, dzBRev
             )
         }
     }

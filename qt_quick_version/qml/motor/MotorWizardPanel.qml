@@ -85,7 +85,7 @@ ColumnLayout {
                     const ffB = mB.kv > 0 ? Math.min(8.0, Math.max(0.3, Number(mB.kv))) : 2.8
                     serialModel.motorControl.applyAllAndSave(
                         Number(rec.kp), Number(rec.ki), Number(rec.kd),
-                        600.0, 40.0, ffA, ffB
+                        600.0, 120.0, ffA, ffB
                     )
                 } else {
                     serialModel.motorControl.startMotorCalibrationWizard(pauseSwitch.checked, 40, 160)
@@ -180,9 +180,14 @@ ColumnLayout {
 
     Text {
         visible: (root.summary.closedLoopHistory || []).length > 0
-        text: "最近闭环阶跃：" + ((root.summary.closedLoopHistory || [])[0] ? String((root.summary.closedLoopHistory || [])[0].summary || "") : "")
+        text: {
+            const entry = (root.summary.closedLoopHistory || [])[0]
+            if (!entry) return ""
+            return "最近闭环阶跃：" + (entry.channel || "") + " " + (entry.diagnosis || "")
+                   + " · 上升 " + (entry.riseText || "—") + " · 调节 " + (entry.settlingText || "—")
+        }
         color: Theme.Theme.secondary
-        font.family: Theme.Theme.fontCaption
+        font.family: Theme.Theme.fontBody
         font.pixelSize: Theme.Theme.fontCaption
         wrapMode: Text.WordWrap
         Layout.fillWidth: true

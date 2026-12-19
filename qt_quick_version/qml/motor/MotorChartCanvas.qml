@@ -32,7 +32,7 @@ ColumnLayout {
                         font.pixelSize: Theme.Theme.fontCaption
                     }
                     Text {
-                        text: root.summary.a !== undefined ? Number(root.summary.a).toFixed(1) + " cm/s" : "-- cm/s"
+                        text: isFinite(Number(root.summary.a)) ? Number(root.summary.a).toFixed(1) + " cm/s" : "-- cm/s"
                         color: Theme.Theme.text
                         font.family: Theme.Theme.fontMono
                         font.pixelSize: Theme.Theme.fontKpi
@@ -43,7 +43,7 @@ ColumnLayout {
                 ColumnLayout {
                     spacing: 2
                     Text {
-                        text: "目标: " + (root.summary.targetA !== undefined ? Number(root.summary.targetA).toFixed(1) : "--")
+                        text: "目标: " + (isFinite(Number(root.summary.targetA)) ? Number(root.summary.targetA).toFixed(1) : "--")
                         color: Theme.Theme.secondary
                         font.family: Theme.Theme.fontMono
                         font.pixelSize: Theme.Theme.fontCaption
@@ -74,7 +74,7 @@ ColumnLayout {
                         font.pixelSize: Theme.Theme.fontCaption
                     }
                     Text {
-                        text: root.summary.b !== undefined ? Number(root.summary.b).toFixed(1) + " cm/s" : "-- cm/s"
+                        text: isFinite(Number(root.summary.b)) ? Number(root.summary.b).toFixed(1) + " cm/s" : "-- cm/s"
                         color: Theme.Theme.text
                         font.family: Theme.Theme.fontMono
                         font.pixelSize: Theme.Theme.fontKpi
@@ -85,7 +85,7 @@ ColumnLayout {
                 ColumnLayout {
                     spacing: 2
                     Text {
-                        text: "目标: " + (root.summary.targetB !== undefined ? Number(root.summary.targetB).toFixed(1) : "--")
+                        text: "目标: " + (isFinite(Number(root.summary.targetB)) ? Number(root.summary.targetB).toFixed(1) : "--")
                         color: Theme.Theme.secondary
                         font.family: Theme.Theme.fontMono
                         font.pixelSize: Theme.Theme.fontCaption
@@ -122,9 +122,10 @@ ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
             plotSource: serialModel.motor
-            plotData: serialModel.motor.pwmPlotAxes
+            plotData: serialModel.motor.plotAxes
             axisLabel: "时间 / s     ·     PWM / ‰"
             pwmPlot: true
+            externalPlot: true
         }
     }
 }

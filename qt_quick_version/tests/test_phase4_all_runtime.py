@@ -81,15 +81,22 @@ def test_phase4_imu_serial_grayscale_offscreen_runtime(tmp_path):
         sm._worker.request_send = lambda payload: sent.append(payload)
         sm._on_connection_changed(True, "已连接", str(tmp_path))
         sm._calibration.connection(True, "COM16")
+        sm._calibration.receive(f"ICAL,STATUS,{sm._calibration.pending[0]},IDLE,1,1,0,0,24960,0,0", 0.0)
         app.processEvents()
 
         _find_child(win, "imuReadZScaleButton").clicked.emit()
+        get_rid = sm._calibration.pending[0]
+        sm._calibration.receive(f"ICAL,ZSCALE,{get_rid},10250", 0.0)
         _find_child(win, "imuWriteZScaleButton").clicked.emit()
+        set_rid = sm._calibration.pending[0]
+        sm._calibration.receive(f"ICAL,ACK,{set_rid},SET_ZSCALE,ACCEPTED", 0.0)
         _find_child(win, "imuPauseButton").clicked.emit()
         _find_child(win, "imuClearButton").clicked.emit()
         app.processEvents()
-        assert any(b"ICAL,GET_ZSCALE,1" in p for p in sent)
-        assert any(b"ICAL,SET_ZSCALE,2,10000" in p for p in sent)
+        assert any(f"ICAL,GET_ZSCALE,{get_rid}".encode("ascii") in p for p in sent)
+        assert any(f"ICAL,SET_ZSCALE,{set_rid},10250".encode("ascii") in p for p in sent)
+        assert set_rid > get_rid
+        assert sm._calibration.status["zScale"] == "1.0250"
 
         # 2. 第 3 页「串口与传感」（直展灰度详情，无串口文本刷屏页）
         _find_child(win, "navTab_3").click()

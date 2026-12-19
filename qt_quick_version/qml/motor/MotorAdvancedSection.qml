@@ -11,6 +11,30 @@ ColumnLayout {
     property alias dutyLimitValue: dutyField.text
     property alias speedLimitValue: speedField.text
 
+    function syncFromBoard() {
+        const pid = root.controls.pid
+        if (pid && pid.length >= 5) {
+            if (!kdField.activeFocus) kdField.text = (Number(pid[2]) / 1000.0).toFixed(3)
+            if (!dutyField.activeFocus) dutyField.text = String(pid[3])
+            if (!speedField.activeFocus) {
+                const cmPerS = (Number(pid[4]) / 100.0) * (Math.PI * 65.0 / 600.0)
+                if (isFinite(cmPerS) && cmPerS > 0) speedField.text = cmPerS.toFixed(0)
+            }
+        }
+        const enc = root.controls.encoder
+        if (enc && enc.length >= 4) {
+            if (!cprField.activeFocus) cprField.text = String(enc[0])
+            invertACheck.checked = Boolean(enc[2])
+            invertBCheck.checked = Boolean(enc[3])
+        }
+    }
+
+    Component.onCompleted: root.syncFromBoard()
+    Connections {
+        target: serialModel.motorControl
+        function onChanged() { root.syncFromBoard() }
+    }
+
     spacing: Theme.Theme.spaceSm
 
     RowLayout {
@@ -40,7 +64,7 @@ ColumnLayout {
             id: speedField
             objectName: "advSpeedLimitField"
             label: "速度上限"
-            text: "40"
+            text: "120"
             fieldWidth: 72
         }
         Item { Layout.fillWidth: true }
@@ -93,8 +117,8 @@ ColumnLayout {
             variant: "ghost"
             enabled: root.controls.canEdit
             onClicked: serialModel.motorControl.setEncoder(
-                Number(cprField.text || 1768),
-                Number(cprField.text || 1768),
+                String(cprField.text || "1768"),
+                String(cprField.text || "1768"),
                 invertACheck.checked,
                 invertBCheck.checked,
                 false

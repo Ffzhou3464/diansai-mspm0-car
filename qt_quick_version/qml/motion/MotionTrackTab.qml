@@ -15,18 +15,15 @@ ColumnLayout {
 
     function startTrack(speedCms, kp, kd, lostMs, stopJunctions) {
         if (resetBeforeTrackCheck.checked) {
-            if (imuModel.ready) {
-                serialModel.calibration.resetAttitude()
-            }
             root.clearTrajectoryRequested(true)
+            serialModel.resetAttitudeAndStartLineTrack(Number(speedCms), Number(kp), Number(kd),
+                trackActiveHigh.checked, trackInvertSteer.checked, Number(lostMs), Number(stopJunctions),
+                trackAdaptive.checked, root.trackMode, Number(cornerAdvanceInput.text))
+            return
         }
-        serialModel.motorControl.startLineTrack(
-            Number(speedCms), Number(kp), Number(kd),
-            trackActiveHigh.checked, trackInvertSteer.checked,
-            Number(lostMs), Number(stopJunctions),
-            trackAdaptive.checked, resetBeforeTrackCheck.checked,
-            root.trackMode, Number(cornerAdvanceInput.text)
-        )
+        serialModel.motorControl.startLineTrack(Number(speedCms), Number(kp), Number(kd),
+            trackActiveHigh.checked, trackInvertSteer.checked, Number(lostMs), Number(stopJunctions),
+            trackAdaptive.checked, false, root.trackMode, Number(cornerAdvanceInput.text))
     }
 
     function currentTrackStep() {

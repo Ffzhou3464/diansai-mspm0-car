@@ -296,8 +296,13 @@ class SerialWorker(QThread):
                 xonxoff=False,
             )
             self._serial = connection
-            path, self._jsonl, self._raw = self._create_log_files()
-            self._log_path = str(path)
+            try:
+                path, self._jsonl, self._raw = self._create_log_files()
+                self._log_path = str(path)
+            except OSError as log_exc:
+                path, self._jsonl, self._raw = None, None, None
+                self._log_path = ""
+                self.errorOccurred.emit(f"日志目录不可写，仅保持串口连接：{log_exc}")
             self._control_lines = ControlLines()
             self._last_motor_write_completed_at = 0.0
             self._last_flush_at = time.monotonic()

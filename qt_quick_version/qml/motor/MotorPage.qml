@@ -75,7 +75,7 @@ Item {
 
         Rectangle {
             Layout.fillWidth: true
-            visible: Boolean(page.controls.cprMismatchWarning)
+            visible: Boolean(page.controls.encoderCprMismatch)
             implicitHeight: 32
             radius: Theme.Theme.radiusSmall
             color: Theme.Theme.warningSoft
@@ -85,7 +85,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.left: parent.left
                 anchors.leftMargin: 10
-                text: String(page.controls.cprMismatchWarning || "")
+                text: String(page.controls.encoderCprStatus || "")
                 color: Theme.Theme.warning
                 font.family: Theme.Theme.fontBody
                 font.pixelSize: Theme.Theme.fontCaption

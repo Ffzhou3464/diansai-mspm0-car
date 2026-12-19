@@ -25,7 +25,8 @@ class GrayscaleModel(QObject):
 
     def _line_state(self, channels: list[int], live: bool) -> dict[str, object]:
         if not live:
-            return dict(activeCount="—", linePosition="—", linePositionValue=None,
+            return dict(activeCount="—", linePosition="—", positionText="—",
+                        maskText="—", linePositionValue=None,
                         trackState="等待有效帧", hitChannels=[])
         hits = [index for index, value in enumerate(channels)
                 if (value == 1) == self._active_high]
@@ -34,8 +35,12 @@ class GrayscaleModel(QObject):
                     if count else None)
         state = ('丢线' if count == 0 else '全黑 / 路口' if count >= 6 else
                  '居中' if abs(position) <= 0.5 else '偏左' if position < -0.5 else '偏右')
+        pos_text = f"{position:+.2f}" if position is not None else "—"
+        mask_text = "".join("1" if value == 1 else "0" for value in channels)
         return dict(activeCount=count,
-                    linePosition=f"{position:+.2f}" if position is not None else "—",
+                    linePosition=pos_text,
+                    positionText=pos_text,
+                    maskText=mask_text,
                     linePositionValue=position, trackState=state, hitChannels=hits)
 
     @Property("QVariantMap", notify=changed)

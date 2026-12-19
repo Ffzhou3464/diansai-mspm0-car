@@ -27,7 +27,14 @@ ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 WORKSPACE = ROOT.parent
 PAGES = ("motor", "motion", "imu", "serial")
 LOCAL_APP_DATA = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "TraceLine"
-LOG_DIRECTORIES = (ROOT / "logs", WORKSPACE / "串口监测助手" / "logs", LOCAL_APP_DATA / "logs")
+FROZEN = bool(getattr(sys, "frozen", False))
+PRIMARY_LOG_DIR = LOCAL_APP_DATA / "logs" if FROZEN else ROOT / "logs"
+PROFILE_PATH = LOCAL_APP_DATA / ".user_profile.json" if FROZEN else ROOT / ".user_profile.json"
+LOG_DIRECTORIES = (
+    (PRIMARY_LOG_DIR,)
+    if FROZEN
+    else (ROOT / "logs", WORKSPACE / "串口监测助手" / "logs", LOCAL_APP_DATA / "logs")
+)
 
 
 def _set_windows_app_id() -> None:
@@ -79,6 +86,7 @@ def run() -> int:
         LOG_DIRECTORIES[0],
         demo_mode=args.preview,
         additional_log_directories=LOG_DIRECTORIES[1:],
+        profile_path=PROFILE_PATH,
     )
     engine.rootContext().setContextProperty("AppFonts", fonts)
     engine.rootContext().setContextProperty("appRuntime", app_runtime)

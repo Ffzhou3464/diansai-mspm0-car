@@ -39,6 +39,7 @@ class SerialModel(QObject):
     displayText = Signal(str)
     notification = Signal(str)
     logCleanupChanged = Signal()
+    uiSettingsChanged = Signal()
 
     BAUD_OPTIONS = ("9600", "57600", "115200", "230400", "460800")
 
@@ -49,6 +50,7 @@ class SerialModel(QObject):
         *,
         demo_mode: bool = False,
         additional_log_directories: tuple[Path, ...] = (),
+        profile_path: Path | None = None,
     ) -> None:
         super().__init__()
         self._imu_model = imu_model
@@ -57,7 +59,7 @@ class SerialModel(QObject):
         self._last_turn_probe_done_revision = self._motor.turn_probe_done_revision
         self._last_motor_session_revision = self._motor.session_revision
         self._grayscale = GrayscaleModel()
-        self._ui_settings = UiSettings(log_directory.parent / ".user_profile.json")
+        self._ui_settings = UiSettings(profile_path if profile_path is not None else log_directory.parent / ".user_profile.json")
         self._grayscale.setActiveHigh(bool(self._ui_settings.values["activeHigh"]))
         self._worker = SerialWorker(log_directory, additional_log_directories=additional_log_directories)
         self._motor_control = MotorControlModel(self._worker)
@@ -72,7 +74,9 @@ class SerialModel(QObject):
         self._motor_control.stepIdIssued.connect(self._motor.note_step_id)
         self._worker.motorControlReceived.connect(self._motor_control.receive)
         self._calibration = CalibrationModel(self._worker)
+        self._pending_after_reset: tuple[object, ...] | None = None
         self._worker.controlReceived.connect(self._calibration.receive)
+        self._calibration.changed.connect(self._on_calibration_changed)
         self._worker.connectionChanged.connect(self._on_connection_changed)
         self._worker.errorOccurred.connect(self._on_worker_error)
         self._worker.writeCompleted.connect(self._on_write_completed)
@@ -114,7 +118,7 @@ class SerialModel(QObject):
     def ports(self) -> list[str]:
         return self._ports
 
-    @Property("QVariantMap", constant=True)
+    @Property("QVariantMap", notify=uiSettingsChanged)
     def uiSettings(self) -> dict[str, object]:
         return dict(self._ui_settings.values)
 
@@ -276,6 +280,33 @@ class SerialModel(QObject):
     @Slot(str, "QVariant")
     def saveUiSetting(self, key: str, value: object) -> None:
         self._ui_settings.set(key, value)
+        self.uiSettingsChanged.emit()
+
+    @Slot(int, float, float, bool, bool, int, int, bool, int, int)
+    def resetAttitudeAndStartLineTrack(
+        self, speed_cms: int, kp: float, kd: float, active_high: bool, invert_steer: bool,
+        lost_ms: int, stop_junctions: int, adaptive: bool, track_mode: int, corner_advance_mm: int,
+    ) -> None:
+        args = (speed_cms, kp, kd, active_high, invert_steer, lost_ms, stop_junctions, adaptive, True, track_mode, corner_advance_mm)
+        if self._imu_model.ready and self._calibration.status.get("canQuery"):
+            self._pending_after_reset = ("track", args, time.monotonic())
+            self._calibration.resetAttitude()
+        else:
+            self._motor_control.startLineTrack(*args)
+
+    def _on_calibration_changed(self) -> None:
+        pending = self._pending_after_reset
+        if pending is None:
+            return
+        kind, args, started_at = pending
+        state = self._calibration.status.get("state", "")
+        if self._calibration.pending is not None:
+            return
+        self._pending_after_reset = None
+        if state == "姿态已归零" and kind == "track":
+            self._motor_control.startLineTrack(*args)
+        elif time.monotonic() - started_at >= 1.0 or state in ("请求被拒绝", "结果未知"):
+            self.notification.emit(f"姿态归零未完成（{state}），已取消启动")
 
     @Slot(int)
     def setBaudRate(self, baud: int) -> None:
@@ -425,6 +456,7 @@ class SerialModel(QObject):
             self._rx_rate = self._rate_bytes / elapsed
             self._rate_bytes = 0
             self._last_rate_time = now
+            self._imu_model.refreshStatus()
             self.changed.emit()
 
     @Slot(bool, str, str)

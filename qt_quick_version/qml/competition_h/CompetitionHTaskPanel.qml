@@ -20,13 +20,21 @@ Components.SurfaceCard {
     readonly property bool canLaunch: root.controls.canRunMotion && root.grayscale.status === "live"
 
     function launchTrack(speedCms, adaptive, stopJunctions) {
-        if (resetCheck.checked && imuModel.ready) serialModel.calibration.resetAttitude()
         root.taskStarted()
+        if (resetCheck.checked) {
+            serialModel.resetAttitudeAndStartLineTrack(
+                Number(speedCms), Number(kpInput.text), Number(kdInput.text),
+                serialModel.grayscale.activeHigh, Boolean(serialModel.uiSettings.trackInvertSteer),
+                Number(serialModel.uiSettings.trackLostMs || 600), Number(stopJunctions),
+                Boolean(adaptive), 0, 70
+            )
+            return
+        }
         serialModel.motorControl.startLineTrack(
             Number(speedCms), Number(kpInput.text), Number(kdInput.text),
             serialModel.grayscale.activeHigh, Boolean(serialModel.uiSettings.trackInvertSteer),
             Number(serialModel.uiSettings.trackLostMs || 600), Number(stopJunctions),
-            Boolean(adaptive), resetCheck.checked, 0
+            Boolean(adaptive), false, 0
         )
     }
 

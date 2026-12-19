@@ -35,28 +35,28 @@ Components.SurfaceCard {
         spacing: Theme.Theme.spaceMd
 
         Text {
-            text: "Roll " + Number(root.readings.roll || 0).toFixed(2) + "°"
+            text: "Roll " + (isFinite(Number(root.readings.roll)) ? Number(root.readings.roll).toFixed(2) : "—") + "°"
             color: Theme.Theme.roll
             font.family: Theme.Theme.fontMono
             font.pixelSize: Theme.Theme.fontSection
             font.weight: Font.DemiBold
         }
         Text {
-            text: "Pitch " + Number(root.readings.pitch || 0).toFixed(2) + "°"
+            text: "Pitch " + (isFinite(Number(root.readings.pitch)) ? Number(root.readings.pitch).toFixed(2) : "—") + "°"
             color: Theme.Theme.pitch
             font.family: Theme.Theme.fontMono
             font.pixelSize: Theme.Theme.fontSection
             font.weight: Font.DemiBold
         }
         Text {
-            text: "Yaw " + Number(root.readings.yaw || 0).toFixed(2) + "°"
+            text: "Yaw " + (isFinite(Number(root.readings.yaw)) ? Number(root.readings.yaw).toFixed(2) : "—") + "°"
             color: Theme.Theme.yaw
             font.family: Theme.Theme.fontMono
             font.pixelSize: Theme.Theme.fontSection
             font.weight: Font.DemiBold
         }
         Text {
-            text: "Gz " + Number(root.readings.gz || 0).toFixed(2) + " dps"
+            text: "Gz " + (isFinite(Number(root.readings.gz)) ? Number(root.readings.gz).toFixed(2) : "—") + " dps"
             color: Theme.Theme.secondary
             font.family: Theme.Theme.fontMono
             font.pixelSize: Theme.Theme.fontText

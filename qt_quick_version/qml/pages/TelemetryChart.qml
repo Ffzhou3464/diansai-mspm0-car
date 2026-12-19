@@ -191,20 +191,32 @@ Item {
         pwmPlot: chart.pwmPlot
         smoothing: chart.smoothing
         liveRefresh: chart.visible && !chart.externalPlot
-        onRefreshRequested: imuModel.updatePlot(
-            plotArea.width,
-            chart.windowSeconds,
-            chart.mode,
-            chart.selected,
-            chart.verticalScale,
-            chart.unwrapYaw
-        )
+        onRefreshRequested: {
+            if (chart.plotSource === imuModel) {
+                imuModel.updatePlot(
+                    plotArea.width,
+                    chart.windowSeconds,
+                    chart.mode,
+                    chart.selected,
+                    chart.verticalScale,
+                    chart.unwrapYaw
+                )
+            } else if (chart.plotSource && chart.plotSource.refreshPlot) {
+                chart.plotSource.refreshPlot(
+                    plotArea.width,
+                    chart.windowSeconds,
+                    "ab",
+                    "PID 对照",
+                    false
+                )
+            }
+        }
     }
 
     onVisibleChanged: if (visible) plotItem.update()
     Rectangle {
-        visible: chart.externalPlot ? chart.externalCursorRatio >= 0 : imuModel.cursorActive
-        x: chart.plotLeft + (chart.externalPlot ? chart.externalCursorRatio : imuModel.cursorRatio)
+        visible: chart.externalPlot ? chart.externalCursorRatio >= 0 : (chart.plotSource === imuModel ? imuModel.cursorActive : false)
+        x: chart.plotLeft + (chart.externalPlot ? chart.externalCursorRatio : (chart.plotSource === imuModel ? imuModel.cursorRatio : 0))
            * plotArea.width
         y: chart.plotTop
         width: 1
@@ -253,7 +265,7 @@ Item {
                     || mouse.y < plotArea.y || mouse.y > plotArea.y + plotArea.height) {
                 if (chart.externalPlot)
                     chart.cursorMoved(-1)
-                else
+                else if (chart.plotSource === imuModel)
                     imuModel.clearCursor()
                 return
             }
@@ -261,18 +273,20 @@ Item {
                 chart.cursorMoved((mouse.x - plotArea.x) / plotArea.width)
                 return
             }
-            imuModel.updateCursor(
-                (mouse.x - plotArea.x) / plotArea.width,
-                chart.windowSeconds,
-                chart.mode,
-                chart.selected,
-                chart.unwrapYaw
-            )
+            if (chart.plotSource === imuModel) {
+                imuModel.updateCursor(
+                    (mouse.x - plotArea.x) / plotArea.width,
+                    chart.windowSeconds,
+                    chart.mode,
+                    chart.selected,
+                    chart.unwrapYaw
+                )
+            }
         }
         onExited: {
             if (chart.externalPlot)
                 chart.cursorMoved(-1)
-            else
+            else if (chart.plotSource === imuModel)
                 imuModel.clearCursor()
         }
     }

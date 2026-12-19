@@ -86,10 +86,15 @@ def test_open_failures_leave_no_log_pair_and_close_opened_port(tmp_path):
         def close(self):
             self.closed = True
 
+    errors = []
     connection = Connection()
     worker = SerialWorker(blocked_directory, serial_factory=lambda *args, **kwargs: connection)
+    worker.errorOccurred.connect(errors.append)
     worker._open_connection('COM_TEST', 460800)
-    assert connection.closed and worker._serial is None and worker._log_path == ''
+    assert not connection.closed and worker._serial is connection and worker._log_path == ''
+    assert any('日志目录不可写' in msg for msg in errors)
+    worker._close_connection()
+    assert connection.closed and worker._serial is None
     assert list(tmp_path.glob('not-a-directory*')) == [blocked_directory]
 
 

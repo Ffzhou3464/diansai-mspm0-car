@@ -236,9 +236,9 @@ ApplicationWindow {
             connected: serialModel.connected
             portText: serialModel.connected ? serialModel.selectedPort : "未连接"
             imuReady: imuModel.ready
-            turnInverted: Boolean(serialModel.motorControl.view.headingInvert)
-            flashSaved: serialModel.motorControl.view.flashSyncStatus === "已同步"
-            grayscaleStatus: serialModel.grayscale.status
+            turnInverted: Boolean(serialModel.motor.summary.turnProbeHeadingInvert)
+            flashSaved: serialModel.motorControl.view.flashSyncStatus === "已存 Flash"
+            grayscaleStatus: serialModel.grayscale.snapshot.status
             onEmergencyStop: serialModel.motorControl.stop()
         }
     }
