@@ -218,6 +218,30 @@ static void test_stable_curve_adaptive_gain_and_smooth_speed_scale(void)
     assert(state.adaptive_gain > 1.35f && state.adaptive_gain <= 1.50f);
 }
 
+static void test_l_corner_detection_and_junction_isolation(void)
+{
+    /* 右半排 >=3 路且最左两路全灭，连续 >=15ms 输出右直角 (+1)。 */
+    LineTrackState right_st = make_track(4.0f, 0.0f, 100.0f, 600U);
+    LineTrackResult r = update(&right_st, 0x70U, true);
+    assert(r.corner_dir == 0);
+    r = update(&right_st, 0x70U, true);
+    assert(r.corner_dir == 1);
+
+    /* 左半排 >=3 路且最右两路全灭，连续 >=15ms 输出左直角 (-1)。 */
+    LineTrackState left_st = make_track(4.0f, 0.0f, 100.0f, 600U);
+    r = update(&left_st, 0x0EU, true);
+    assert(r.corner_dir == 0);
+    r = update(&left_st, 0x0EU, true);
+    assert(r.corner_dir == -1);
+
+    /* >=6 路十字路口不得误报为直角。 */
+    LineTrackState cross_st = make_track(4.0f, 0.0f, 100.0f, 600U);
+    for (unsigned i = 0U; i < 5U; ++i) {
+        r = update(&cross_st, 0x3FU, true);
+        assert(r.corner_dir == 0);
+    }
+}
+
 int main(void)
 {
     test_active_high_low_weighted_position();
@@ -230,6 +254,7 @@ int main(void)
     test_gyro_damping_reduces_diff();
     test_reacquisition_is_not_an_oscillation();
     test_stable_curve_adaptive_gain_and_smooth_speed_scale();
+    test_l_corner_detection_and_junction_isolation();
     puts("line track host tests passed");
     return 0;
 }

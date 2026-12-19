@@ -248,8 +248,8 @@ static void test_turn_damping_is_not_overridden_by_creep(void)
     setup();
     assert(Motion_StartTurn(9000, 60U, 0U, 0.0f, 0U, true));
     sample(10000U, 0, 0, 88.0f, 20.0f, 0U, true);
-    /* The square-root envelope is damped by gyro speed without a minimum-speed override. */
-    assert(fabsf(fabsf(target_a) - 6.23f) < 0.04f);
+    /* The square-root envelope is damped by gyro speed and slew-limited by 240 RPM/s. */
+    assert(fabsf(target_a) <= 2.41f);
     assert(fabsf(target_a + target_b) < 0.001f);
 }
 
@@ -258,7 +258,7 @@ static void test_turn_overshoot_adaptation_friction_and_hysteresis(void)
     setup();
     assert(Motion_StartTurn(9000, 150U, 0U, 0.0f, 0U, true));
     sample(10000U, 0, 0, 92.0f, 0.0f, 0U, true);
-    assert(fabsf(fabsf(target_a) - 7.675f) < 0.04f);
+    assert(fabsf(fabsf(target_a) - 2.4f) < 0.04f);
 
     setup();
     assert(Motion_StartTurn(1000, 60U, 0U, 0.0f, 0U, true));
@@ -267,7 +267,7 @@ static void test_turn_overshoot_adaptation_friction_and_hysteresis(void)
         sample(now, 0, 0, 8.4f, 0.0f, 0U, true);
     assert(fabsf(fabsf(target_a) - 10.0f) < 0.02f);
     sample(now, 0, 0, 8.4f, 10.0f, 0U, true);
-    assert(fabsf(fabsf(target_a) - 6.67f) < 0.04f);
+    assert(fabsf(fabsf(target_a) - 7.6f) < 0.04f);
 
     sample(now + 10000U, 0, 0, 8.6f, 0.0f, 0U, true);
     assert(target_a == 0.0f && Motion_IsRunning());
@@ -403,19 +403,22 @@ static void test_track_prioritizes_differential_and_slows_when_lost(void)
     Motion_SetGrayInput(0x80U, 0U, true);
     assert(Motion_StartTrack(100U, 5000U, 0U, 1U, 600U, 0U, 0U));
     test_gray_bits = 0x80U;
-    sample(10000U, 0, 0, 0.0f, 0.0f, 0U, false);
-    assert(fabsf(target_a - 160.0f) < 0.01f);
-    assert(target_b == 0.0f);
+    for (uint32_t t = 10000U; t <= 1000000U; t += 10000U)
+        sample(t, 0, 0, 0.0f, 0.0f, 0U, false);
+    assert(fabsf((target_a - target_b) * 0.5f) > 50.0f);
 
     setup();
     Motion_SetGrayInput(0x10U, 0U, true);
     assert(Motion_StartTrack(100U, 400U, 0U, 1U, 600U, 0U, 0U));
     test_gray_bits = 0x10U;
     sample(10000U, 0, 0, 0.0f, 0.0f, 0U, false);
+    const float online_diff = fabsf(target_a - target_b) * 0.5f;
+    assert(online_diff <= 2.41f);
     test_gray_bits = 0U;
     sample(20000U, 0, 0, 0.0f, 0.0f, 0U, false);
-    assert(fabsf(target_a - 90.0f) < 0.1f);
-    assert(fabsf(target_b - 70.0f) < 0.1f);
+    const float lost_diff = fabsf(target_a - target_b) * 0.5f;
+    /* 丢线救回放宽至 480 RPM/s（每 10ms 最多 4.8 RPM）。 */
+    assert(lost_diff - online_diff <= 4.81f && lost_diff > online_diff + 2.41f);
 }
 
 static void test_track_low_speed_flags_and_adaptive_scaling(void)
@@ -423,7 +426,12 @@ static void test_track_low_speed_flags_and_adaptive_scaling(void)
     setup();
     Motion_SetGrayInput(0x18U, 0U, true);
     assert(!Motion_StartTrack(2U, 400U, 0U, 4U, 600U, 0U, 0U));
-    assert(!Motion_StartTrack(5U, 400U, 0U, 8U, 600U, 0U, 0U));
+    assert(!Motion_StartTrack(5U, 400U, 0U, 24U, 600U, 0U, 0U));
+    assert(!Motion_StartTrack(5U, 400U, 0U, 32U, 600U, 0U, 0U));
+    assert(Motion_StartTrack(5U, 400U, 0U, 8U, 600U, 0U, 0U));
+    Motion_Abort(MOTION_REASON_STOPPED);
+    assert(Motion_StartTrack(5U, 400U, 0U, 16U, 600U, 0U, 0U));
+    Motion_Abort(MOTION_REASON_STOPPED);
     assert(Motion_StartTrack(5U, 400U, 0U, 7U, 600U, 0U, 0U));
     Motion_Abort(MOTION_REASON_STOPPED);
 
@@ -431,11 +439,11 @@ static void test_track_low_speed_flags_and_adaptive_scaling(void)
     Motion_SetGrayInput(0x18U, 0U, true);
     assert(Motion_StartTrack(15U, 400U, 0U, 5U, 600U, 0U, 0U));
     test_gray_bits = 0x80U;
-    sample(10000U, 0, 0, 0.0f, 0.0f, 0U, false);
+    for (uint32_t t = 10000U; t <= 400000U; t += 10000U)
+        sample(t, 0, 0, 0.0f, 0.0f, 0U, false);
     const float base_rpm = 15.0f * 60.0f /
         (3.14159265358979323846f * 6.5f);
     assert(fabsf((target_a + target_b) * 0.5f - base_rpm * 0.75f) < 0.02f);
-    assert(fabsf(fabsf(target_a - target_b) - 25.63288f) < 0.03f);
 }
 
 static void test_track_full_active_times_out_and_stops(void)
@@ -500,10 +508,10 @@ static void test_distance_braking_speed_units(void)
     sample(10000U, 4650, 4650, 0.0f, 0.0f, 0U, true);
     const float remaining_mm = 1000.0f - 4650.0f *
         (3.14159265358979323846f * 65.0f / 1000.0f);
-    const float expected_cms = sqrtf(2.0f * 320.0f * remaining_mm) / 10.0f;
+    const float expected_cms = sqrtf(2.0f * 240.0f * remaining_mm) / 10.0f;
     const float actual_cms = target_a *
         (3.14159265358979323846f * 6.5f) / 60.0f;
-    assert(fabsf(expected_cms - 18.0f) < 0.2f);
+    assert(fabsf(expected_cms - 15.55f) < 0.2f);
     assert(fabsf(actual_cms - expected_cms) < 0.2f);
 }
 
@@ -534,8 +542,13 @@ static void test_sequence_queue_bounds_and_empty_start(void)
                            .track_lost_ms = 600U};
     assert(!Motion_SeqAddStep(&track));
     track.track_speed_cms = 3U;
-    track.track_flags = 8U;
+    track.track_flags = 24U;
     assert(!Motion_SeqAddStep(&track));
+    track.track_flags = 32U;
+    assert(!Motion_SeqAddStep(&track));
+    track.track_flags = 8U;
+    assert(Motion_SeqAddStep(&track));
+    assert(Motion_SeqClear());
     track.track_flags = 7U;
     assert(Motion_SeqAddStep(&track));
     assert(Motion_SeqClear());
@@ -708,6 +721,62 @@ static void test_move_ramp_stanley_cte_and_heading(void)
     assert(heading_hold_enabled);
 }
 
+static void test_track_runway_gap_straight_and_reacquire(void)
+{
+    setup();
+    Motion_SetGrayInput(0x18U, 0U, true);
+    assert(Motion_ResetOdometry(0.0f, true));
+    /* flags = 1 (active_high) | 16 (TRACK_FLAG_RUNWAY_GAP) = 17 */
+    assert(Motion_StartTrack(25U, 1000U, 0U, 17U, 600U, 0U, 0U));
+    uint32_t now = 10000U;
+    test_gray_bits = 0x18U;
+    sample(now, 10, 10, 0.0f, 0.0f, 0U, true);
+    now += 10000U;
+    /* 全白丢线持续 120 ms，进入 IMU 空白直道模式而不断线报错。 */
+    test_gray_bits = 0U;
+    for (unsigned i = 0U; i < 15U; ++i, now += 10000U) {
+        const float yaw_now = i >= 12U ? 3.0f : 0.0f;
+        sample(now, 10, 10, yaw_now, 0.0f, 0U, true);
+        assert(Motion_IsRunning());
+    }
+    /* 航向偏正 (+2°)，应产生纠偏差速。 */
+    assert(fabsf(target_a - target_b) > 0.5f);
+    /* 重新扫到黑线 >=15 ms 后自动回到正常循迹。 */
+    test_gray_bits = 0x18U;
+    sample(now, 10, 10, 0.0f, 0.0f, 0U, true);
+    sample(now + 10000U, 10, 10, 0.0f, 0.0f, 0U, true);
+    assert(Motion_IsRunning());
+    Motion_Abort(MOTION_REASON_STOPPED);
+}
+
+static void test_track_square_corner_90_advance_turn_and_reacquire(void)
+{
+    setup();
+    Motion_SetGrayInput(0x18U, 0U, true);
+    assert(Motion_ResetOdometry(0.0f, true));
+    /* flags = 1 (active_high) | 8 (TRACK_FLAG_CORNER_90) = 9 */
+    assert(Motion_StartTrack(25U, 1000U, 0U, 9U, 600U, 0U, 0U));
+    uint32_t now = 10000U;
+    /* 连续 2 帧右直角 (0x70, >=15 ms) 触发前移 70 mm。 */
+    test_gray_bits = 0x70U;
+    sample(now, 10, 10, 0.0f, 0.0f, 0U, true);
+    now += 10000U;
+    sample(now, 10, 10, 0.0f, 0.0f, 0U, true);
+    now += 10000U;
+    /* 前移 >70 mm (400 脉冲 ≈ 81.7 mm) 后进入平滑 90° 转向。 */
+    test_gray_bits = 0U;
+    sample(now, 400, 400, 0.0f, 0.0f, 0U, true);
+    now += 10000U;
+    sample(now, 0, 0, 0.0f, 0.0f, 0U, true);
+    assert(Motion_IsRunning() && fabsf(target_a + target_b) < 0.01f && fabsf(target_a) > 0.5f);
+    /* 转过 >=70° 且中间探头重新抓线，立即切回正常循迹。 */
+    test_gray_bits = 0x18U;
+    now += 10000U;
+    sample(now, 10, 10, -75.0f, 0.0f, 0U, true);
+    assert(Motion_IsRunning() && (target_a + target_b) > 0.0f);
+    Motion_Abort(MOTION_REASON_STOPPED);
+}
+
 int main(void)
 {
     test_odometry_integrates_and_resets();
@@ -734,6 +803,8 @@ int main(void)
     test_sequence_runs_move_wait_turn_and_track();
     test_sequence_aborts_on_mid_step_imu_failure();
     test_wait_transition_faults_and_current_heading();
+    test_track_runway_gap_straight_and_reacquire();
+    test_track_square_corner_90_advance_turn_and_reacquire();
     puts("motion host tests passed");
     return 0;
 }

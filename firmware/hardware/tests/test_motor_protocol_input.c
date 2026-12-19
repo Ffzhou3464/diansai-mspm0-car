@@ -420,10 +420,18 @@ int main(void)
     assert(strstr(last_reply, "MCTL,1,4,STOP,OK,") == last_reply);
     receive_line(&protocol, "MCTL,1,5,TRACK,2,1800,120,1,600,2\n", 55000U, false);
     assert(strstr(last_reply, "MCTL,1,5,TRACK,ERR,6") == last_reply);
-    receive_line(&protocol, "MCTL,1,6,TRACK,5,1800,120,8,600,2\n", 56000U, false);
+    receive_line(&protocol, "MCTL,1,6,TRACK,5,1800,120,24,600,2\n", 56000U, false);
     assert(strstr(last_reply, "MCTL,1,6,TRACK,ERR,6") == last_reply);
+    receive_line(&protocol, "MCTL,1,7,TRACK,5,1800,120,32,600,2\n", 56500U, false);
+    assert(strstr(last_reply, "MCTL,1,7,TRACK,ERR,6") == last_reply);
+    receive_line(&protocol, "MCTL,1,8,TRACK,5,1800,120,8,600,2\n", 56700U, false);
+    assert(strstr(last_reply, ",TRACK,OK,1,1,1,") != NULL);
+    receive_line(&protocol, "MCTL,1,9,STOP\n", 56800U, false);
+    receive_line(&protocol, "MCTL,1,10,TRACK,5,1800,120,16,600,2\n", 56900U, false);
+    assert(strstr(last_reply, ",TRACK,OK,1,1,1,") != NULL);
+    receive_line(&protocol, "MCTL,1,11,STOP\n", 56950U, false);
     for (uint32_t flags = 4U; flags <= 7U; ++flags) {
-        const uint32_t id = 10U + flags * 2U;
+        const uint32_t id = 12U + flags * 2U;
         char command[96];
         (void)snprintf(command, sizeof command,
                        "MCTL,1,%lu,TRACK,5,1800,120,%lu,600,2\n",

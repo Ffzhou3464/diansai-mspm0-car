@@ -413,21 +413,26 @@ class MotorControlModel(QObject):
     @Slot(int, float, float, bool, bool, int, int)
     @Slot(int, float, float, bool, bool, int, int, bool)
     @Slot(int, float, float, bool, bool, int, int, bool, bool)
+    @Slot(int, float, float, bool, bool, int, int, bool, bool, int)
     def startLineTrack(self, speed_cms, kp, kd, active_high, invert_steer,
-                       lost_ms, stop_junctions, adaptive=False, reset_before_start=False):
+                       lost_ms, stop_junctions, adaptive=False, reset_before_start=False,
+                       track_mode=0):
         if not self.view['canRunMotion']:
             return
         try:
             if not 3 <= speed_cms <= 100 or not 100 <= lost_ms <= 3000 or \
                     not 0 <= stop_junctions <= 20:
                 raise ValueError('track range')
+            if int(track_mode) not in (0, 1, 2):
+                raise ValueError('track mode')
             kp_c = scaled(str(kp), 100, 0, 5000)
             kd_c = scaled(str(kd), 100, 0, 2000)
         except (DecimalException, ValueError):
             self.bad_input('循迹参数超出范围：速度 3～100 cm/s、丢线超时 100～3000 ms、停车路口 0～20')
             return
+        mode_flag = 16 if int(track_mode) == 1 else (8 if int(track_mode) == 2 else 0)
         flags = ((1 if active_high else 0) | (2 if invert_steer else 0) |
-                 (4 if adaptive else 0))
+                 (4 if adaptive else 0) | mode_flag)
         self.last_track_params = (float(speed_cms), float(kp), float(kd))
         track_args = (speed_cms, kp_c, kd_c, flags, lost_ms, stop_junctions)
         if reset_before_start:
@@ -487,11 +492,13 @@ class MotorControlModel(QObject):
                     active_high = item.get('activeHigh')
                     invert_steer = item.get('invertSteer')
                     adaptive = item.get('adaptive', False)
+                    track_mode = integer(item.get('trackMode', 0), 0, 2)
                     if (not isinstance(active_high, bool) or not isinstance(invert_steer, bool) or
                             not isinstance(adaptive, bool)):
                         raise ValueError('track polarity')
+                    mode_flag = 16 if track_mode == 1 else (8 if track_mode == 2 else 0)
                     flags = ((1 if active_high else 0) | (2 if invert_steer else 0) |
-                             (4 if adaptive else 0))
+                             (4 if adaptive else 0) | mode_flag)
                     lost_ms = integer(item.get('lostMs'), 100, 3000)
                     junctions = integer(item.get('stopJunctions'), 0, 20)
                     args = ('TRACK', speed, kp, kd, flags, lost_ms, junctions)

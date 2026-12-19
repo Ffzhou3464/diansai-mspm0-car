@@ -129,6 +129,27 @@ bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool act
         /* Five active sensors bridge brief gaps while leaving a junction. */
     }
 
+    int8_t corner_candidate = 0;
+    if (active_count >= 3U && active_count <= 5U && !state->in_junction) {
+        uint8_t left_count = 0U;
+        uint8_t right_count = 0U;
+        for (unsigned i = 0U; i < 4U; ++i) {
+            if ((active_mask & (uint8_t)(1U << i)) != 0U) ++left_count;
+            if ((active_mask & (uint8_t)(1U << (i + 4U))) != 0U) ++right_count;
+        }
+        if (right_count >= 3U && (active_mask & 0x03U) == 0U) corner_candidate = 1;
+        else if (left_count >= 3U && (active_mask & 0xC0U) == 0U) corner_candidate = -1;
+    }
+    if (corner_candidate != 0 && corner_candidate == state->corner_candidate_dir) {
+        state->corner_enter_ms += dt_ms;
+    } else {
+        state->corner_candidate_dir = corner_candidate;
+        state->corner_enter_ms = corner_candidate != 0 ? dt_ms : 0.0f;
+    }
+    const int8_t corner_dir = (state->corner_candidate_dir != 0 &&
+                               state->corner_enter_ms >= 15.0f)
+        ? state->corner_candidate_dir : 0;
+
     float diff_rpm = 0.0f;
     float speed_scale = 1.0f;
     if (active_count == 0U) {
@@ -217,6 +238,7 @@ bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool act
         .speed_scale = speed_scale,
         .lost_ms = rounded_ms(state->lost_elapsed_ms),
         .junction_count = state->result.junction_count,
+        .corner_dir = corner_dir,
         .position_valid = position_valid,
         .in_junction = state->in_junction,
         .lost_timeout = state->lost_elapsed_ms >= (float)state->config.lost_timeout_ms ||

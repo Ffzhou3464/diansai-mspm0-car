@@ -226,3 +226,26 @@ def test_phase6_offscreen_qml_twiddle_profile_and_move(tmp_path):
         assert not bad, f"QML runtime errors: {bad}"
     finally:
         qInstallMessageHandler(old_handler)
+
+
+def test_track_modes_flags_and_profile_compat(tmp_path):
+    _imu, sm, _reply, sent = _make_ready_serial(tmp_path)
+
+    # 0=操场跑道(0), 1=跑道无直道(bit4=16), 2=正方形直角(bit3=8)
+    for mode, expected_flags in ((0, 1), (1, 17), (2, 9)):
+        sent.clear()
+        sm.motorControl.startLineTrack(25, 12.0, 1.0, True, False, 600, 0, False, False, mode)
+        assert any(f",TRACK,25,1200,100,{expected_flags},600,0\n".encode() in p for p in sent), sent
+        _reply("TRACK", "OK,1,1,1,0,5800,5800,0,0,500")
+        sm.motorControl.stop()
+        _reply("STOP", "OK,1,0,1,0,2000,2000,0,0,500")
+
+    # ProfileStore 兼容旧配置(缺省回退 0)与新 trackMode 持久化
+    store = ProfileStore(tmp_path / "profiles")
+    store.saveProfile("旧配置", {"trackSpeed": "25"})
+    legacy = store.loadProfile("旧配置")
+    assert legacy["trackMode"] == 0 and legacy["track_mode"] == 0
+
+    store.saveProfile("正方形", {"trackSpeed": "20", "trackMode": 2})
+    sq = store.loadProfile("正方形")
+    assert sq["trackMode"] == 2 and sq["track_mode"] == 2

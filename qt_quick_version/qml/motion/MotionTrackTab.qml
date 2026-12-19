@@ -9,6 +9,7 @@ ColumnLayout {
     property var summary: serialModel.motor.summary
     property var controls: serialModel.motorControl.view
     property var grayscale: serialModel.grayscale.snapshot
+    property int trackMode: Number(serialModel.uiSettings.trackMode || 0)
 
     signal clearTrajectoryRequested(bool waitForReset)
 
@@ -23,7 +24,8 @@ ColumnLayout {
             Number(speedCms), Number(kp), Number(kd),
             trackActiveHigh.checked, trackInvertSteer.checked,
             Number(lostMs), Number(stopJunctions),
-            trackAdaptive.checked, resetBeforeTrackCheck.checked
+            trackAdaptive.checked, resetBeforeTrackCheck.checked,
+            root.trackMode
         )
     }
 
@@ -36,6 +38,7 @@ ColumnLayout {
             activeHigh: trackActiveHigh.checked,
             invertSteer: trackInvertSteer.checked,
             adaptive: trackAdaptive.checked,
+            trackMode: root.trackMode,
             lostMs: Number(trackLostInput.text),
             stopJunctions: 1
         }
@@ -50,7 +53,9 @@ ColumnLayout {
             trackJunctions: trackJunctionInput.text,
             trackInvertSteer: trackInvertSteer.checked,
             trackAdaptive: trackAdaptive.checked,
-            activeHigh: trackActiveHigh.checked
+            activeHigh: trackActiveHigh.checked,
+            trackMode: root.trackMode,
+            track_mode: root.trackMode
         }
     }
 
@@ -64,6 +69,9 @@ ColumnLayout {
         if (data.trackInvertSteer !== undefined) { trackInvertSteer.checked = Boolean(data.trackInvertSteer); serialModel.saveUiSetting("trackInvertSteer", trackInvertSteer.checked) }
         if (data.trackAdaptive !== undefined) { trackAdaptive.checked = Boolean(data.trackAdaptive); serialModel.saveUiSetting("trackAdaptive", trackAdaptive.checked) }
         if (data.activeHigh !== undefined) { trackActiveHigh.checked = Boolean(data.activeHigh); serialModel.grayscale.setActiveHigh(trackActiveHigh.checked); serialModel.saveUiSetting("activeHigh", trackActiveHigh.checked) }
+        const loadedMode = data.trackMode !== undefined ? Number(data.trackMode) : (data.track_mode !== undefined ? Number(data.track_mode) : 0)
+        root.trackMode = (loadedMode === 1 || loadedMode === 2) ? loadedMode : 0
+        serialModel.saveUiSetting("trackMode", root.trackMode)
     }
 
     spacing: Theme.Theme.spaceMd
@@ -166,6 +174,29 @@ ColumnLayout {
             objectName: "resetBeforeTrackCheckBox"
             text: "启动前清零里程计与姿态"
             checked: true
+        }
+        Item { Layout.fillWidth: true }
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: Theme.Theme.spaceSm
+        Text {
+            text: "赛道模式"
+            color: Theme.Theme.secondary
+            font.family: Theme.Theme.fontBody
+            font.pixelSize: Theme.Theme.fontCaption
+        }
+        Components.SegmentedControl {
+            id: trackModeSegment
+            objectName: "trackModeSegment"
+            items: ["操场跑道", "跑道无直道", "正方形直角"]
+            currentIndex: root.trackMode
+            equalWidth: false
+            onSelected: function(idx) {
+                root.trackMode = idx
+                serialModel.saveUiSetting("trackMode", idx)
+            }
         }
         Item { Layout.fillWidth: true }
     }

@@ -23,6 +23,7 @@ typedef struct {
     float speed_scale;
     uint32_t lost_ms;
     uint32_t junction_count;
+    int8_t corner_dir;
     bool position_valid;
     bool in_junction;
     bool lost_timeout;
@@ -39,10 +40,12 @@ typedef struct {
     float junction_enter_ms;
     float junction_exit_ms;
     float all_active_elapsed_ms;
+    float corner_enter_ms;
     float adaptive_gain;
     float oscillation_level;
     float curve_bias_s;
     int8_t last_valid_sign;
+    int8_t corner_candidate_dir;
     bool derivative_valid;
     bool in_junction;
     bool initialized;

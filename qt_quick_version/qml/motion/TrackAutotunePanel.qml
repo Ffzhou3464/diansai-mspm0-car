@@ -93,14 +93,14 @@ ColumnLayout {
         Components.ActionButton {
             objectName: "exportTrackProfileButton"
             text: "导出"
-            variant: "ghost"
+            variant: "secondary"
             enabled: profileCombo.currentText.length > 0
             onClicked: exportProfileDialog.open()
         }
         Components.ActionButton {
             objectName: "importTrackProfileButton"
             text: "导入"
-            variant: "ghost"
+            variant: "secondary"
             onClicked: importProfileDialog.open()
         }
         Item { Layout.fillWidth: true }

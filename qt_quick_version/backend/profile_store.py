@@ -53,7 +53,18 @@ class ProfileStore(QObject):
             return {}
         try:
             data = json.loads(target.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
+            if not isinstance(data, dict):
+                return {}
+            raw_mode = data.get("trackMode", data.get("track_mode", 0))
+            try:
+                mode = int(raw_mode)
+            except (TypeError, ValueError):
+                mode = 0
+            if mode not in (0, 1, 2):
+                mode = 0
+            data["trackMode"] = mode
+            data["track_mode"] = mode
+            return data
         except Exception:
             return {}
 
