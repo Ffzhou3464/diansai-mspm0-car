@@ -134,17 +134,42 @@ def test_competition_h_page_offscreen_tasks_and_controls(tmp_path):
 
         # 第 2 题 (38 cm/s, adaptive=True->flags=5, stopJunctions=1)
         _verify_track_button(1, "hTask2Button", 38, 5, 1)
-        # 第 4/5/6 题 (24 cm/s, adaptive=False->flags=1, stopJunctions=0)
+        # 第 4 题 (24 cm/s, adaptive=False->flags=1, stopJunctions=0)
         _verify_track_button(3, "hTask4Button", 24, 1, 0)
-        _verify_track_button(4, "hTask5Button", 24, 1, 0)
-        _verify_track_button(5, "hTask6Button", 24, 1, 0)
 
-        # 第 3 题提示；摆杆回中/设零点在已连接时下发 BALLHOME / BALLZERO
+        # 第 5/6 题：先串行下发 BALLSET -> BALLEN，再 ODOMRESET -> TRACK
+        def _verify_ball_track_button(tab_idx, btn_name, expected_target_01mm):
+            seg.setProperty("currentIndex", tab_idx)
+            app.processEvents()
+            sent.clear()
+            _find_obj(win, btn_name).clicked.emit()
+            app.processEvents()
+            assert any(f",BALLSET,{expected_target_01mm}\n".encode() in p for p in sent), sent
+            _reply("BALLSET", "OK,1,0,1,0,0,0,0,0,500")
+            assert any(b",BALLEN,1\n" in p for p in sent), sent
+            _reply("BALLEN", "OK,1,0,1,0,0,0,0,0,500")
+            assert any(b",ODOMRESET\n" in p for p in sent), sent
+            _reply("ODOMRESET", "OK,1,0,1,0,0,0,0,0,500")
+            assert any(b",TRACK,24,1200,100,1,600,0\n" in p for p in sent), sent
+            _reply("TRACK", "OK,1,1,1,0,5800,5800,0,0,500")
+            mc.stop()
+            _reply("STOP", "OK,1,0,1,0,2000,2000,0,0,500")
+
+        _verify_ball_track_button(4, "hTask5Button", 0)
+        _verify_ball_track_button(5, "hTask6Button", 300)
+
+        # 第 3 题：串行下发 BALLPID -> BALLSET -> BALLEN；摆杆回中/设零点下发 BALLHOME / BALLZERO
         seg.setProperty("currentIndex", 2)
         app.processEvents()
+        sent.clear()
         _find_obj(win, "hTask3Button").clicked.emit()
         app.processEvents()
-        assert win.property("toastMessage") == "待接入主控摆杆与视觉协议"
+        assert any(b",BALLPID,80,35,1000,1000,1000,0,1\n" in p for p in sent), sent
+        _reply("BALLPID", "OK,1,0,1,0,0,0,0,0,500")
+        assert any(b",BALLSET,500\n" in p for p in sent), sent
+        _reply("BALLSET", "OK,1,0,1,0,0,0,0,0,500")
+        assert any(b",BALLEN,1\n" in p for p in sent), sent
+        _reply("BALLEN", "OK,1,0,1,0,0,0,0,0,500")
 
         sent.clear()
         _find_obj(win, "hPendulumCenterButton").clicked.emit()

@@ -114,6 +114,7 @@ class MotorModel(QObject):
         self.motion = None
         self.sequence = None
         self.track = None
+        self.ball = None
         self._track_seq = 0
         self.last_move_review = {}
         self._move_session = None
@@ -487,6 +488,19 @@ class MotorModel(QObject):
                                       lostMs=lost_ms, junctions=junctions)
                     self._track_seq += 1
                     updated = True
+                elif raw.startswith(b'MBAL,'):
+                    fields = raw.split(b',')
+                    if len(fields) != 8 or fields[1] != b'1':
+                        raise ValueError('MBAL v1')
+                    pos_01mm, target_01mm = int(fields[2]), int(fields[3])
+                    vis_valid, cmd_cdeg, enabled = int(fields[4]), int(fields[5]), int(fields[6])
+                    frames = uint(fields[7])
+                    if vis_valid not in (0, 1) or enabled not in (0, 1):
+                        raise ValueError('MBAL flags')
+                    self.ball = dict(posMm=pos_01mm * 0.1, targetMm=target_01mm * 0.1,
+                                     valid=bool(vis_valid), cmdDeg=cmd_cdeg * 0.01,
+                                     enabled=bool(enabled), frames=frames)
+                    updated = True
                 elif raw.startswith(b'BOOT IMU_CAL_V1'):
                     self.new_session = True
                     self.session_revision += 1
@@ -502,6 +516,7 @@ class MotorModel(QObject):
                     self.motion = None
                     self.sequence = None
                     self.track = None
+                    self.ball = None
                     self.probe_done_revision = 0
                     self.turn_probe_done_revision = 0
                     self.host_times.clear()
@@ -777,8 +792,20 @@ class MotorModel(QObject):
                 return f'{value} 路口'
             return f'{value / 100:+.2f}°'
 
+        ball = self.ball or {}
+        ball_valid = bool(ball.get('valid', False))
+        ball_pos_cm = (ball['posMm'] / 10.0) if ball else None
+        ball_target_cm = (ball['targetMm'] / 10.0) if ball else None
+        ball_err_cm = ((ball['targetMm'] - ball['posMm']) / 10.0) if (ball and ball_valid) else None
         data = dict(received=self.received, lost=self.lost, invalid=self.invalid,
                     hasPlotData=bool(self.rows),
+                    ballValid=ball_valid,
+                    ballEnabled=bool(ball.get('enabled', False)),
+                    ballPosCm=ball_pos_cm,
+                    ballTargetCm=ball_target_cm,
+                    ballErrorCm=ball_err_cm,
+                    ballAngleDeg=ball.get('cmdDeg'),
+                    ballFrames=ball.get('frames', 0),
                     boardDropped=str(self.stats[3]) if self.stats else '—', scale=self.scale,
                     headingMode=heading_mode,
                     headingState=HEADING[heading_mode] if heading_mode >= 0 else '等待航向状态',

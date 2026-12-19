@@ -23,9 +23,9 @@ DEFAULTS: dict[str, Any] = {
     "cornerAdvanceMm": "70",
     "ballTargetCm": "3.0",
     "pendulumAmpCm": "5.0",
-    "pendulumKp": "10.0",
+    "pendulumKp": "0.08",
     "pendulumKi": "0.0",
-    "pendulumKd": "0.5",
+    "pendulumKd": "0.035",
     "actualDistance": "100",
     "activeHigh": True,
 }

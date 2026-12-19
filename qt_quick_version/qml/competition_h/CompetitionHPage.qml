@@ -144,7 +144,9 @@ Item {
                     Layout.fillHeight: taskSeg.currentIndex === 0 || taskSeg.currentIndex === 2
                     Layout.preferredHeight: (taskSeg.currentIndex >= 3) ? 145 : 200
                     showTriTargets: taskSeg.currentIndex === 2
-                    targetCm: taskSeg.currentIndex === 5 ? taskPanel.ballTargetCm : 0.0
+                    targetCm: taskSeg.currentIndex === 5 ? taskPanel.ballTargetCm : (root.summary.ballTargetCm != null ? Number(root.summary.ballTargetCm) : 0.0)
+                    actualCm: root.summary.ballValid && root.summary.ballPosCm != null ? Number(root.summary.ballPosCm) : 0.0
+                    angleDeg: root.summary.ballAngleDeg != null ? Number(root.summary.ballAngleDeg) : 0.0
                     visionOverlayText: taskSeg.currentIndex === 0 ? "图传画面覆盖区（待接入视觉/图传模块）" : ""
                 }
             }

@@ -50,6 +50,49 @@ def test_ball_zero_and_home_commands_and_ok_replies(tmp_path):
     assert "BALLHOME" in mc.message
 
 
+def test_ball_commands_queue_serially_and_mbal_telemetry_parses(tmp_path):
+    _ensure_app()
+    worker = MagicMock()
+    sent = []
+    worker.request_motor.side_effect = lambda data, stop=False: sent.append(data)
+    mc = MotorControlModel(worker)
+    mc.settings = QSettings(str(tmp_path / "mctl2.ini"), QSettings.Format.IniFormat)
+    mc.link(True, "COM9")
+    mc.receive("MCTL,1,1,STATUS,OK,1,0,1,0,0,0,0,0,500", 1.0, 0.99)
+    mc.receive("MCTL,1,2,GETPID,OK,A,800,4500,0,650,10000,B,800,4500,0,650,10000", 1.1, 1.09)
+    mc.receive("MCTL,1,3,GETENC,OK,1768,1768,0,0,0,0,0,0", 1.2, 1.19)
+    mc.receive("MCTL,1,4,GETDZ,OK,50,50,50,50", 1.3, 1.29)
+    mc.receive("MCTL,1,5,GETFF,OK,2800,2800", 1.4, 1.39)
+    mc.receive("MCTL,1,6,GETSTORE,OK,1,1,1,1,0,0", 1.5, 1.49)
+
+    sent.clear()
+    mc.setBallPid(0.08, 0.035, 1.0, 1.0, 1000, 0, 1)
+    mc.setBallTargetMm(50.0)
+    mc.setBallEnabled(True)
+    # Only the first command is sent immediately; remaining 2 stay queued.
+    assert len(sent) == 1 and b",BALLPID,80,35,1000,1000,1000,0,1\n" in sent[0]
+    assert len(mc.flow) == 2
+    rid = mc.pending[0]
+    mc.receive(f"MCTL,1,{rid},BALLPID,OK,1,0,1,0,0,0,0,0,500", 2.0, 1.99)
+    assert any(b",BALLSET,500\n" in p for p in sent[1:])
+    rid = mc.pending[0]
+    mc.receive(f"MCTL,1,{rid},BALLSET,OK,1,0,1,0,0,0,0,0,500", 2.1, 2.09)
+    assert any(b",BALLEN,1\n" in p for p in sent[2:])
+    rid = mc.pending[0]
+    mc.receive(f"MCTL,1,{rid},BALLEN,OK,1,0,1,0,0,0,0,0,500", 2.2, 2.19)
+    assert mc.pending is None and not mc.flow
+
+    motor = MotorModel()
+    motor.feed(b"MBAL,1,450,500,1,-320,1,12\n")
+    s = motor.summary
+    assert s["ballValid"] is True and s["ballEnabled"] is True
+    assert abs(s["ballPosCm"] - 4.5) < 1e-6
+    assert abs(s["ballTargetCm"] - 5.0) < 1e-6
+    assert abs(s["ballErrorCm"] - 0.5) < 1e-6
+    assert abs(s["ballAngleDeg"] - (-3.2)) < 1e-6
+    assert s["ballFrames"] == 12
+
+
 def test_serial_worker_delayed_flush_completes_on_close(tmp_path):
     class FakePort:
         def __init__(self):

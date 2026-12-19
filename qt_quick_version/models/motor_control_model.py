@@ -418,7 +418,13 @@ class MotorControlModel(QObject):
     def startLineTrack(self, speed_cms, kp, kd, active_high, invert_steer,
                        lost_ms, stop_junctions, adaptive=False, reset_before_start=False,
                        track_mode=0, corner_advance_mm=70):
-        if not self.view['canRunMotion']:
+        board = self.board or {}
+        queued_ball_only = bool((self.pending and self.pending[1].startswith('BALL')) or
+                                (self.flow and all(a.startswith('BALL') for a, _ in self.flow)))
+        if not self.view['canRunMotion'] and not (
+            queued_ball_only and self.connected and board.get('ready') and
+            not board.get('run') and board.get('enc') == 1 and not self.motion_active
+        ):
             return
         try:
             if not 3 <= speed_cms <= 100 or not 100 <= lost_ms <= 3000 or \
@@ -531,15 +537,73 @@ class MotorControlModel(QObject):
         if self.view['canRunMotion']:
             self.issue('ODOMRESET')
 
+    def _enqueue_or_issue(self, action, params=()):
+        if self.pending or self.flow:
+            self.flow.append((action, tuple(params)))
+            self.changed.emit()
+        else:
+            self.issue(action, tuple(params))
+
     @Slot()
     def saveBallZero(self):
         if self.connected:
-            self.issue('BALLZERO')
+            self._enqueue_or_issue('BALLZERO')
 
     @Slot()
     def homeBallBeam(self):
         if self.connected:
-            self.issue('BALLHOME')
+            self._enqueue_or_issue('BALLHOME')
+
+    @Slot(bool)
+    def setBallEnabled(self, enabled):
+        if self.connected:
+            self._enqueue_or_issue('BALLEN', (1 if enabled else 0,))
+
+    @Slot(float)
+    def setBallTargetMm(self, target_mm):
+        if not self.connected:
+            return
+        try:
+            target_01mm = int(round(float(target_mm) * 10.0))
+            if not -1200 <= target_01mm <= 1200:
+                raise ValueError('target range')
+        except (TypeError, ValueError):
+            self.bad_input('目标球位须在 -120.0～+120.0 mm 之间')
+            return
+        self._enqueue_or_issue('BALLSET', (target_01mm,))
+
+    @Slot(float, float, float, float, int, int, int)
+    def setBallPid(self, kp, kd, kff, ktilt, limit_cdeg, axis, sign):
+        if not self.connected:
+            return
+        try:
+            kp_m = int(round(float(kp) * 1000.0))
+            kd_m = int(round(float(kd) * 1000.0))
+            kff_m = int(round(float(kff) * 1000.0))
+            ktilt_m = int(round(float(ktilt) * 1000.0))
+            lim = int(limit_cdeg)
+            ax = int(axis)
+            sg = int(sign)
+            if (kp_m < 0 or kd_m < 0 or kff_m < 0 or ktilt_m < 0 or
+                    not 100 <= lim <= 2500 or ax not in (0, 1) or sg not in (-1, 1)):
+                raise ValueError('ball pid range')
+        except (TypeError, ValueError):
+            self.bad_input('控球参数超出范围')
+            return
+        self._enqueue_or_issue('BALLPID', (kp_m, kd_m, kff_m, ktilt_m, lim, ax, sg))
+
+    @Slot(int)
+    def setBallAngleCdeg(self, angle_cdeg):
+        if not self.connected:
+            return
+        try:
+            ang = int(angle_cdeg)
+            if not -2500 <= ang <= 2500:
+                raise ValueError('ball angle range')
+        except (TypeError, ValueError):
+            self.bad_input('摆杆手动角须在 -2500～+2500 cdeg 之间')
+            return
+        self._enqueue_or_issue('BALLANG', (ang,))
 
     @Property(str, notify=changed)
     def wizardState(self):
