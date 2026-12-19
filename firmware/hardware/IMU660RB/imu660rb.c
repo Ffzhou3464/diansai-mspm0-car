@@ -53,9 +53,12 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #define REG_CTRL3 0x12U
 #define REG_CTRL4 0x13U
 #define REG_CTRL6 0x15U
+#define REG_CTRL8_XL 0x17U
 #define REG_CTRL9 0x18U
+#define REG_CTRL10_C 0x19U
 #define REG_STATUS 0x1eU
 #define REG_FRAME 0x20U
+#define REG_TIMESTAMP0 0x40U
 #define FRAME_BYTES 14U
 #define SENSOR_SETTLE_MS 150U
 #define RAD 0.0174532925199433f
@@ -80,8 +83,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #define TRIM_QUIET_RATE_DPS 0.5f
 #define CAL_GRAVITY_DROP_LIMIT 8U
 #define CAL_GRAVITY_RUN_LIMIT 2U
-#define GYRO_LSB_DPS 0.035f
-#define ACCEL_LSB_G 0.000244f
+#define GYRO_LSB_DPS 0.0175f
+#define ACCEL_LSB_G 0.000122f
 #define ATTITUDE_INTEGRAL_KI 0.05f
 #define ATTITUDE_INTEGRAL_LIMIT 0.02f
 #define RECORD_MAGIC 0x494D5543U
@@ -385,10 +388,12 @@ int imu660rb_init(Imu660rb *s, const ImuPort *p)
     TRY_IO(update_register(s, REG_CTRL9, 0x02, 0x02)); /* 关闭 I3C。 */
     TRY_IO(update_register(s, 0x62, 0x18, 0));
     TRY_IO(update_register(s, REG_CTRL3, 0x4c, 0x44)); /* BDU、自增、传感器四线 SPI。 */
-    TRY_IO(update_register(s, REG_ACCEL, 0xfc, 0x6c)); /* ±8 g、416 Hz。 */
-    TRY_IO(update_register(s, REG_GYRO, 0xff, 0x68));  /* ±1000 °/s、416 Hz。 */
-    TRY_IO(update_register(s, REG_CTRL4, 0x02, 0x02)); /* 硬件一级低通。 */
+    TRY_IO(update_register(s, REG_ACCEL, 0xfe, 0x6a));    /* ±4 g、416 Hz、LPF2_XL_EN=1。 */
+    TRY_IO(update_register(s, REG_GYRO, 0xff, 0x64));     /* ±500 °/s、416 Hz。 */
+    TRY_IO(update_register(s, REG_CTRL4, 0x02, 0x02));    /* 硬件一级低通。 */
     TRY_IO(update_register(s, REG_CTRL6, 0x07, 0x03));
+    TRY_IO(update_register(s, REG_CTRL8_XL, 0xe4, 0x20)); /* 硬件 LPF2 ODR/10 (~41.6 Hz)。 */
+    TRY_IO(update_register(s, REG_CTRL10_C, 0x20, 0x20)); /* 24-bit 硬件 TIMESTAMP (25 us/LSB)。 */
 
     /* The initial power delay precedes SW_RESET and ODR configuration.
      * Wait again after enabling measurement. On this board the initial gyro
@@ -766,15 +771,19 @@ static void update_runtime_trim(Imu660rb *s, const float corrected[3], float dt)
 {
     for (unsigned i = 0; i < 3; ++i)
     {
-        if (fabsf(corrected[i]) > TRIM_QUIET_RATE_DPS)
+        if (fabsf(corrected[i] - s->runtime_gyro_trim_dps[i]) > TRIM_QUIET_RATE_DPS)
         {
             s->trim_quiet_s = 0;
             return;
         }
     }
+    s->trim_quiet_s += dt;
+    if (s->trim_quiet_s > 10.0f)
+    {
+        s->trim_quiet_s = 10.0f;
+    }
     if (s->trim_quiet_s < TRIM_QUIET_SECONDS)
     {
-        s->trim_quiet_s += dt;
         return;
     }
 
@@ -845,11 +854,26 @@ static bool attitude(Imu660rb *s, const float corrected[3], float dt)
             }
         }
     }
-    float h = dt * 0.5f;
-    s->q[0] = q0 + (-q1 * w[0] - q2 * w[1] - q3 * w[2]) * h;
-    s->q[1] = q1 + (q0 * w[0] + q2 * w[2] - q3 * w[1]) * h;
-    s->q[2] = q2 + (q0 * w[1] - q1 * w[2] + q3 * w[0]) * h;
-    s->q[3] = q3 + (q0 * w[2] + q1 * w[1] - q2 * w[0]) * h;
+    const float dx = w[0] * dt, dy = w[1] * dt, dz = w[2] * dt;
+    const float theta2 = dx * dx + dy * dy + dz * dz;
+    float dq0, k;
+    if (theta2 < 1e-4f)
+    {
+        dq0 = 1.0f - theta2 * 0.125f;
+        k = 0.5f - theta2 * (1.0f / 48.0f);
+    }
+    else
+    {
+        const float theta = sqrtf(theta2);
+        const float half = 0.5f * theta;
+        dq0 = cosf(half);
+        k = sinf(half) / theta;
+    }
+    const float dq1 = dx * k, dq2 = dy * k, dq3 = dz * k;
+    s->q[0] = q0 * dq0 - q1 * dq1 - q2 * dq2 - q3 * dq3;
+    s->q[1] = q0 * dq1 + q1 * dq0 + q2 * dq3 - q3 * dq2;
+    s->q[2] = q0 * dq2 - q1 * dq3 + q2 * dq0 + q3 * dq1;
+    s->q[3] = q0 * dq3 + q1 * dq2 - q2 * dq1 + q3 * dq0;
     norm = 0;
     for (unsigned i = 0; i < 4; ++i)
     {
@@ -924,6 +948,19 @@ int imu660rb_poll(Imu660rb *s, uint32_t now, bool confirmed)
         invalidate_attitude(s, IMU_ERR_IO);
         return IMU_ERR_IO;
     }
+    uint8_t ts_bytes[3];
+    if (s->port.bus.read_reg(s->port.bus.handle, REG_TIMESTAMP0, ts_bytes, 3) != 0)
+    {
+        ++s->io_errors;
+        invalidate_attitude(s, IMU_ERR_IO);
+        return IMU_ERR_IO;
+    }
+    const uint32_t hw_ts = (uint32_t)ts_bytes[0] | ((uint32_t)ts_bytes[1] << 8) |
+                           ((uint32_t)ts_bytes[2] << 16);
+    const uint32_t hw_dt_us = ((hw_ts - s->last_hw_ts) & 0xFFFFFFU) * 25U;
+    s->last_hw_ts = hw_ts;
+    const bool first_hw = !s->hw_ts_started;
+    s->hw_ts_started = true;
     s->sample_us = now;
     ++s->samples;
     s->temperature_c = 25.0f + (float)word(bytes) * (1.0f / 256.0f);
@@ -933,7 +970,7 @@ int imu660rb_poll(Imu660rb *s, uint32_t now, bool confirmed)
     {
         s->gyro_raw_dps[i] = (float)word(bytes + 2 + 2 * i) * GYRO_LSB_DPS;
         s->accel_raw_g[i] = (float)word(bytes + 8 + 2 * i) * ACCEL_LSB_G;
-        if (fabsf(s->gyro_raw_dps[i]) >= 980.0f || fabsf(s->accel_raw_g[i]) >= 7.84f)
+        if (fabsf(s->gyro_raw_dps[i]) >= 490.0f || fabsf(s->accel_raw_g[i]) >= 3.92f)
         {
             saturated = true;
         }
@@ -978,6 +1015,11 @@ int imu660rb_poll(Imu660rb *s, uint32_t now, bool confirmed)
     s->gap_reported = false;
     uint32_t clamped_elapsed = elapsed > MAX_GAP_US ? MAX_GAP_US : elapsed;
     float dt = first ? 1.0f / (float)IMU660RB_SAMPLE_HZ : (float)clamped_elapsed * 0.000001f;
+    if (!first && !first_hw && hw_dt_us >= 500U && hw_dt_us <= MAX_HARD_GAP_US)
+    {
+        uint32_t used_us = hw_dt_us > MAX_GAP_US ? MAX_GAP_US : hw_dt_us;
+        dt = (float)used_us * 0.000001f;
+    }
     float gyro_cutoff = s->cutoff_hz > 0.0f ? (s->cutoff_hz < 60.0f ? 60.0f : s->cutoff_hz) : 0.0f;
     float accel_cutoff = s->cutoff_hz > 0.0f ? (s->cutoff_hz > 30.0f ? 30.0f : s->cutoff_hz) : 0.0f;
     float gyro_coeff = 6.283185307f * gyro_cutoff * dt;
@@ -1007,16 +1049,32 @@ int imu660rb_poll(Imu660rb *s, uint32_t now, bool confirmed)
     if (s->startup_zero_active)
     {
         float accel_norm_sq = accel[0] * accel[0] + accel[1] * accel[1] + accel[2] * accel[2];
-        bool still_ok = stationary && accel_norm_sq >= 0.81f && accel_norm_sq <= 1.21f &&
-                        fabsf(corrected[0]) <= 2.0f && fabsf(corrected[1]) <= 2.0f &&
-                        fabsf(corrected[2]) <= 2.0f;
-        if (!still_ok)
+        bool real_motion = accel_norm_sq < 0.81f || accel_norm_sq > 1.21f ||
+                           fabsf(corrected[0]) > 2.0f || fabsf(corrected[1]) > 2.0f ||
+                           fabsf(corrected[2]) > 2.0f;
+        if (real_motion || (s->startup_zero_count > 0U && !stationary))
         {
             s->startup_zero_active = false;
             s->startup_zero_done = false;
             s->runtime_gyro_trim_dps[0] = 0.0f;
             s->runtime_gyro_trim_dps[1] = 0.0f;
             s->runtime_gyro_trim_dps[2] = 0.0f;
+        }
+        else if (s->startup_zero_count == 0U && !stationary)
+        {
+            if (!s->startup_zero_wait_started)
+            {
+                s->startup_zero_wait_us = now;
+                s->startup_zero_wait_started = true;
+            }
+            else if ((uint32_t)(now - s->startup_zero_wait_us) > 1500000U)
+            {
+                s->startup_zero_active = false;
+                s->startup_zero_done = false;
+                s->runtime_gyro_trim_dps[0] = 0.0f;
+                s->runtime_gyro_trim_dps[1] = 0.0f;
+                s->runtime_gyro_trim_dps[2] = 0.0f;
+            }
         }
         else
         {
@@ -1297,7 +1355,7 @@ failed:
 
 #ifndef IMU660RB_HOST_TEST
 /* =========================== MSPM0G3507 硬件适配 =========================== */
-// 地猛星核心板排针 A12，GPIO 软件片选（低有效）。
+// SPI1 软件片选（PA12，低有效）。
 #define IMU660RB_CS_PORT GPIOA
 #define IMU660RB_CS_PIN DL_GPIO_PIN_12
 #define IMU660RB_CS_IOMUX IOMUX_PINCM34

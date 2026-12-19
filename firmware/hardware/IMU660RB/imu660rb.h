@@ -154,13 +154,15 @@ typedef struct
     uint32_t calibration_samples, calibration_started_us, calibration_duration_us;
     uint8_t calibration_gravity_drops, calibration_gravity_run;
     uint32_t last_us, last_probe_us, last_euler_us;
+    uint32_t last_hw_ts, startup_zero_wait_us;
     bool clock_started, probe_started, filter_started, tilt_started, gap_reported;
+    bool hw_ts_started, startup_zero_wait_started;
 } Imu660rb;
 
 /* =============================== 对外接口 =============================== */
 /** 初始化、等待传感器稳定、丢弃锁存的启动样本并尝试加载参数。
  * 返回 0 表示芯片可用；参数有效性看 calibrated。
- * 量程固定 ±4 g、±1000 °/s，输出 416 Hz。
+ * 量程固定 ±4 g、±500 °/s，输出 416 Hz。
  * 无保存参数不会自动校准；应通过菜单、按键或命令主动调用 start_calibration。
  */
 int imu660rb_init(Imu660rb *imu, const ImuPort *port);
@@ -204,7 +206,7 @@ void imu660rb_reset_attitude(Imu660rb *imu);
 bool imu660rb_accel_six_face(ImuCalibration *cal, const float faces[6][3]);
 
 /** MSPM0G3507 平台：在 SYSCFG_DL_init 后构造接口，内部只初始化 IMU 的引脚和 SPI1。
- * PB9→SPC，PB8→SDI，PB7←SDO，PA12（地猛星 A12）→CS；SPI1 独占，Mode 3、4 MHz。
+ * PB9→SPC，PB8→SDI，PB7←SDO，PA12→CS；SPI1 独占，Mode 3、4 MHz。
  * 本函数会重新配置 SPI1，其他器件不能同时占用这组外设/引脚。
  * BUSCLK 默认等于 CPUCLK_FREQ；不同时由编译宏 IMU660RB_BUSCLK_HZ 指定。
  * 保留 Flash 最后两个 1KB 扇区 [0x1F800,0x20000)，TI noinit/location 防止与程序重叠。

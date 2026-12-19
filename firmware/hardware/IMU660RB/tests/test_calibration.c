@@ -14,6 +14,8 @@ static int16_t gyro_z_counts;
 static bool noisy_gyro_z, noisy_accel_y;
 static int16_t accel_y_override, accel_z_override;
 static bool simulate_startup, startup_frame_pending;
+static bool simulate_hw_ts;
+static uint32_t hw_ts_ticks;
 static uint32_t settle_wait_ms;
 static unsigned burst_reads;
 static uint8_t registers[0x80];
@@ -52,13 +54,13 @@ static int32_t rd(void *h, uint8_t reg, uint8_t *data, uint16_t length)
         else {
             data[2] = moving ? 0xff : 10; data[3] = moving ? 0x7f : 0;
             const int sign = (burst_reads & 1U) ? -1 : 1;
-            const uint16_t gz = (uint16_t)(gyro_z_counts + (noisy_gyro_z ? 20 * sign : 0));
+            const uint16_t gz = (uint16_t)(2 * gyro_z_counts + (noisy_gyro_z ? 40 * sign : 0));
             data[6] = (uint8_t)gz;
             data[7] = (uint8_t)(gz >> 8);
-            const uint16_t ay = (uint16_t)(noisy_accel_y ? 300 * sign : accel_y_override);
+            const uint16_t ay = (uint16_t)(noisy_accel_y ? 600 * sign : 2 * accel_y_override);
             data[10] = (uint8_t)ay;
             data[11] = (uint8_t)(ay >> 8);
-            const uint16_t az = (uint16_t)(accel_z_override ? accel_z_override : (upside_down ? -4098 : 4098));
+            const uint16_t az = (uint16_t)(accel_z_override ? 2 * accel_z_override : (upside_down ? -8197 : 8197));
             data[12] = (uint8_t)az;
             data[13] = (uint8_t)(az >> 8);
             if (startup_frame_pending) {
@@ -69,6 +71,11 @@ static int32_t rd(void *h, uint8_t reg, uint8_t *data, uint16_t length)
                 startup_frame_pending = false;
             }
         }
+    }
+    if (reg == 0x40 && length == 3 && simulate_hw_ts) {
+        data[0] = (uint8_t)(hw_ts_ticks & 0xFFU);
+        data[1] = (uint8_t)((hw_ts_ticks >> 8) & 0xFFU);
+        data[2] = (uint8_t)((hw_ts_ticks >> 16) & 0xFFU);
     }
     return 0;
 }
@@ -84,7 +91,9 @@ int main(void) {
     ImuPort port={.bus={wr,rd,0},.delay_ms=delay,.storage_read=sr,.storage_write=sw};
     Imu660rb imu,reboot;ImuCalProtocol p;memset(slots,255,sizeof slots);
     assert(imu660rb_init(&imu,&port)==0);assert(!imu.calibrated);
-    assert(registers[0x10] == 0x6c && IMU660RB_CAL_DEFAULT_MS == 60000U);
+    assert(registers[0x10] == 0x6a && registers[0x11] == 0x64 &&
+           (registers[0x17] & 0xe4U) == 0x20U && (registers[0x19] & 0x20U) == 0x20U &&
+           IMU660RB_CAL_DEFAULT_MS == 60000U);
     for (unsigned i = 0; i < 3U; ++i) assert(imu.attitude_integral[i] == 0.0f);
     imu_cal_protocol_init(&p,&imu,send_line,0);
     command(&p,"\r\n",0);assert(output[0]=='\0');
@@ -667,6 +676,75 @@ int main(void) {
     assert(imu660rb_poll(&imu, t, false) == IMU_NEW_SAMPLE);
     assert(!imu.startup_zero_active && !imu.startup_zero_done);
     assert(imu.runtime_gyro_trim_dps[2] == 0.0f);
+
+    /* 回归 1：上电前 20 帧 stationary_hint=false，随后连续静止 2.5 s 仍能完成 startup_zero */
+    assert(imu660rb_init(&imu, &port) == IMU_OK);
+    gyro_z_counts = 10; /* 0.35 dps */
+    accel_y_override = 0;
+    accel_z_override = 4098;
+    for (uint32_t i = 0; i < 20U; ++i) {
+        t += 2500U;
+        assert(imu660rb_poll(&imu, t, true) == IMU_NEW_SAMPLE);
+        assert(imu.startup_zero_active && imu.startup_zero_count == 0U);
+    }
+    for (uint32_t i = 0; i < 1100U; ++i) {
+        t += 2500U;
+        if (i % 4U == 0U) imu660rb_set_stationary_hint(&imu, t, true);
+        assert(imu660rb_poll(&imu, t, true) == IMU_NEW_SAMPLE);
+    }
+    assert(imu.startup_zero_done);
+    assert(fabsf(imu.runtime_gyro_trim_dps[2] - 0.35f) < 0.05f);
+
+    /* 回归 2：0.60 dps 残余温漂下 update_runtime_trim 收敛且静置 >2.5 s 后 trim_quiet_s 越过 2.5f */
+    assert(imu660rb_init(&imu, &port) == IMU_OK);
+    imu.calibrated = true;
+    memset(imu.cal.gyro_bias, 0, sizeof imu.cal.gyro_bias);
+    imu.cal.gyro_scale[2] = 1.0f;
+    imu.startup_zero_active = false;
+    imu.runtime_gyro_trim_dps[2] = 0.25f;
+    gyro_z_counts = 17; /* 34 * 0.0175 = 0.595 dps (> 0.5 dps) */
+    for (uint32_t i = 0; i < 2000U; ++i) {
+        t += 2500U;
+        if (i % 4U == 0U) imu660rb_set_stationary_hint(&imu, t, true);
+        assert(imu660rb_poll(&imu, t, true) == IMU_NEW_SAMPLE);
+    }
+    assert(imu.trim_quiet_s > 2.5f);
+    assert(imu.runtime_gyro_trim_dps[2] > 0.45f && imu.runtime_gyro_trim_dps[2] <= 0.65f);
+
+    /* 回归 3：硬件 24-bit TIMESTAMP 步进 96 ticks (2400 us) 时，软件 now_us 抖动 ±800 us 仍精确积分 */
+    assert(imu660rb_init(&imu, &port) == IMU_OK);
+    imu.calibrated = true;
+    memset(imu.cal.gyro_bias, 0, sizeof imu.cal.gyro_bias);
+    imu.cal.gyro_scale[2] = 1.0f;
+    imu.startup_zero_active = false;
+    imu.runtime_gyro_trim_dps[2] = 0.0f;
+    upside_down = false;
+    accel_y_override = 0;
+    accel_z_override = 4098;
+    gyro_z_counts = 0;
+    simulate_hw_ts = true;
+    hw_ts_ticks = 1000U;
+    for (uint32_t i = 0; i < 100U; ++i) {
+        t += 2400U;
+        hw_ts_ticks += 96U;
+        if (i % 4U == 0U) imu660rb_set_stationary_hint(&imu, t, true);
+        assert(imu660rb_poll(&imu, t, true) == IMU_NEW_SAMPLE);
+    }
+    assert(imu.attitude_valid);
+    imu660rb_update_euler(&imu);
+    const float yaw_before = imu.yaw_continuous_deg;
+    gyro_z_counts = 1000; /* +35.0 dps */
+    for (uint32_t i = 0; i < 200U; ++i) {
+        const int32_t jitter = (i & 1U) ? 800 : -800;
+        const uint32_t t_step = (uint32_t)(2400 + jitter);
+        t += t_step;
+        hw_ts_ticks += 96U; /* 精确 2400 us */
+        assert(imu660rb_poll(&imu, t, true) == IMU_NEW_SAMPLE);
+    }
+    imu660rb_update_euler(&imu);
+    const float expected_dyaw = 35.0f * (200.0f * 0.0024f); /* 16.8 deg */
+    assert(fabsf((imu.yaw_continuous_deg - yaw_before) - expected_dyaw) < 0.6f);
+    simulate_hw_ts = false;
 
     puts("calibration tests passed: real driver, commands, error codes, deduplication, calibration, persistence/reload, motion, cancellation, save failure, timeout, attitude reset");
     return 0;
