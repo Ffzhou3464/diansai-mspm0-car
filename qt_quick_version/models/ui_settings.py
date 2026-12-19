@@ -19,6 +19,13 @@ DEFAULTS: dict[str, Any] = {
     "trackJunctions": "0",
     "trackInvertSteer": False,
     "trackAdaptive": True,
+    "trackMode": 0,
+    "cornerAdvanceMm": "70",
+    "ballTargetCm": "3.0",
+    "pendulumAmpCm": "5.0",
+    "pendulumKp": "10.0",
+    "pendulumKi": "0.0",
+    "pendulumKd": "0.5",
     "actualDistance": "100",
     "activeHigh": True,
 }

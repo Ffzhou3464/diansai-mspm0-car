@@ -143,7 +143,7 @@ class AppRuntime(QObject):
     @Property(int, notify=changed)
     def lastTab(self) -> int:
         val = int(self._settings.value("window/lastTab", 0))
-        return val if 0 <= val <= 3 else 0
+        return val if 0 <= val <= 4 else 0
 
     @Slot(int, int, int, int, bool, int)
     def saveWindowState(self, x: int, y: int, width: int, height: int, maximized: bool, tab: int) -> None:
@@ -153,7 +153,7 @@ class AppRuntime(QObject):
             self._settings.setValue("window/width", int(width))
             self._settings.setValue("window/height", int(height))
         self._settings.setValue("window/maximized", bool(maximized))
-        self._settings.setValue("window/lastTab", max(0, min(3, int(tab))))
+        self._settings.setValue("window/lastTab", max(0, min(4, int(tab))))
         self._settings.sync()
 
     @Slot()

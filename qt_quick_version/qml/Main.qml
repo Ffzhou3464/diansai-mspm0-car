@@ -7,6 +7,7 @@ import "motor" as Motor
 import "motion" as Motion
 import "imu" as Imu
 import "serial_sensor" as SerialSensor
+import "competition_h" as CompetitionH
 
 ApplicationWindow {
     id: root
@@ -32,7 +33,7 @@ ApplicationWindow {
     property int currentTab: 0
     property bool forceCloseApproved: false
     property string toastMessage: ""
-    readonly property var navItems: ["电机与标定", "运动与循迹", "姿态与校准", "串口与传感"]
+    readonly property var navItems: ["电机与标定", "运动与循迹", "姿态与校准", "串口与传感", "26电赛H题"]
 
     function showToast(msg) { if (!msg) return; toastMessage = msg; toastTimer.restart() }
     Timer { id: toastTimer; interval: 3000; onTriggered: root.toastMessage = "" }
@@ -223,6 +224,10 @@ ApplicationWindow {
                 Motion.MotionPage { id: motionPage }
                 Imu.ImuPage { id: imuPage }
                 SerialSensor.SerialSensorPage { id: serialSensorPage }
+                CompetitionH.CompetitionHPage {
+                    id: competitionHPage
+                    onToastRequested: function(msg) { root.showToast(msg) }
+                }
             }
         }
 
