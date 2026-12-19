@@ -603,7 +603,14 @@ class ImuModel(QObject):
             return (-180.0, 180.0) if angles else (-5.0, 5.0)
         low, high = min(values), max(values)
         padding = max((high - low) * 0.12, 0.01 if angles else 0.005)
-        return low - padding, high + padding
+        low -= padding
+        high += padding
+        min_span = 1.0 if angles else 2.0
+        if high - low < min_span:
+            center = 0.5 * (low + high)
+            low = center - 0.5 * min_span
+            high = center + 0.5 * min_span
+        return low, high
 
     @staticmethod
     def _scale_limit(scale: str) -> float:

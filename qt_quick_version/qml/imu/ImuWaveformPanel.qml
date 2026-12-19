@@ -10,8 +10,17 @@ Components.SurfaceCard {
     id: root
     property var readings: imuModel.latest
     property string chartMode: "angle"
+    property real windowSeconds: 10
+    property string verticalScale: "自动"
+    property var selectedChannels: [true, true, true]
     property bool unwrapYaw: true
-    property bool smoothDisplay: false
+    property bool smoothDisplay: true
+
+    function toggleChannel(idx) {
+        const next = root.selectedChannels.slice()
+        next[idx] = !next[idx]
+        root.selectedChannels = next
+    }
 
     FileDialog {
         id: exportDialog
@@ -102,9 +111,63 @@ Components.SurfaceCard {
             checked: root.smoothDisplay
             onToggled: root.smoothDisplay = checked
         }
+        Components.SegmentedControl {
+            objectName: "imuScaleSegment"
+            items: ["自动", "分轴自动", "±10", "±180"]
+            currentIndex: Math.max(0, ["自动", "分轴自动", "±10", "±180"].indexOf(root.verticalScale))
+            equalWidth: false
+            onSelected: function(idx) {
+                root.verticalScale = ["自动", "分轴自动", "±10", "±180"][idx]
+            }
+        }
+        RowLayout {
+            spacing: Theme.Theme.spaceXs
+            Repeater {
+                model: root.chartMode === "angle"
+                       ? [{name: "Roll", color: Theme.Theme.roll},
+                          {name: "Pitch", color: Theme.Theme.pitch},
+                          {name: "Yaw", color: Theme.Theme.yaw}]
+                       : [{name: "Gx", color: Theme.Theme.roll},
+                          {name: "Gy", color: Theme.Theme.pitch},
+                          {name: "Gz", color: Theme.Theme.yaw}]
+                delegate: Rectangle {
+                    required property int index
+                    required property var modelData
+                    readonly property bool active: Boolean(root.selectedChannels[index])
+                    objectName: "imuLegend_" + index
+                    implicitWidth: legendRow.implicitWidth + 14
+                    implicitHeight: 24
+                    radius: 6
+                    color: active ? Theme.Theme.surfaceAlt : "transparent"
+                    border.width: 1
+                    border.color: active ? modelData.color : Theme.Theme.border
+                    opacity: active ? 1.0 : 0.45
+                    RowLayout {
+                        id: legendRow
+                        anchors.centerIn: parent
+                        spacing: 5
+                        Rectangle {
+                            width: 8; height: 8; radius: 4
+                            color: modelData.color
+                        }
+                        Text {
+                            text: modelData.name
+                            color: Theme.Theme.text
+                            font.family: Theme.Theme.fontMono
+                            font.pixelSize: Theme.Theme.fontCaption
+                        }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.toggleChannel(parent.index)
+                    }
+                }
+            }
+        }
         Item { Layout.fillWidth: true }
         Text {
-            text: imuModel.cursorActive ? imuModel.cursorText : "滚轮缩放时间窗 · 移动鼠标读取时刻数值"
+            text: imuModel.cursorActive ? imuModel.cursorText : ("时间窗 " + root.windowSeconds.toFixed(1) + "s · 滚轮缩放")
             color: Theme.Theme.secondary
             font.family: Theme.Theme.fontMono
             font.pixelSize: Theme.Theme.fontCaption
@@ -116,5 +179,15 @@ Components.SurfaceCard {
         Layout.fillHeight: true
         plotSource: imuModel
         plotData: imuModel.plotAxes
+        mode: root.chartMode
+        windowSeconds: root.windowSeconds
+        verticalScale: root.verticalScale
+        selected: root.selectedChannels
+        unwrapYaw: root.unwrapYaw
+        smoothing: root.smoothDisplay
+        onZoomRequested: function(zoomIn) {
+            const next = zoomIn ? root.windowSeconds * 0.8 : root.windowSeconds * 1.25
+            root.windowSeconds = Math.max(2, Math.min(30, Math.round(next * 10) / 10))
+        }
     }
 }

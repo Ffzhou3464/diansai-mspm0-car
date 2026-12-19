@@ -23,7 +23,7 @@ Item {
     property real plotLeft: 78
     property real plotRight: 22
     property real plotTop: 18
-    property real plotBottom: 36
+    property real plotBottom: 42
     readonly property real activeCursorRatio: chart.externalPlot
                                               ? chart.externalCursorRatio : imuModel.cursorRatio
     readonly property bool cursorVisible: chart.externalPlot
@@ -168,9 +168,9 @@ Item {
             property real seconds: chart.plotData.xStart
                                    + index * (chart.plotData.xEnd - chart.plotData.xStart) / 5
             x: chart.plotLeft + index * plotArea.width / 5 - 34
-            y: plotArea.y + plotArea.height + 4
+            y: plotArea.y + plotArea.height + 3
             width: 68
-            height: 18
+            height: 16
             text: Number(seconds).toFixed(1) + "s"
             color: Theme.Theme.secondary
             horizontalAlignment: Text.AlignHCenter
@@ -289,7 +289,7 @@ Item {
         anchors.left: parent.left
         anchors.bottom: parent.bottom
         anchors.leftMargin: chart.plotLeft + 4
-        anchors.bottomMargin: 5
+        anchors.bottomMargin: 4
         text: chart.axisLabel
         color: Theme.Theme.muted
         font.family: AppFonts.ui

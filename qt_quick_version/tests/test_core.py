@@ -262,7 +262,7 @@ def test_independent_attitude_axes_keep_device_values_and_roll_wrap_break():
     model.updatePlot(500, 10, 'angle', [True] * 3, '分轴自动', False)
     lanes = model.plotAxes['lanes']
     assert [lane['channel'] for lane in lanes] == ['roll', 'pitch', 'yaw']
-    assert all(lane['yMax'] - lane['yMin'] < 0.15 for lane in lanes)
+    assert all(abs((lane['yMax'] - lane['yMin']) - 1.0) < 1e-6 for lane in lanes)
     assert model.plotData['curves']['roll'][0][-1][1] == 177.35
     model.updatePlot(500, 10, 'angle', [True, False, True], '分轴自动', False)
     assert [lane['channel'] for lane in model.plotAxes['lanes']] == ['roll', 'yaw']

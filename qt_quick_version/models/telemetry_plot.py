@@ -43,13 +43,19 @@ class TelemetryPlot(QQuickPaintedItem):
         self._refresh_timer.setInterval(16)
         self._refresh_timer.timeout.connect(self.refreshRequested)
         self._zero_pen = QPen(QColor('#8290A5'), 1.0, Qt.PenStyle.DotLine)
+        def _curve_pen(color: str, width: float = 2.0, style: Qt.PenStyle = Qt.PenStyle.SolidLine) -> QPen:
+            pen = QPen(QColor(color), width, style)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            return pen
+
         self._pens = (
-            QPen(QColor('#D73651'), 1.7),
-            QPen(QColor('#008875'), 1.7),
-            QPen(QColor('#2164C8'), 1.7),
-            QPen(QColor('#D97706'), 1.7),
-            QPen(QColor('#E17C8C'), 1.2, Qt.PenStyle.DashLine),
-            QPen(QColor('#4BB5A4'), 1.2, Qt.PenStyle.DashLine),
+            _curve_pen('#D73651'),
+            _curve_pen('#008875'),
+            _curve_pen('#2164C8'),
+            _curve_pen('#D97706'),
+            _curve_pen('#E17C8C', 2.0, Qt.PenStyle.DashLine),
+            _curve_pen('#4BB5A4', 2.0, Qt.PenStyle.DashLine),
         )
         self.setAntialiasing(True)
         self.visibleChanged.connect(self._on_visible_changed)

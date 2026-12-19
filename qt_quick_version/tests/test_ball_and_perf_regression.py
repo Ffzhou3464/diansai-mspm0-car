@@ -154,3 +154,30 @@ def test_telemetry_plot_polyline_cache_and_visibility_pause():
     # Parentless QQuickItem without window has isVisible()==False after setVisible(False),
     # so liveRefresh stays paused until item is visible in a scene.
     assert plot.liveRefresh is False
+
+
+def test_imu_auto_bounds_minimum_span_and_pen_style():
+    from PySide6.QtCore import Qt
+    from models.imu_model import ImuModel
+
+    _ensure_app()
+    low_a, high_a = ImuModel._auto_bounds([[(0.0, 0.005), (1.0, -0.005)]], angles=True)
+    assert (high_a - low_a) >= 1.0 - 1e-9
+    assert abs((low_a + high_a) * 0.5) < 1e-6
+
+    low_g, high_g = ImuModel._auto_bounds([[(0.0, 5.01), (1.0, 4.99)]], angles=False)
+    assert (high_g - low_g) >= 2.0 - 1e-9
+    assert abs((low_g + high_g) * 0.5 - 5.0) < 1e-6
+
+    plot = TelemetryPlot()
+    for pen in plot._pens:
+        assert pen.widthF() == 2.0
+        assert pen.capStyle() == Qt.PenCapStyle.RoundCap
+        assert pen.joinStyle() == Qt.PenJoinStyle.RoundJoin
+
+    imu_panel = (Path(__file__).resolve().parents[1] / "qml" / "imu" / "ImuWaveformPanel.qml").read_text(encoding="utf-8")
+    for prop in ("mode: root.chartMode", "windowSeconds: root.windowSeconds",
+                 "verticalScale: root.verticalScale", "selected: root.selectedChannels",
+                 "unwrapYaw: root.unwrapYaw", "smoothing: root.smoothDisplay",
+                 "onZoomRequested:", "imuScaleSegment", "imuLegend_"):
+        assert prop in imu_panel
