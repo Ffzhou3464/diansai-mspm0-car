@@ -63,6 +63,7 @@ class SerialWorker(QThread):
         self._motor_stop = None
         self._motor_ping = False
         self._last_motor_write_completed_at = 0.0
+        self._last_flush_at = 0.0
 
     def request_open(self, port: str, baud: int) -> None:
         self._enqueue_command(("open", port, baud))
@@ -168,10 +169,14 @@ class SerialWorker(QThread):
         while not self._stop_event.is_set():
             self._wake_event.clear()
             received = self._run_once()
+            now = time.monotonic()
+            if self._serial is not None and now - self._last_flush_at >= 0.25:
+                self._flush_logs()
+                self._last_flush_at = now
             if received or not self._commands.empty() or self._has_pending_motor_request():
                 continue
             # Event 可被跨线程请求立即唤醒；连接空闲时短暂等待，避免忙轮询。
-            self._wake_event.wait(.001 if self._serial is not None else .1)
+            self._wake_event.wait(.002 if self._serial is not None else .1)
         self._close_connection()
 
     def _run_once(self) -> bool:
@@ -254,6 +259,7 @@ class SerialWorker(QThread):
             self._event("close", b"")
         except OSError as exc:
             self.errorOccurred.emit(f"关闭旧日志时写入失败：{exc}")
+        self._flush_logs()
         self._close_files()
         self._jsonl, self._raw, self._log_path = summary, raw, str(path)
         self.logPathChanged.emit(self._log_path)
@@ -294,6 +300,7 @@ class SerialWorker(QThread):
             self._log_path = str(path)
             self._control_lines = ControlLines()
             self._last_motor_write_completed_at = 0.0
+            self._last_flush_at = time.monotonic()
             self._port = port
             self._baud = baud
             self._event("open", b"", port=port, baud=baud)
@@ -335,6 +342,7 @@ class SerialWorker(QThread):
             self._event("close", b"")
         except OSError as exc:
             self.errorOccurred.emit(f"关闭日志时写入失败：{exc}")
+        self._flush_logs()
         try:
             connection.close()
         except Exception as exc:
@@ -376,7 +384,6 @@ class SerialWorker(QThread):
             self._event("rx", data)
             if self._raw is not None:
                 self._raw.write(data)
-                self._raw.flush()
 
             for line in self._control_lines.feed(data):
                 if line.startswith("BOOT IMU_CAL_V1"):
@@ -399,6 +406,7 @@ class SerialWorker(QThread):
             return True
         except Exception as exc:
             self.errorOccurred.emit(f"串口接收失败：{exc}")
+            self._flush_logs()
             self._close_connection()
             return False
 
@@ -415,9 +423,18 @@ class SerialWorker(QThread):
             **extra,
         }
         stream.write(json.dumps(record, ensure_ascii=False) + "\n")
-        stream.flush()
+
+    def _flush_logs(self) -> None:
+        for stream_name in ("_jsonl", "_raw"):
+            stream = getattr(self, stream_name)
+            if stream is not None:
+                try:
+                    stream.flush()
+                except OSError:
+                    pass
 
     def _close_files(self) -> None:
+        self._flush_logs()
         for stream_name in ("_jsonl", "_raw"):
             stream = getattr(self, stream_name)
             if stream is not None:

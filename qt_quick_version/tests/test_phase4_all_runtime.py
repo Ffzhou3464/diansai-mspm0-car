@@ -91,15 +91,9 @@ def test_phase4_imu_serial_grayscale_offscreen_runtime(tmp_path):
         assert any(b"ICAL,GET_ZSCALE,1" in p for p in sent)
         assert any(b"ICAL,SET_ZSCALE,2,10000" in p for p in sent)
 
-        # 2. 第 3 页「串口与传感」
+        # 2. 第 3 页「串口与传感」（直展灰度详情，无串口文本刷屏页）
         _find_child(win, "navTab_3").click()
         app.processEvents()
-        send_input = _find_child(win, "serialSendInput")
-        send_input.setProperty("text", "STATUS")
-        _find_child(win, "serialSendButton").clicked.emit()
-        _find_child(win, "serialClearTerminalButton").clicked.emit()
-        app.processEvents()
-        assert any(b"STATUS\n" in p for p in sent)
 
         # 灰度探头 X1–X8 绑定检查
         sm._grayscale._snapshot = {

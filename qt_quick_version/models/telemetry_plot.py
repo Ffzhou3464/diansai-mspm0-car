@@ -35,10 +35,14 @@ class TelemetryPlot(QQuickPaintedItem):
         self._source = None
         self._pwm_plot = False
         self._smoothing = False
+        self._live_refresh_requested = False
+        self._cached_key = None
+        self._cached_polylines = []
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._refresh_timer.setInterval(16)
         self._refresh_timer.timeout.connect(self.refreshRequested)
+        self._zero_pen = QPen(QColor('#8290A5'), 1.0, Qt.PenStyle.DotLine)
         self._pens = (
             QPen(QColor('#D73651'), 1.7),
             QPen(QColor('#008875'), 1.7),
@@ -48,21 +52,36 @@ class TelemetryPlot(QQuickPaintedItem):
             QPen(QColor('#4BB5A4'), 1.2, Qt.PenStyle.DashLine),
         )
         self.setAntialiasing(True)
+        self.visibleChanged.connect(self._on_visible_changed)
 
     @Property(QObject)
     def plotSource(self):
         return self._source
+
+    def _on_plot_source_changed(self):
+        if self.isVisible():
+            self.update()
+
+    def _on_visible_changed(self):
+        if self.isVisible():
+            if self._live_refresh_requested and not self._refresh_timer.isActive():
+                self._refresh_timer.start()
+            self.update()
+        else:
+            self._refresh_timer.stop()
 
     @plotSource.setter
     def plotSource(self, source):
         if self._source is source:
             return
         if self._source is not None:
-            self._source.plotDataChanged.disconnect(self.update)
+            self._source.plotDataChanged.disconnect(self._on_plot_source_changed)
         self._source = source
         if source is not None:
-            source.plotDataChanged.connect(self.update)
-        self.update()
+            source.plotDataChanged.connect(self._on_plot_source_changed)
+        self._cached_key = None
+        if self.isVisible():
+            self.update()
 
     @Property(bool)
     def pwmPlot(self):
@@ -79,7 +98,8 @@ class TelemetryPlot(QQuickPaintedItem):
 
     @liveRefresh.setter
     def liveRefresh(self, enabled: bool) -> None:
-        if enabled:
+        self._live_refresh_requested = bool(enabled)
+        if enabled and self.isVisible():
             self._refresh_timer.start()
         else:
             self._refresh_timer.stop()
@@ -91,12 +111,14 @@ class TelemetryPlot(QQuickPaintedItem):
     @smoothing.setter
     def smoothing(self, enabled: bool) -> None:
         self._smoothing = enabled
-        self.update()
+        self._cached_key = None
+        if self.isVisible():
+            self.update()
 
     def paint(self, painter):
         source = self._source
         width, height = self.width(), self.height()
-        if source is None or width <= 0 or height <= 0:
+        if not self.isVisible() or source is None or width <= 0 or height <= 0:
             return
         data = source.pwmPlotData if self._pwm_plot else source.plotData
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -109,7 +131,6 @@ class TelemetryPlot(QQuickPaintedItem):
             lane['channel']: (index, lane['yMin'], lane['yMax'])
             for index, lane in enumerate(lanes)
         }
-        zero_pen = QPen(QColor('#8290A5'), 1.0, Qt.PenStyle.DotLine)
         zero_axes = ([(lane['channel'], lane['yMin'], lane['yMax']) for lane in lanes]
                      if lanes else [('', data['yMin'], data['yMax'])])
         for name, y_min, y_max in zero_axes:
@@ -117,22 +138,29 @@ class TelemetryPlot(QQuickPaintedItem):
                 lane_index = lane_by_channel.get(name, (0, y_min, y_max))[0]
                 top = lane_index * lane_height
                 y = top + y_max * lane_height / (y_max - y_min)
-                painter.setPen(zero_pen)
+                painter.setPen(self._zero_pen)
                 painter.drawLine(QPointF(0, y), QPointF(width, y))
-        has_lines = False
-        for name, pen in zip(data.get('seriesOrder', ()), self._pens):
-            lane_index, y0, y1 = lane_by_channel.get(name, (0, data['yMin'], data['yMax']))
-            top = lane_index * lane_height
-            scale_y = lane_height / max(1e-9, y1 - y0)
+        cache_key = (id(data), width, height, self._smoothing, self._pwm_plot)
+        if cache_key == self._cached_key:
+            polylines = self._cached_polylines
+        else:
+            polylines = []
+            for name, pen in zip(data.get('seriesOrder', ()), self._pens):
+                lane_index, y0, y1 = lane_by_channel.get(name, (0, data['yMin'], data['yMax']))
+                top = lane_index * lane_height
+                scale_y = lane_height / max(1e-9, y1 - y0)
+                for segment in data['curves'].get(name, []):
+                    if len(segment) < 2:
+                        continue
+                    points = QPolygonF([
+                        QPointF((x - x0) * scale_x, top + (y1 - y) * scale_y)
+                        for x, y in display_points(segment, self._smoothing)
+                    ])
+                    polylines.append((pen, points))
+            self._cached_key = cache_key
+            self._cached_polylines = polylines
+        for pen, points in polylines:
             painter.setPen(pen)
-            for segment in data['curves'].get(name, []):
-                if len(segment) < 2:
-                    continue
-                points = QPolygonF([
-                    QPointF((x - x0) * scale_x, top + (y1 - y) * scale_y)
-                    for x, y in display_points(segment, self._smoothing)
-                ])
-                painter.drawPolyline(points)
-                has_lines = True
-        if has_lines and not self._pwm_plot:
+            painter.drawPolyline(points)
+        if polylines and not self._pwm_plot:
             source.record_plot_paint()

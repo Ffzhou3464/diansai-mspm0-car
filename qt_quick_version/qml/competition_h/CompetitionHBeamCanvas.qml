@@ -12,11 +12,16 @@ Components.SurfaceCard {
     property bool showTriTargets: false
     property string visionOverlayText: ""
 
-    onTargetCmChanged: canvas.requestPaint()
-    onActualCmChanged: canvas.requestPaint()
-    onAngleDegChanged: canvas.requestPaint()
-    onShowTriTargetsChanged: canvas.requestPaint()
-    onVisionOverlayTextChanged: canvas.requestPaint()
+    function repaintIfVisible() {
+        if (visible) canvas.requestPaint()
+    }
+
+    onVisibleChanged: repaintIfVisible()
+    onTargetCmChanged: repaintIfVisible()
+    onActualCmChanged: repaintIfVisible()
+    onAngleDegChanged: repaintIfVisible()
+    onShowTriTargetsChanged: repaintIfVisible()
+    onVisionOverlayTextChanged: repaintIfVisible()
 
     Canvas {
         id: canvas

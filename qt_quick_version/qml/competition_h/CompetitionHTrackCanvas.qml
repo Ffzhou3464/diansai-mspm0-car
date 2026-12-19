@@ -10,12 +10,17 @@ Components.SurfaceCard {
     property string highlightMode: "full" // "full" | "ab"
     property var points: []
 
-    function clearTrack() {
-        points = []
-        canvas.requestPaint()
+    function repaintIfVisible() {
+        if (visible) canvas.requestPaint()
     }
 
-    onHighlightModeChanged: canvas.requestPaint()
+    function clearTrack() {
+        points = []
+        repaintIfVisible()
+    }
+
+    onVisibleChanged: repaintIfVisible()
+    onHighlightModeChanged: repaintIfVisible()
 
     Connections {
         target: serialModel.motor
@@ -31,7 +36,7 @@ Components.SurfaceCard {
                     root.points = pts
                 }
             }
-            canvas.requestPaint()
+            root.repaintIfVisible()
         }
     }
 

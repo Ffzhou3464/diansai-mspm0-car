@@ -531,6 +531,16 @@ class MotorControlModel(QObject):
         if self.view['canRunMotion']:
             self.issue('ODOMRESET')
 
+    @Slot()
+    def saveBallZero(self):
+        if self.connected:
+            self.issue('BALLZERO')
+
+    @Slot()
+    def homeBallBeam(self):
+        if self.connected:
+            self.issue('BALLHOME')
+
     @Property(str, notify=changed)
     def wizardState(self):
         return self.wizard_state

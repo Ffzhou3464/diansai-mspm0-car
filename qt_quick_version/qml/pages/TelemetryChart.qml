@@ -181,10 +181,12 @@ Item {
     }
 
     TelemetryPlot { // qmllint disable import
+        id: plotItem
         x: plotArea.x
         y: plotArea.y
         width: plotArea.width
         height: plotArea.height
+        visible: chart.visible
         plotSource: chart.visible ? chart.plotSource : null
         pwmPlot: chart.pwmPlot
         smoothing: chart.smoothing
@@ -198,6 +200,8 @@ Item {
             chart.unwrapYaw
         )
     }
+
+    onVisibleChanged: if (visible) plotItem.update()
     Rectangle {
         visible: chart.externalPlot ? chart.externalCursorRatio >= 0 : imuModel.cursorActive
         x: chart.plotLeft + (chart.externalPlot ? chart.externalCursorRatio : imuModel.cursorRatio)

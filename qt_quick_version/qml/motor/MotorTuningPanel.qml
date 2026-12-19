@@ -11,18 +11,18 @@ ColumnLayout {
     function syncFromBoard() {
         const pid = root.controls.pid
         if (pid && pid.length >= 3) {
-            kpField.text = (Number(pid[0]) / 1000.0).toFixed(3)
-            kiField.text = (Number(pid[1]) / 1000.0).toFixed(3)
+            if (!kpField.activeFocus) kpField.text = (Number(pid[0]) / 1000.0).toFixed(3)
+            if (!kiField.activeFocus) kiField.text = (Number(pid[1]) / 1000.0).toFixed(3)
         }
         const ff = root.controls.feedforward
         if (ff && ff.length >= 2) {
-            ffAField.text = (Number(ff[0]) / 1000.0).toFixed(2)
-            ffBField.text = (Number(ff[1]) / 1000.0).toFixed(2)
+            if (!ffAField.activeFocus) ffAField.text = (Number(ff[0]) / 1000.0).toFixed(2)
+            if (!ffBField.activeFocus) ffBField.text = (Number(ff[1]) / 1000.0).toFixed(2)
         }
         const dz = root.controls.deadzone
         if (dz && dz.length >= 4) {
-            dzAField.text = String(dz[0])
-            dzBField.text = String(dz[2])
+            if (!dzAField.activeFocus) dzAField.text = String(dz[0])
+            if (!dzBField.activeFocus) dzBField.text = String(dz[2])
         }
     }
 

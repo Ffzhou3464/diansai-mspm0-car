@@ -98,14 +98,14 @@ class SerialModel(QObject):
         self._rate_bytes = 0
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="backslashreplace")
         self._timer = QTimer(self)
-        # 串口仍在独立线程采集与落盘；GUI 每 8 ms 合并批量解析显示队列。
-        self._timer.setInterval(8)
+        # 串口仍在独立线程采集与落盘；GUI 每 16 ms 合并批量解析。
+        self._timer.setInterval(16)
         self._timer.timeout.connect(self.drain)
         self._timer.start()
         if not demo_mode:
             self.refreshPorts()
         self._hotplug_timer = QTimer(self)
-        self._hotplug_timer.setInterval(1500)
+        self._hotplug_timer.setInterval(3000)
         self._hotplug_timer.timeout.connect(self._check_hotplug)
         if not demo_mode:
             self._hotplug_timer.start()
@@ -398,23 +398,12 @@ class SerialModel(QObject):
             self._rate_bytes += received
             data = b"".join(chunk for chunk, _ in chunks)
             self._imu_model.ingest(data)
-            # 即使暂停显示也维护增量解码状态，串口分包不能被补成新行。
-            text = self._decoder.decode(data).replace("\r", "")
-            if not self._display_paused:
-                if text:
-                    self.displayText.emit(text)
 
         if dropped:
             self._rx_bytes += dropped
             self._rate_bytes += dropped
-            self._decoder.reset()
             self._imu_model.markStreamGap()
             self._motor.stream_gap()
-            if not self._display_paused:
-                self.displayText.emit(
-                    f"\n[提示] 接收队列繁忙，跳过界面显示 {dropped} 字节；"
-                    "原始数据已保存，IMU 波形已标记断点。\n"
-                )
 
         now = time.monotonic()
         self._grayscale.update(chunks, dropped, at_line_boundary, now)

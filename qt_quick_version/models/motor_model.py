@@ -132,6 +132,7 @@ class MotorModel(QObject):
         self.host_times = deque(maxlen=201)
         self.scale = '默认 1768 CPR（13线 34:1 四倍频），待读取板端参数'
         self.stale = False
+        self._last_emit_at = 0.0
         self.plot_key = None
         self._frozen_rows = None
         self._frozen_heading_history = None
@@ -234,10 +235,29 @@ class MotorModel(QObject):
         self.feed_timed([(data, time.monotonic())])
 
     def feed_timed(self, chunks: list[tuple[bytes, float]]) -> None:
+        prev_stale = self.stale
+        prev_motion = self.motion
+        prev_probe = self.deadzone_probe
+        prev_turn_probe = self.turn_probe
+        prev_step_id = self.step_id
         updated = False
         for data, received_at in chunks:
             updated |= self._feed_chunk(data, received_at)
-        if self._expire_feedback(time.monotonic()) or updated:
+        now = time.monotonic()
+        expired = self._expire_feedback(now)
+        state_changed = (
+            expired
+            or self.stale != prev_stale
+            or self.motion is not prev_motion
+            or self.deadzone_probe is not prev_probe
+            or self.turn_probe is not prev_turn_probe
+            or self.step_id is not prev_step_id
+        )
+        if state_changed:
+            self._last_emit_at = now
+            self.changed.emit()
+        elif updated and (now - self._last_emit_at >= 0.033):
+            self._last_emit_at = now
             self.changed.emit()
 
     def _expire_feedback(self, now: float) -> bool:

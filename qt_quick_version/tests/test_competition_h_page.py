@@ -104,7 +104,7 @@ def test_competition_h_page_offscreen_tasks_and_controls(tmp_path):
             "hTaskSegment", "hTrackCanvas", "hBeamCanvas", "hClearTrackCanvasButton",
             "hTrackKpInput", "hTrackKdInput", "hResetBeforeStartCheck",
             "hTask2Button", "hTask4Button", "hTask5Button", "hTask6Button", "hBallTargetInput",
-            "hTask3Button", "hPendulumCenterButton",
+            "hTask3Button", "hPendulumCenterButton", "hPendulumZeroButton",
             "hPendulumAmpInput", "hPendulumKpInput", "hPendulumKiInput", "hPendulumKdInput",
             "hVisionStatusText",
         ):
@@ -139,16 +139,24 @@ def test_competition_h_page_offscreen_tasks_and_controls(tmp_path):
         _verify_track_button(4, "hTask5Button", 24, 1, 0)
         _verify_track_button(5, "hTask6Button", 24, 1, 0)
 
-        # 第 3 题与摆杆回中触发提示而不报错
+        # 第 3 题提示；摆杆回中/设零点在已连接时下发 BALLHOME / BALLZERO
         seg.setProperty("currentIndex", 2)
         app.processEvents()
         _find_obj(win, "hTask3Button").clicked.emit()
         app.processEvents()
         assert win.property("toastMessage") == "待接入主控摆杆与视觉协议"
 
+        sent.clear()
         _find_obj(win, "hPendulumCenterButton").clicked.emit()
         app.processEvents()
-        assert win.property("toastMessage") == "待接入主控摆杆与视觉协议"
+        assert any(b",BALLHOME\n" in p for p in sent), sent
+        _reply("BALLHOME", "OK,1,0,1,0,0,0,0,0,500")
+
+        sent.clear()
+        _find_obj(win, "hPendulumZeroButton").clicked.emit()
+        app.processEvents()
+        assert any(b",BALLZERO\n" in p for p in sent), sent
+        _reply("BALLZERO", "OK,1,0,1,0,0,0,0,0,500")
 
         bad = [m for m in messages if any(k in m for k in ("ReferenceError", "TypeError", "Cannot assign", "is not a type"))]
         assert not bad, f"QML runtime errors: {bad}"

@@ -5,17 +5,10 @@ import re
 QML = Path(__file__).resolve().parents[1] / "qml"
 
 
-def test_serial_terminal_filters_only_display_lines_and_keeps_high_rate_options():
-    serial = (QML / "serial_sensor" / "SerialDebugTab.qml").read_text(encoding="utf-8")
-    assert 'text: "隐藏高频遥测"' in serial
-    assert 'l.startsWith("IMU,")' in serial
-    return
-    assert 'line.startsWith("MPID,")' in serial
-    assert 'line.startsWith("MODOM,")' in serial
-    assert 'line.startsWith("MTRK,")' in serial
-    assert 'line.startsWith("GRAY ")' in serial
-    assert "page.pendingText += page.filterDisplayChunk(text)" in serial
-    assert "const cut = Math.max(0, plain.length - 80000)" in serial
+def test_serial_sensor_page_shows_grayscale_detail_without_debug_spam():
+    page = (QML / "serial_sensor" / "SerialSensorPage.qml").read_text(encoding="utf-8")
+    assert "SerialDebugTab" not in page
+    assert "GrayscaleDetailTab" in page
 
 
 def test_port_dropdown_refreshes_while_disconnected():
@@ -199,13 +192,7 @@ def test_page_shortcuts_toasts_and_sidebar_hints_are_present():
 
 
 def test_serial_filter_status_and_chart_cursor_time_bubble_are_visible_in_qml():
-    serial = (QML / "serial_sensor" / "SerialDebugTab.qml").read_text(encoding="utf-8")
     chart = (QML / "pages" / "TelemetryChart.qml").read_text(encoding="utf-8")
-
-    assert 'serialHideTelemetryCheck' in serial
-    return
-    assert "visible: page.hideHighRate" in serial
-    assert "Enter 发送 · ↑/↓ 历史记录" in serial
     assert "id: cursorTimeBubble" in chart
     assert "Number(chart.plotData.xStart" in chart
     assert "Math.min(chart.width - chart.plotRight - width" in chart
@@ -319,9 +306,6 @@ def test_motion_page_and_navigation_bindings_exist():
     assert "serialModel.motorControl.runSequence(steps)" in motion
     assert 'page.summary.seqProgressText' in motion
     assert 'page.summary.seqReasonText' in motion
-    assert 'line.startsWith("MSEQ,")' in (QML / "serial_sensor" / "SerialDebugTab.qml").read_text(
-        encoding="utf-8"
-    )
 
 
 def test_grayscale_low_active_indicator_uses_valid_low_level_color():
@@ -333,26 +317,10 @@ def test_grayscale_low_active_indicator_uses_valid_low_level_color():
 
 def test_gugugaga_branding_sidebar_shortcut_and_serial_quick_commands():
     main = (QML / "Main.qml").read_text(encoding="utf-8")
-    sidebar = (QML / "Main.qml").read_text(encoding="utf-8")
-    serial = (QML / "serial_sensor" / "SerialDebugTab.qml").read_text(encoding="utf-8")
-    app = (QML.parent / "main.py").read_text(encoding="utf-8")
 
     assert 'title: "TraceLine · 迹线"' in main
     assert 'text: "TraceLine · 迹线"' not in main
     return
-    assert 'text: "GUGUGAGA ROVER"' in sidebar
-    assert 'text: "v2.4 · 咕咕嘎嘎"' in sidebar
-    assert 'source: "../../assets/app_icon.svg"' in sidebar
-    assert 'sequence: "Ctrl+D"' in sidebar
-    assert 'app.setApplicationName("咕咕嘎嘎")' in app
-    assert 'QIcon(str(ROOT / "assets" / "app_icon.svg"))' in app
-    for command in ("STATUS", "GETSTORE", "GETENC", "ICAL,STATUS"):
-        assert f'command: "{command}"' in serial
-    assert 'serialModel.motorControl.sendMotorQuery(modelData.command)' in serial
-    assert 'serialModel.calibration.query()' in serial
-    assert 'serialModel.send(modelData.command, "UTF-8", "LF")' not in serial
-    assert 'GlobalStatusBar' in main
-    assert 'sidebarConnectButton' in main
     grayscale = (QML / "serial_sensor" / "GrayscaleDetailTab.qml").read_text(encoding="utf-8")
     assert 'page.telemetry.linePositionValue != null' in grayscale
     assert 'serialModel.saveUiSetting("activeHigh", checked)' in grayscale

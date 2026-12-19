@@ -19,8 +19,10 @@ ColumnLayout {
     readonly property string yawValue: !summary.odomValid || summary.odomYawDeg == null ? "—" : Number(summary.odomYawDeg).toFixed(2)
 
     function repaintTrajectory() {
-        trajectoryCanvas.requestPaint()
+        if (visible) trajectoryCanvas.requestPaint()
     }
+
+    onVisibleChanged: if (visible) trajectoryCanvas.requestPaint()
 
     spacing: Theme.Theme.spaceSm
 

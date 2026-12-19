@@ -80,7 +80,20 @@ Components.SurfaceCard {
         RowLayout {
             spacing: Theme.Theme.spaceSm
             Components.ActionButton { objectName: "hTask3Button"; text: "启动第 3 题"; variant: "primary"; onClicked: root.toastRequested("待接入主控摆杆与视觉协议") }
-            Components.ActionButton { objectName: "hPendulumCenterButton"; text: "摆杆回中"; variant: "secondary"; onClicked: root.toastRequested("待接入主控摆杆与视觉协议") }
+            Components.ActionButton {
+                objectName: "hPendulumCenterButton"; text: "摆杆回中"; variant: "secondary"
+                onClicked: {
+                    if (serialModel.connected) serialModel.motorControl.homeBallBeam()
+                    else root.toastRequested("请先连接串口")
+                }
+            }
+            Components.ActionButton {
+                objectName: "hPendulumZeroButton"; text: "设为水平零点"; variant: "secondary"
+                onClicked: {
+                    if (serialModel.connected) serialModel.motorControl.saveBallZero()
+                    else root.toastRequested("请先连接串口")
+                }
+            }
         }
     }
 
