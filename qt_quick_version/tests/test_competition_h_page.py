@@ -101,6 +101,7 @@ def test_competition_h_page_offscreen_tasks_and_controls(tmp_path):
 
         for obj_name in (
             "hStopwatchText", "hGrayStatsText", "hResetOdomButton", "hEmergencyStopButton",
+            "hTaskSegment", "hTrackCanvas", "hBeamCanvas", "hClearTrackCanvasButton",
             "hTrackKpInput", "hTrackKdInput", "hResetBeforeStartCheck",
             "hTask2Button", "hTask4Button", "hTask5Button", "hTask6Button", "hBallTargetInput",
             "hTask3Button", "hPendulumCenterButton",
@@ -109,7 +110,14 @@ def test_competition_h_page_offscreen_tasks_and_controls(tmp_path):
         ):
             assert _find_obj(win, obj_name) is not None, f"Missing {obj_name}"
 
-        def _verify_track_button(btn_name, expected_speed, expected_flags, expected_junctions):
+        seg = _find_obj(win, "hTaskSegment")
+        for idx in range(6):
+            seg.setProperty("currentIndex", idx)
+            app.processEvents()
+
+        def _verify_track_button(tab_idx, btn_name, expected_speed, expected_flags, expected_junctions):
+            seg.setProperty("currentIndex", tab_idx)
+            app.processEvents()
             sent.clear()
             btn = _find_obj(win, btn_name)
             btn.clicked.emit()
@@ -125,13 +133,14 @@ def test_competition_h_page_offscreen_tasks_and_controls(tmp_path):
             _reply("STOP", "OK,1,0,1,0,2000,2000,0,0,500")
 
         # 第 2 题 (38 cm/s, adaptive=True->flags=5, stopJunctions=1)
-        _verify_track_button("hTask2Button", 38, 5, 1)
+        _verify_track_button(1, "hTask2Button", 38, 5, 1)
         # 第 4/5/6 题 (24 cm/s, adaptive=False->flags=1, stopJunctions=0)
-        _verify_track_button("hTask4Button", 24, 1, 0)
-        _verify_track_button("hTask5Button", 24, 1, 0)
-        _verify_track_button("hTask6Button", 24, 1, 0)
+        _verify_track_button(3, "hTask4Button", 24, 1, 0)
+        _verify_track_button(4, "hTask5Button", 24, 1, 0)
+        _verify_track_button(5, "hTask6Button", 24, 1, 0)
 
         # 第 3 题与摆杆回中触发提示而不报错
+        seg.setProperty("currentIndex", 2)
         app.processEvents()
         _find_obj(win, "hTask3Button").clicked.emit()
         app.processEvents()
