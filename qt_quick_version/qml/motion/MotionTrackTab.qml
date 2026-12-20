@@ -269,6 +269,4 @@ ColumnLayout {
         }
         onLoadProfileData: function(data) { root.applyProfileData(data) }
     }
-
-    Item { Layout.fillHeight: true }
 }

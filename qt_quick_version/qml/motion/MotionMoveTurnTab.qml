@@ -31,7 +31,7 @@ RowLayout {
     // 左卡：定距移动 (MOVE)
     Components.SurfaceCard {
         Layout.fillWidth: true
-        Layout.fillHeight: true
+        Layout.alignment: Qt.AlignTop
         title: "IMU 航向矫正直线 · MOVE"
 
         RowLayout {
@@ -138,14 +138,12 @@ RowLayout {
             font.family: Theme.Theme.fontMono
             font.pixelSize: Theme.Theme.fontCaption
         }
-
-        Item { Layout.fillHeight: true }
     }
 
     // 右卡：原地转向 (TURN)
     Components.SurfaceCard {
         Layout.fillWidth: true
-        Layout.fillHeight: true
+        Layout.alignment: Qt.AlignTop
         title: "IMU 定角转向 · TURN"
 
         RowLayout {
@@ -226,7 +224,5 @@ RowLayout {
             font.family: Theme.Theme.fontMono
             font.pixelSize: Theme.Theme.fontCaption
         }
-
-        Item { Layout.fillHeight: true }
     }
 }

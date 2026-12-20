@@ -50,7 +50,7 @@ ColumnLayout {
                     Layout.minimumWidth: 140
                     spacing: 2
                     Text { text: "平面坐标 (X / Y)"; color: Theme.Theme.secondary; font.family: Theme.Theme.fontBody; font.pixelSize: Theme.Theme.fontCaption }
-                    Text { text: root.xValue + " / " + root.yValue + " cm"; color: Theme.Theme.text; font.family: Theme.Theme.fontMono; font.pixelSize: Theme.Theme.fontSection; font.weight: Font.DemiBold }
+                    Text { text: root.xValue + " / " + root.yValue + " cm"; color: Theme.Theme.text; font.family: Theme.Theme.fontMono; font.pixelSize: Theme.Theme.fontKpi; font.weight: Font.DemiBold }
                 }
                 Rectangle { width: 1; Layout.preferredHeight: 32; Layout.alignment: Qt.AlignVCenter; color: Theme.Theme.border }
                 ColumnLayout {

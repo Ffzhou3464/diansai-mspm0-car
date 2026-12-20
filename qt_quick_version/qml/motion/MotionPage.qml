@@ -80,10 +80,11 @@ Item {
             }
         }
 
-        // 上半区：紧凑实时概览与轨迹图
+        // 上半区：实时概览与轨迹图（吸收多余垂直空间）
         MotionOverviewBar {
             id: overviewBar
             Layout.fillWidth: true
+            Layout.fillHeight: true
             summary: page.summary
             controls: page.controls
             grayscale: page.grayscale
@@ -91,11 +92,10 @@ Item {
             onClearTrajectoryRequested: function(wait) { page.clearTrajectory(wait) }
         }
 
-        // 下半区：Card 容器 + 三段式 SegmentedControl 工作区
+        // 下半区：Card 容器贴合表单内容高度 + 三段式 SegmentedControl 工作区
         Components.SurfaceCard {
             Layout.fillWidth: true
-            Layout.fillHeight: true
-            padding: 12
+            padding: 14
 
             Components.SegmentedControl {
                 objectName: "motionTabSegment"
@@ -107,7 +107,6 @@ Item {
 
             StackLayout {
                 Layout.fillWidth: true
-                Layout.fillHeight: true
                 currentIndex: page.currentTab
 
                 MotionMoveTurnTab {
