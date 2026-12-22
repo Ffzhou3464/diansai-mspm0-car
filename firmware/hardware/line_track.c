@@ -174,13 +174,19 @@ bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool act
         if (state->config.adaptive) {
             const float speed_ratio = clamp(state->config.speed_cms / 30.0f, 0.65f, 1.50f);
             const float norm_err = clamp(fabsf(position) / 3.5f, 0.0f, 1.0f);
+            /* 非对称一阶低通：入弯上升约 80 ms，回中下降约 250 ms，抑制离散通道跳变抖动。 */
+            const float tau_err = norm_err > state->smooth_abs_err ? 0.080f : 0.250f;
+            const float alpha_err = dt_s / (tau_err + dt_s);
+            state->smooth_abs_err = clamp(
+                state->smooth_abs_err + alpha_err * (norm_err - state->smooth_abs_err),
+                0.0f, 1.0f);
             /* 比较连续有效线位，丢线或穿越路口后的首帧不计作左右振荡。 */
             const bool crossed = state->derivative_valid &&
                 position * state->previous_position < 0.0f && fabsf(position) >= 0.5f &&
                 fabsf(state->previous_position) >= 0.5f;
             if (crossed) {
                 state->oscillation_level = clamp(state->oscillation_level + 0.35f, 0.0f, 1.0f);
-                state->adaptive_gain = fmaxf(0.65f, state->adaptive_gain - 0.12f);
+                state->adaptive_gain = fmaxf(0.75f, state->adaptive_gain - 0.12f);
                 state->curve_bias_s = 0.0f;
             } else {
                 state->oscillation_level = fmaxf(0.0f,
@@ -195,9 +201,9 @@ bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool act
             const bool stable_curve = !crossed && state->oscillation_level < 0.20f &&
                                       state->curve_bias_s >= 0.15f && fabsf(position) >= 0.8f;
             if (stable_curve) {
-                state->adaptive_gain = fminf(1.50f, state->adaptive_gain + 0.70f * dt_s);
+                state->adaptive_gain = fminf(1.25f, state->adaptive_gain + 0.70f * dt_s);
             } else if (!crossed && state->oscillation_level < 0.20f && fabsf(position) >= 1.2f) {
-                state->adaptive_gain = fminf(1.35f,
+                state->adaptive_gain = fminf(1.25f,
                     state->adaptive_gain + 0.60f * dt_s);
             } else if (fabsf(position) < 0.5f) {
                 if (state->adaptive_gain > 1.0f) {
@@ -208,18 +214,11 @@ bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool act
                         state->adaptive_gain + 0.40f * dt_s);
                 }
             }
-            kp_eff *= speed_ratio * state->adaptive_gain * (1.0f + 0.4f * norm_err * norm_err);
+            kp_eff *= speed_ratio * state->adaptive_gain *
+                      (1.0f + 0.25f * state->smooth_abs_err * state->smooth_abs_err);
             kd_eff *= sqrtf(speed_ratio) * (1.0f + 0.50f * state->oscillation_level);
             if (fabsf(position) < 0.25f) d_pos *= 0.5f;
-            const float raw_speed_scale = 1.0f - 0.25f * norm_err;
-            if (state->curve_bias_s > 0.0f && !first_frame) {
-                const float max_step = 1.5f * dt_s;
-                speed_scale = clamp(raw_speed_scale,
-                                    state->result.speed_scale - max_step,
-                                    state->result.speed_scale + max_step);
-            } else {
-                speed_scale = raw_speed_scale;
-            }
+            speed_scale = clamp(1.0f - 0.20f * state->smooth_abs_err, 0.80f, 1.0f);
         }
         diff_rpm = kp_eff * position + kd_eff * d_pos;
         if (imu_valid && isfinite(aligned_gz_dps)) {

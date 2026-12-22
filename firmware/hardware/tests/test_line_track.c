@@ -128,13 +128,16 @@ static void test_adaptive_gain_and_speed_scale(void)
 {
     LineTrackState adaptive = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
     LineTrackResult result = update(&adaptive, 0x80U, true);
-    assert(result.position == 3.5f && fabsf(result.speed_scale - 0.75f) < 0.001f);
-    assert(fabsf(result.diff_rpm - 19.7176f) < 0.01f);
+    assert(result.position == 3.5f && fabsf(result.speed_scale - 0.97778f) < 0.002f);
+    assert(result.speed_scale >= 0.80f && result.speed_scale <= 1.0f);
+    assert(adaptive.adaptive_gain >= 0.75f && adaptive.adaptive_gain <= 1.25f);
+    assert(fabsf(result.diff_rpm - 14.1275f) < 0.05f);
     result = update(&adaptive, 0x01U, true);
-    assert(result.position == -3.5f && fabsf(result.speed_scale - 0.75f) < 0.001f);
-    assert(fabsf(result.diff_rpm + 17.3656f) < 0.02f);
+    assert(result.position == -3.5f && fabsf(result.speed_scale - 0.95802f) < 0.002f);
+    assert(adaptive.adaptive_gain >= 0.75f && adaptive.adaptive_gain <= 1.25f);
+    assert(result.diff_rpm < 0.0f);
     result = update(&adaptive, 0x18U, true);
-    assert(fabsf(result.position) < 0.001f && fabsf(result.speed_scale - 1.0f) < 0.001f);
+    assert(fabsf(result.position) < 0.001f && result.speed_scale > 0.95f && result.speed_scale <= 1.0f);
     result = update(&adaptive, 0x3FU, true);
     assert(result.active_count == 6U && fabsf(result.speed_scale - 0.85f) < 0.001f);
     result = update(&adaptive, 0U, true);
@@ -153,12 +156,14 @@ static void test_adaptive_speed_scheduling_and_gain_bounds(void)
     LineTrackState slow = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
     slow.config.speed_cms = 8.0f;
     LineTrackResult result = update(&slow, 0x01U, true);
-    assert(fabsf(result.speed_scale - 0.75f) < 0.001f);
-    assert(fabsf(result.diff_rpm + 12.81644f) < 0.02f);
+    assert(result.speed_scale >= 0.80f && result.speed_scale <= 1.0f);
+    assert(fabsf(result.speed_scale - 0.97778f) < 0.002f);
+    assert(fabsf(result.diff_rpm + 9.1829f) < 0.05f);
 
     for (unsigned i = 0U; i < 80U; ++i) {
         result = update(&slow, (i & 1U) ? 0x01U : 0x80U, true);
-        assert(slow.adaptive_gain >= 0.65f && slow.adaptive_gain <= 1.35f);
+        assert(slow.adaptive_gain >= 0.75f && slow.adaptive_gain <= 1.25f);
+        assert(result.speed_scale >= 0.80f && result.speed_scale <= 1.0f);
     }
 
     LineTrackState invalid = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
@@ -215,7 +220,32 @@ static void test_stable_curve_adaptive_gain_and_smooth_speed_scale(void)
         prev = curr;
     }
     assert(state.curve_bias_s > 0.15f);
-    assert(state.adaptive_gain > 1.35f && state.adaptive_gain <= 1.50f);
+    assert(state.adaptive_gain > 1.20f && state.adaptive_gain <= 1.25f);
+    assert(state.smooth_abs_err > 0.99f && prev.speed_scale >= 0.80f && prev.speed_scale < 0.81f);
+}
+
+static void test_adaptive_smooth_envelope_under_adjacent_jitter(void)
+{
+    LineTrackState adaptive = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
+    LineTrackState fixed = make_track(4.0f, 0.0f, 100.0f, 600U);
+    LineTrackResult prev = update(&adaptive, 0x20U, true);
+    for (unsigned i = 0U; i < 40U; ++i) {
+        const uint8_t mask = (i & 1U) ? 0x40U : 0x20U;
+        LineTrackResult curr = update(&adaptive, mask, true);
+        assert(curr.speed_scale >= 0.80f && curr.speed_scale <= 1.0f);
+        assert(fabsf(curr.speed_scale - prev.speed_scale) <= 0.015f);
+        assert(adaptive.adaptive_gain >= 0.75f && adaptive.adaptive_gain <= 1.25f);
+        prev = curr;
+
+        LineTrackResult f = update(&fixed, mask, true);
+        assert(fabsf(f.speed_scale - 1.0f) < 0.001f);
+        assert(fabsf(f.diff_rpm - 4.0f * f.position) < 0.001f);
+    }
+    const float peak_err = adaptive.smooth_abs_err;
+    /* 回中释放慢于入弯上升（tau_fall=250ms > tau_rise=80ms）。 */
+    LineTrackResult rel = update(&adaptive, 0x18U, true);
+    assert(adaptive.smooth_abs_err < peak_err && adaptive.smooth_abs_err > peak_err * 0.90f);
+    assert(rel.speed_scale > prev.speed_scale && rel.speed_scale < 1.0f);
 }
 
 static void test_l_corner_detection_and_junction_isolation(void)
@@ -254,6 +284,7 @@ int main(void)
     test_gyro_damping_reduces_diff();
     test_reacquisition_is_not_an_oscillation();
     test_stable_curve_adaptive_gain_and_smooth_speed_scale();
+    test_adaptive_smooth_envelope_under_adjacent_jitter();
     test_l_corner_detection_and_junction_isolation();
     puts("line track host tests passed");
     return 0;

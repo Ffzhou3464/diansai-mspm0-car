@@ -41,8 +41,8 @@ Item {
             return
         const points = page.trajectoryPoints.slice()
         points.push({ x: x, y: y, yaw: Number(page.summary.odomYawDeg) || 0 })
-        if (points.length > 600)
-            points.splice(0, points.length - 600)
+        if (points.length > 1500)
+            points.splice(0, points.length - 1500)
         page.trajectoryPoints = points
         page.lastTrajectoryX = x
         page.lastTrajectoryY = y

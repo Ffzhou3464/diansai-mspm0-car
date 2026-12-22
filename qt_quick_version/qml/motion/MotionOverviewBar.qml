@@ -30,38 +30,38 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: Theme.Theme.spaceMd
 
-        // 左侧 KPI + 快捷清零 + 折叠脉冲标定
+        // 左侧 KPI + 快捷清零 + 折叠脉冲标定（收紧垂直留白）
         Components.SurfaceCard {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            padding: 12
+            padding: 10
 
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 24
                 ColumnLayout {
                     Layout.minimumWidth: 108
-                    spacing: 2
+                    spacing: 1
                     Text { text: "累计里程"; color: Theme.Theme.secondary; font.family: Theme.Theme.fontBody; font.pixelSize: Theme.Theme.fontCaption }
                     Text { text: root.distanceValue + " cm"; color: Theme.Theme.text; font.family: Theme.Theme.fontMono; font.pixelSize: Theme.Theme.fontKpi; font.weight: Font.DemiBold }
                 }
-                Rectangle { width: 1; Layout.preferredHeight: 32; Layout.alignment: Qt.AlignVCenter; color: Theme.Theme.border }
+                Rectangle { width: 1; Layout.preferredHeight: 28; Layout.alignment: Qt.AlignVCenter; color: Theme.Theme.border }
                 ColumnLayout {
                     Layout.minimumWidth: 140
-                    spacing: 2
+                    spacing: 1
                     Text { text: "平面坐标 (X / Y)"; color: Theme.Theme.secondary; font.family: Theme.Theme.fontBody; font.pixelSize: Theme.Theme.fontCaption }
                     Text { text: root.xValue + " / " + root.yValue + " cm"; color: Theme.Theme.text; font.family: Theme.Theme.fontMono; font.pixelSize: Theme.Theme.fontKpi; font.weight: Font.DemiBold }
                 }
-                Rectangle { width: 1; Layout.preferredHeight: 32; Layout.alignment: Qt.AlignVCenter; color: Theme.Theme.border }
+                Rectangle { width: 1; Layout.preferredHeight: 28; Layout.alignment: Qt.AlignVCenter; color: Theme.Theme.border }
                 ColumnLayout {
                     Layout.minimumWidth: 112
-                    spacing: 2
+                    spacing: 1
                     Text { text: "IMU 航向 Yaw"; color: Theme.Theme.secondary; font.family: Theme.Theme.fontBody; font.pixelSize: Theme.Theme.fontCaption }
                     Text { text: root.yawValue + " °"; color: Theme.Theme.text; font.family: Theme.Theme.fontMono; font.pixelSize: Theme.Theme.fontKpi; font.weight: Font.DemiBold }
                 }
                 Item { Layout.fillWidth: true }
                 ColumnLayout {
-                    spacing: 2
+                    spacing: 1
                     Text { text: root.summary.motionStateText || "待机"; color: root.summary.motionActive ? Theme.Theme.warning : Theme.Theme.accent; font.family: Theme.Theme.fontBody; font.pixelSize: Theme.Theme.fontText; font.weight: Font.DemiBold }
                     Text { text: root.summary.motionReasonText || ""; color: Theme.Theme.secondary; font.family: Theme.Theme.fontBody; font.pixelSize: Theme.Theme.fontCaption }
                 }
@@ -151,9 +151,10 @@ ColumnLayout {
             }
         }
 
-        // 右侧：实时平面轨迹图
+        // 右侧：实时平面轨迹图（加宽显示比例，低对比度网格 + 自动比例尺 + 起点/当前点）
         Components.SurfaceCard {
-            Layout.preferredWidth: 280
+            Layout.preferredWidth: 380
+            Layout.minimumWidth: 320
             Layout.fillHeight: true
             padding: 10
 
@@ -174,40 +175,83 @@ ColumnLayout {
                 }
             }
 
-            Canvas {
-                id: trajectoryCanvas
+            Rectangle {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.minimumHeight: 96
-                antialiasing: true
-                onPaint: {
-                    const ctx = getContext("2d")
-                    ctx.clearRect(0, 0, width, height)
-                    const pts = root.trajectoryPoints
-                    if (pts.length === 0) return
-                    let minX = pts[0].x, maxX = minX, minY = pts[0].y, maxY = minY
-                    for (let i = 1; i < pts.length; ++i) {
-                        minX = Math.min(minX, pts[i].x); maxX = Math.max(maxX, pts[i].x)
-                        minY = Math.min(minY, pts[i].y); maxY = Math.max(maxY, pts[i].y)
+                Layout.minimumHeight: 112
+                radius: Theme.Theme.radiusSmall
+                color: Theme.Theme.plotArea
+                border.width: 1
+                border.color: Theme.Theme.border
+
+                Canvas {
+                    id: trajectoryCanvas
+                    anchors.fill: parent
+                    anchors.margins: 1
+                    antialiasing: true
+                    onPaint: {
+                        const ctx = getContext("2d")
+                        ctx.clearRect(0, 0, width, height)
+                        if (width <= 8 || height <= 8) return
+                        const pts = root.trajectoryPoints
+                        let minX = 0, maxX = 0, minY = 0, maxY = 0
+                        if (pts.length > 0) {
+                            minX = maxX = pts[0].x; minY = maxY = pts[0].y
+                            for (let i = 1; i < pts.length; ++i) {
+                                minX = Math.min(minX, pts[i].x); maxX = Math.max(maxX, pts[i].x)
+                                minY = Math.min(minY, pts[i].y); maxY = Math.max(maxY, pts[i].y)
+                            }
+                        }
+                        const span = Math.max(400, Math.max(maxX - minX, maxY - minY))
+                        const pad = 16
+                        const scale = Math.min((width - pad * 2) / span, (height - pad * 2) / span)
+                        const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2
+                        const steps = [100, 200, 500, 1000, 2000]
+                        let barMm = 500
+                        for (let c = 0; c < steps.length; ++c) {
+                            const pxLen = steps[c] * scale
+                            if (pxLen >= 38 && pxLen <= width * 0.42) { barMm = steps[c]; break }
+                        }
+                        ctx.strokeStyle = Theme.Theme.grid; ctx.lineWidth = 1
+                        const halfW = (width / 2) / scale, halfH = (height / 2) / scale
+                        const gx0 = Math.floor((cx - halfW) / barMm) * barMm, gx1 = Math.ceil((cx + halfW) / barMm) * barMm
+                        const gy0 = Math.floor((cy - halfH) / barMm) * barMm, gy1 = Math.ceil((cy + halfH) / barMm) * barMm
+                        ctx.beginPath()
+                        for (let gx = gx0; gx <= gx1; gx += barMm) {
+                            const px = Math.round(width / 2 + (gx - cx) * scale) + 0.5
+                            ctx.moveTo(px, 0); ctx.lineTo(px, height)
+                        }
+                        for (let gy = gy0; gy <= gy1; gy += barMm) {
+                            const py = Math.round(height / 2 - (gy - cy) * scale) + 0.5
+                            ctx.moveTo(0, py); ctx.lineTo(width, py)
+                        }
+                        ctx.stroke()
+                        if (pts.length > 0) {
+                            ctx.strokeStyle = Theme.Theme.yaw; ctx.lineWidth = 2; ctx.beginPath()
+                            for (let j = 0; j < pts.length; ++j) {
+                                const px = width / 2 + (pts[j].x - cx) * scale
+                                const py = height / 2 - (pts[j].y - cy) * scale
+                                if (j === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py)
+                            }
+                            ctx.stroke()
+                            const sx = width / 2 + (pts[0].x - cx) * scale, sy = height / 2 - (pts[0].y - cy) * scale
+                            ctx.fillStyle = Theme.Theme.success; ctx.beginPath(); ctx.arc(sx, sy, 3.5, 0, Math.PI * 2); ctx.fill()
+                            const last = pts[pts.length - 1]
+                            const lx = width / 2 + (last.x - cx) * scale, ly = height / 2 - (last.y - cy) * scale
+                            ctx.strokeStyle = Theme.Theme.text; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(lx, ly, 5, 0, Math.PI * 2); ctx.stroke()
+                            ctx.fillStyle = Theme.Theme.accent; ctx.beginPath(); ctx.arc(lx, ly, 2.8, 0, Math.PI * 2); ctx.fill()
+                        }
+                        const barPx = Math.max(24, Math.min(width - 20, barMm * scale))
+                        const bx2 = width - 10, bx1 = bx2 - barPx, by = height - 10
+                        ctx.strokeStyle = Theme.Theme.muted; ctx.lineWidth = 1.5
+                        ctx.beginPath(); ctx.moveTo(bx1, by - 3); ctx.lineTo(bx1, by); ctx.lineTo(bx2, by); ctx.lineTo(bx2, by - 3); ctx.stroke()
+                        const label = barMm >= 1000 ? (barMm / 1000).toFixed(0) + " m" : (barMm / 10).toFixed(0) + " cm"
+                        ctx.fillStyle = Theme.Theme.secondary; ctx.font = "11px \"Cascadia Mono\", \"Microsoft YaHei UI\""; ctx.textAlign = "right"
+                        ctx.fillText(label, bx2, by - 6)
                     }
-                    const span = Math.max(100, Math.max(maxX - minX, maxY - minY))
-                    const pad = 10
-                    const scale = Math.min((width - pad * 2) / span, (height - pad * 2) / span)
-                    const cx = (minX + maxX) / 2
-                    const cy = (minY + maxY) / 2
-                    ctx.strokeStyle = "#1D4ED8"
-                    ctx.lineWidth = 2
-                    ctx.beginPath()
-                    for (let j = 0; j < pts.length; ++j) {
-                        const px = width / 2 + (pts[j].x - cx) * scale
-                        const py = height / 2 - (pts[j].y - cy) * scale
-                        if (j === 0) ctx.moveTo(px, py)
-                        else ctx.lineTo(px, py)
-                    }
-                    ctx.stroke()
+                    onWidthChanged: requestPaint()
+                    onHeightChanged: requestPaint()
                 }
-                onWidthChanged: requestPaint()
-                onHeightChanged: requestPaint()
             }
         }
     }

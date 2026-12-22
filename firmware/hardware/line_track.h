@@ -44,6 +44,7 @@ typedef struct {
     float adaptive_gain;
     float oscillation_level;
     float curve_bias_s;
+    float smooth_abs_err;
     int8_t last_valid_sign;
     int8_t corner_candidate_dir;
     bool derivative_valid;
