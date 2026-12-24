@@ -158,6 +158,10 @@ bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool act
     } else if (active_count >= 6U) {
         state->derivative_valid = false;
         if (state->config.adaptive) speed_scale = 0.85f;
+        /* 路口内灰度无线位信息，仅用陀螺阻尼抓住偏航角速度，延续路口前的航向。 */
+        if (imu_valid && isfinite(aligned_gz_dps)) {
+            diff_rpm = -line_track_gyro_kd * aligned_gz_dps;
+        }
     } else {
         float raw_d_pos = 0.0f;
         if (state->derivative_valid) {

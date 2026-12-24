@@ -207,6 +207,24 @@ static void test_gyro_damping_reduces_diff(void)
     assert(r_yes.diff_rpm < r_no.diff_rpm);
 }
 
+static void test_junction_gyro_rate_damping(void)
+{
+    LineTrackConfig cfg = {
+        .kp_rpm_per_unit = 12.0f, .kd_rpm_s_per_unit = 1.0f, .max_diff_rpm = 60.0f,
+        .speed_cms = 25.0f, .lost_timeout_ms = 500U, .adaptive = false,
+    };
+    LineTrackState st;
+    LineTrackResult r;
+    assert(LineTrack_Init(&st, &cfg));
+    /* 路口（算 6 个点亮）无线位置：没有 IMU 时差速为 0，有 IMU 时按角速度反向阻尼。 */
+    assert(LineTrack_UpdateWithGyro(&st, 0x3FU, true, 0.01f, 50.0f, false, &r));
+    assert(r.active_count == 6U && fabsf(r.diff_rpm) < 0.001f);
+    assert(LineTrack_UpdateWithGyro(&st, 0x3FU, true, 0.01f, 50.0f, true, &r));
+    assert(fabsf(r.diff_rpm + LineTrack_GetGyroKd() * 50.0f) < 0.001f);
+    assert(LineTrack_UpdateWithGyro(&st, 0x3FU, true, 0.01f, -50.0f, true, &r));
+    assert(fabsf(r.diff_rpm - LineTrack_GetGyroKd() * 50.0f) < 0.001f);
+}
+
 static void test_stable_curve_adaptive_gain_and_smooth_speed_scale(void)
 {
     LineTrackState state = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
@@ -282,6 +300,7 @@ int main(void)
     test_adaptive_gain_and_speed_scale();
     test_adaptive_speed_scheduling_and_gain_bounds();
     test_gyro_damping_reduces_diff();
+    test_junction_gyro_rate_damping();
     test_reacquisition_is_not_an_oscillation();
     test_stable_curve_adaptive_gain_and_smooth_speed_scale();
     test_adaptive_smooth_envelope_under_adjacent_jitter();
