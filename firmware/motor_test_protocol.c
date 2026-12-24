@@ -1,6 +1,7 @@
 #include "motor_test_protocol.h"
 #include "hardware/motor.h"
 #include "hardware/motion.h"
+#include "hardware/line_track.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -17,13 +18,14 @@ typedef enum {
 typedef enum {
     UNKNOWN, STATUS, GETPID, SETPID, TARGET, START, STOP, PING, GETENC, SETENC, GETDZ, SETDZ, SAVE, GETSTORE,
     GETSPEED, PROBEDZ, STEPID, PROBETURN, ODOMRESET, MOVE, TURN, TRACK,
-    SEQCLEAR, SEQADD, SEQSTART, GETFF, SETFF,
+    SEQCLEAR, SEQADD, SEQSTART, GETFF, SETFF, GETTRKGYRO, SETTRKGYRO,
 } MotorTestAction;
 
 static const char *const actions[] = {
     "UNKNOWN", "STATUS", "GETPID", "SETPID", "TARGET", "START", "STOP", "PING", "GETENC", "SETENC",
     "GETDZ", "SETDZ", "SAVE", "GETSTORE", "GETSPEED", "PROBEDZ", "STEPID", "PROBETURN",
     "ODOMRESET", "MOVE", "TURN", "TRACK", "SEQCLEAR", "SEQADD", "SEQSTART", "GETFF", "SETFF",
+    "GETTRKGYRO", "SETTRKGYRO",
 };
 
 static bool number(const char *text, uint32_t *value)
@@ -362,6 +364,21 @@ static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction
     if (action == GETFF || action == SETFF) {
         return feedforward_command(p, id, now_us, action, fields);
     }
+    if (action == GETTRKGYRO || action == SETTRKGYRO) {
+        if (action == SETTRKGYRO) {
+            uint32_t kd_m = 0U;
+            if (!number(fields[4], &kd_m)) return MCTL_BAD_FORMAT;
+            if (kd_m > 1000U) return MCTL_RANGE;
+            MotorSpeedState trk_state;
+            if (!Motor_SpeedReadState(now_us, &trk_state)) return MCTL_NOT_READY;
+            if (trk_state.running || Motion_IsRunning()) return MCTL_RUNNING;
+            LineTrack_SetGyroKd((float)kd_m / 1000.0f);
+        }
+        long cur_kd_m = scaled(LineTrack_GetGyroKd(), 1000.0f);
+        (void)snprintf(p->last_reply, sizeof p->last_reply,
+                       "MCTL,1,%lu,%s,OK,%ld\n", (unsigned long)id, actions[action], cur_kd_m);
+        return 0;
+    }
     MotorSpeedState state;
     MotorSpeedConfig c;
     if (!Motor_SpeedReadState(now_us, &state) || !Motor_SpeedReadConfig(&c)) return MCTL_NOT_READY;
@@ -532,6 +549,7 @@ static void command(MotorTestProtocol *p, uint32_t now_us, bool imu_busy, bool r
     if (action == SETFF) expected = 6U;
     if (action == SETENC || action == SETDZ) expected = 8U;
     if (action == TRACK) expected = 10U;
+    if (action == SETTRKGYRO) expected = 5U;
     if (action == SEQADD) {
         if (count > 4U && strcmp(fields[4], "TRACK") == 0) expected = 11U;
         else if (count > 4U && (strcmp(fields[4], "MOVE") == 0 ||

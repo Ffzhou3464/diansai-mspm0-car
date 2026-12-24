@@ -294,7 +294,7 @@ void Motor_Stop(void)
 #define SPEED_DECEL_RPM_PER_S 180.0f
 #define SPEED_REVERSE_MAX_RPM 5.0f
 #define PWM_RISE_PERMILLE_PER_S 2000.0f /* 10 ms 步进 20‰，从 0 起步到 200‰ 约需 100 ms */
-#define PWM_FALL_PERMILLE_PER_S 600.0f
+#define PWM_FALL_PERMILLE_PER_S 1800.0f /* 与上升斜率基本对称，消除弯道内轮降速与刹停滞后 */
 #define HEADING_KP_RPM_PER_DEG 0.35f
 #define HEADING_KI_RPM_PER_DEG_S 0.08f
 #define HEADING_KD_RPM_PER_DPS 0.12f

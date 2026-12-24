@@ -27,6 +27,7 @@
 | `SEQCLEAR` | 清空待执行序列 | 序列/运动运行中拒绝 |
 | `SEQADD` | `type,...`，MOVE/TURN/TRACK/WAIT 参数同各自步骤 | 静态队列最多 8 步；复用原语范围校验；WAIT 50..3000 ms |
 | `SEQSTART` | 启动已配置序列 | 空队列、IMU 忙或编码器未就绪时拒绝；成功后进入运行态并需持续保活 |
+| `GETTRKGYRO` / `SETTRKGYRO` | SETTRKGYRO: `kd_m` | 读写循迹陀螺仪阻尼系数（定点 ×1000，范围 `0..1000` 对应 `0.000..1.000` RPM/(°/s)，待机修改） |
 
 TRACK 的 flags：bit0 为高电平有效，bit1 为转向反相，bit2 为自适应 PID，bit3（8）为正方形直角 90° 转向模式，bit4（16）为操场跑道无直道模式（bit3 与 bit4 互斥，同时置位即 `flags & 24 == 24` 时拒绝）。SEQADD 字段分别为 `MOVE,distance_mm,speed_cms`、`TURN,delta_cdeg,max_rpm`、`TRACK,speed_cms,kp_c,kd_c,flags,lost_ms,stop_junctions[,corner_advance_mm]`、`WAIT,duration_ms`。
 
@@ -62,7 +63,7 @@ MCTL 错误码：1 格式错误；2 协议版本不支持；3 请求 ID 过期/�
 - **直线航向保持**：有效 IMU 航向锁定后以偏航误差产生差速修正；航向模式与误差通过 MHD 报告。IMU 失锁会进入明确的停机状态。
 - **MOVE/TURN**：`MOVE` 支持 6 字段（沿当前航向）与 7 字段（指定绝对航向 `target_yaw_cdeg`），具备软起加速度斜坡（8 cm/s 起步、35 cm/s²）、沿目标航向投影进度与 Stanley 横向侧偏（CTE，纠偏限幅 ±15°）闭环、`±240 RPM/s` 差速限斜率；`TURN` 接近目标使用平方根减速并叠加 `±240 RPM/s` 限斜率及迟滞静止确认；失败路径统一停机并恢复航向保持许可。
 - **TRACK**：八路传感器加权线位，路口进入/退出带时间迟滞，丢线有定时寻线及超时停车；具备 `6 cm/s` 软起步与在线 `±240 RPM/s` / 丢线 `±480 RPM/s` 差速限斜率；支持 `TRACK_FLAG_RUNWAY_GAP`（跑道无直道 IMU 航向桥接）与 `TRACK_FLAG_CORNER_90`（L 形直角检测 + 可配 `corner_advance_mm` 前移 + 90° 平滑转向）。
-- **IMU 姿态**：加速度计 ±8 g 量程；静止提示和低角速率触发 ZUPT 零速锁定。接近重力模长且角速度较小时使用完整互补反馈和水平误差积分，动态时降低加速度反馈权重、暂停积分，减轻线加速度污染。
+- **IMU 姿态**：加速度计 ±4 g、陀螺仪 ±500 °/s 量程，开启硬件 LPF2 与 24-bit 硬件时间戳；静止提示和低角速率触发 ZUPT 零速锁定。接近重力模长且角速度较小时使用完整互补反馈和水平误差积分，动态时降低加速度反馈权重、暂停积分，减轻线加速度污染。
 
 ## 4. 参考源码
 

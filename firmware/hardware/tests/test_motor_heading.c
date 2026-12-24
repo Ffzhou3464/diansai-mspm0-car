@@ -323,8 +323,8 @@ static void test_steering_reversal_slews_through_zero(void)
         assert(sample.running);
         if (!stopped) {
             assert(sample.duty_a >= 0 && sample.duty_b <= 0);
-            assert(previous.duty_a - sample.duty_a <= 6);
-            assert(sample.duty_b - previous.duty_b <= 6);
+            assert(previous.duty_a - sample.duty_a <= 18);
+            assert(sample.duty_b - previous.duty_b <= 18);
             stopped = sample.duty_a == 0 && sample.duty_b == 0;
         } else {
             assert(previous.duty_a - sample.duty_a <= 20);
@@ -336,6 +336,20 @@ static void test_steering_reversal_slews_through_zero(void)
     for (unsigned i = 0; i < 52U && sample.running; ++i) sample = update(0.0f, true, 0);
     assert(!sample.running && sample.fault == MOTOR_SPEED_FAULT_FEEDBACK_A);
     assert(sample.duty_a == 0 && sample.duty_b == 0);
+}
+
+static void test_inner_wheel_pwm_fall_rate(void)
+{
+    start_run(80.0f, 80.0f, 0.0f, 8);
+    MotorSpeedSample sample = {0};
+    for (unsigned i = 0; i < 80U; ++i) sample = update(0.0f, true, 8);
+    const int32_t before_duty = sample.duty_a;
+    assert(sample.running && before_duty >= 220);
+
+    Motor_SpeedSetSteerDiff(-70.0f);
+    for (unsigned i = 0; i < 10U; ++i) sample = update(0.0f, true, 8);
+    assert(sample.running && before_duty - sample.duty_a >= 150);
+    Motor_SpeedStop();
 }
 
 static void test_internal_steps_do_not_refresh_host_timeout(void)
@@ -371,6 +385,7 @@ int main(void)
     test_steer_diff_bypass_and_low_speed_reverse();
     test_steering_respects_requested_direction_and_speed_limit();
     test_steering_reversal_slews_through_zero();
+    test_inner_wheel_pwm_fall_rate();
     test_internal_steps_do_not_refresh_host_timeout();
     puts("motor heading tests passed");
     return 0;

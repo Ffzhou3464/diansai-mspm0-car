@@ -33,8 +33,9 @@ static int send_formatted(bool high, const char *line, size_t capacity, int leng
 
 static const MotorSpeedConfig motor_speed_config = {
     .encoder = {ENCODER_DEFAULT_CPR, ENCODER_DEFAULT_CPR, ENCODER_SPEED_FILTER_DEFAULT_US},
-    .pid = {.kp = 0.8f, .ki = 4.5f, .duty_limit = 650U,
-            .rpm_limit = MOTOR_MAX_TARGET_CRPM / 100.0f},
+    /* MG370 12V 1:34：800‰ 与 220 RPM（约 75 cm/s）匹配，保留压降余量并使弯道防饱和保护生效。 */
+    .pid = {.kp = 0.8f, .ki = 4.5f, .duty_limit = 800U,
+            .rpm_limit = 220.0f},
     /* 台架起始值，正反转最小有效占空比分别实测后设定。 */
     .deadzone = {.a_forward = 50, .a_reverse = 50, .b_forward = 50, .b_reverse = 50},
     .host_timeout_us = MOTOR_SPEED_DEFAULT_TIMEOUT_US,
@@ -81,7 +82,9 @@ static void motion_telemetry_service(uint32_t now, char *line, uint16_t capacity
             }
         }
         const bool odom_reset = odometry.revision != reported_odom_revision;
-        if ((odom_reset || now - last_odom_us >= 100000U) && tx.low_count < IMU_TX_LOW_SLOTS) {
+        const uint32_t odom_period_us = Motion_IsRunning() ? 100000U : 200000U;
+        const bool odom_periodic = (uint32_t)(now - last_odom_us) >= odom_period_us;
+        if ((odom_reset || odom_periodic) && tx.low_count < IMU_TX_LOW_SLOTS) {
             const int n = snprintf(line, capacity, "MODOM,1,%lu,%ld,%ld,%ld,%ld,%ld,%ld,%u\n",
                 (unsigned long)odometry.time_us,
                 scaled_motion(odometry.x_mm, 1.0f), scaled_motion(odometry.y_mm, 1.0f),
@@ -206,16 +209,43 @@ static void delay_ms(uint32_t ms)
 {
     while (ms--) delay_cycles(CPUCLK_FREQ / 1000U);
 }
+static int tx_enqueue_irqsafe(bool high, const char *line, size_t length)
+{
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    int rc = imu_tx_enqueue(&tx, high, line, length);
+    if (rc == 0) {
+        while (!DL_UART_Main_isTXFIFOFull(UART_1_INST)) {
+            uint8_t c;
+            if (!imu_tx_pop(&tx, &c)) break;
+            DL_UART_Main_transmitData(UART_1_INST, c);
+        }
+        if (tx.active != 0U || tx.high_count != 0U || tx.low_count != 0U) {
+            DL_UART_Main_enableInterrupt(UART_1_INST, DL_UART_MAIN_INTERRUPT_TX);
+        }
+    }
+    __set_PRIMASK(primask);
+    return rc;
+}
+
+static void tx_note_low_drop_irqsafe(void)
+{
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    ++tx.low_dropped;
+    __set_PRIMASK(primask);
+}
+
 static int send_line(void *ctx, const char *line, size_t length)
 {
     (void)ctx;
-    return imu_tx_enqueue(&tx, true, line, length);
+    return tx_enqueue_irqsafe(true, line, length);
 }
 
 static int send_formatted(bool high, const char *line, size_t capacity, int length)
 {
     if (length <= 0 || (size_t)length >= capacity) return 1;
-    return imu_tx_enqueue(&tx, high, line, (size_t)length);
+    return tx_enqueue_irqsafe(high, line, (size_t)length);
 }
 
 static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
@@ -277,7 +307,7 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
     uint16_t length;
     if (!duplicate_time_transition && (immediate_mpid || periodic_mpid)) {
         length = Motor_SpeedFormatTelemetry(&sample, motor_sequence++, line, capacity);
-        if (length != 0U && imu_tx_enqueue(&tx, false, line, length) == 0) {
+        if (length != 0U && tx_enqueue_irqsafe(false, line, length) == 0) {
             ++motor_frames_queued;
             last_mpid_time_us = sample.speed.time_us;
             have_mpid_time = true;
@@ -383,11 +413,7 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
 
 static void uart_service(void)
 {
-    for (unsigned n = 0; n < 32U && !DL_UART_Main_isTXFIFOFull(UART_1_INST); ++n) {
-        uint8_t c;
-        if (!imu_tx_pop(&tx, &c)) break;
-        DL_UART_Main_transmitData(UART_1_INST, c);
-    }
+    /* TX is drained by UART_1_INST_IRQHandler; foreground handles RX recovery and commands. */
     /* A loss invalidates the accumulated command. Discard through the next LF;
      * never execute a suffix accidentally joined onto an earlier command. */
     uint32_t primask = __get_PRIMASK();
@@ -470,8 +496,17 @@ void UART_1_INST_IRQHandler(void)
         rx[rx_head] = (uint8_t)data;
         rx_head = next;
     }
+    for (unsigned n = 0; n < 8U && !DL_UART_Main_isTXFIFOFull(UART_1_INST); ++n) {
+        uint8_t c;
+        if (!imu_tx_pop(&tx, &c)) {
+            DL_UART_Main_disableInterrupt(UART_1_INST, DL_UART_MAIN_INTERRUPT_TX);
+            break;
+        }
+        DL_UART_Main_transmitData(UART_1_INST, c);
+    }
     DL_UART_Main_clearInterruptStatus(UART_1_INST,
-        DL_UART_MAIN_INTERRUPT_RX | DL_UART_MAIN_INTERRUPT_RX_TIMEOUT_ERROR);
+        DL_UART_MAIN_INTERRUPT_RX | DL_UART_MAIN_INTERRUPT_RX_TIMEOUT_ERROR |
+        DL_UART_MAIN_INTERRUPT_TX);
     /* A byte may arrive during the clear, or remain after the bounded drain. */
     if (!DL_UART_Main_isRXFIFOEmpty(UART_1_INST))
         NVIC_SetPendingIRQ(UART_1_INST_INT_IRQN);
@@ -481,9 +516,12 @@ static void uart_rx_init(void)
     DL_UART_Main_disable(UART_1_INST);
     DL_UART_Main_enableFIFOs(UART_1_INST);
     DL_UART_Main_setRXFIFOThreshold(UART_1_INST, DL_UART_RX_FIFO_LEVEL_ONE_ENTRY);
+    DL_UART_Main_setTXFIFOThreshold(UART_1_INST, DL_UART_TX_FIFO_LEVEL_3_4_EMPTY);
     while (!DL_UART_Main_isRXFIFOEmpty(UART_1_INST)) (void)DL_UART_Main_receiveData(UART_1_INST);
     DL_UART_Main_clearInterruptStatus(UART_1_INST,
-        DL_UART_MAIN_INTERRUPT_RX | DL_UART_MAIN_INTERRUPT_RX_TIMEOUT_ERROR);
+        DL_UART_MAIN_INTERRUPT_RX | DL_UART_MAIN_INTERRUPT_RX_TIMEOUT_ERROR |
+        DL_UART_MAIN_INTERRUPT_TX);
+    DL_UART_Main_disableInterrupt(UART_1_INST, DL_UART_MAIN_INTERRUPT_TX);
     DL_UART_Main_enableInterrupt(UART_1_INST,
         DL_UART_MAIN_INTERRUPT_RX | DL_UART_MAIN_INTERRUPT_RX_TIMEOUT_ERROR);
     NVIC_ClearPendingIRQ(UART_1_INST_INT_IRQN);
@@ -497,6 +535,8 @@ int main(void)
     uint32_t sequence = 0, gray_sequence = 0;
     uint32_t last_imu = 0, last_gray_scan = 0, last_gray_report = 0;
     uint32_t last_stats = 0, last_motor_stats = 0;
+    uint8_t reported_gray_bits = 0U;
+    bool have_gray_report = false;
     uint32_t reported_high = 0, reported_low = 0;
     uint32_t reported_hw_errors = 0, reported_rx_full = 0;
     SYSCFG_DL_init();
@@ -540,10 +580,11 @@ int main(void)
         if (imu.ready && (uint32_t)(now - last_imu) >= 20000U) {
             last_imu += ((uint32_t)(now - last_imu) / 20000U) * 20000U;
             uint16_t n = imu660rb_format_telemetry(&imu, sequence, line, sizeof line);
-            if (n && imu_tx_enqueue(&tx, false, line, n) == 0) ++sequence;
+            if (n && tx_enqueue_irqsafe(false, line, n) == 0) ++sequence;
         }
-        if ((uint32_t)(now - last_gray_scan) >= 10000U) {
-            last_gray_scan += ((uint32_t)(now - last_gray_scan) / 10000U) * 10000U;
+        /* 200 Hz (5 ms) grayscale scan halves phase lag against the 100 Hz speed loop. */
+        if ((uint32_t)(now - last_gray_scan) >= 5000U) {
+            last_gray_scan += ((uint32_t)(now - last_gray_scan) / 5000U) * 5000U;
             (void)grayscale_start();
         }
         uint8_t gray;
@@ -554,8 +595,9 @@ int main(void)
             latest_gray_valid = true;
         }
         Motion_SetGrayInput(latest_gray_bits, latest_gray_us, latest_gray_valid);
-        if (latest_gray_valid && (uint32_t)(now - last_gray_report) >= 50000U) {
-            last_gray_report = now;
+        if (latest_gray_valid &&
+            (!have_gray_report || latest_gray_bits != reported_gray_bits ||
+             (uint32_t)(now - last_gray_report) >= 100000U)) {
             if (tx.low_count < IMU_TX_LOW_SLOTS) {
                 char bits[9];
                 for (unsigned i = 0; i < 8U; ++i)
@@ -563,10 +605,15 @@ int main(void)
                 bits[8] = '\0';
                 length = snprintf(line, sizeof line, "GRAY X1..X8=%s LOG seq=%lu uptime_ms=%lu\n",
                                   bits, (unsigned long)gray_sequence, (unsigned long)(latest_gray_us / 1000U));
-                if (send_formatted(false, line, sizeof line, length) == 0) ++gray_sequence;
+                if (send_formatted(false, line, sizeof line, length) == 0) {
+                    ++gray_sequence;
+                    last_gray_report = now;
+                    reported_gray_bits = latest_gray_bits;
+                    have_gray_report = true;
+                }
             } else {
                 /* Count the report skipped before enqueue in the existing ITX statistic. */
-                ++tx.low_dropped;
+                tx_note_low_drop_irqsafe();
             }
         }
         if ((uint32_t)(now - last_stats) >= 1000000U) {

@@ -58,5 +58,7 @@ bool LineTrack_Update(LineTrackState *state, uint8_t gray_bits, bool active_high
 bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool active_high,
                               float dt_s, float aligned_gz_dps, bool imu_valid,
                               LineTrackResult *result);
+void LineTrack_SetGyroKd(float kd);
+float LineTrack_GetGyroKd(void);
 
 #endif

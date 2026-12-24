@@ -492,6 +492,20 @@ int main(void)
     receive_line(&protocol, "MCTL,1,4,MOVE,400,25,0\n", 73000U, false);
     assert(strstr(last_reply, "MCTL,1,4,MOVE,ERR,9") == last_reply);
 
+    /* Track gyro damping online read/write (GETTRKGYRO / SETTRKGYRO). */
+    receive_line(&protocol, "MCTL,1,5,GETTRKGYRO\n", 74000U, false);
+    assert(strcmp(last_reply, "MCTL,1,5,GETTRKGYRO,OK,60\n") == 0);
+    receive_line(&protocol, "MCTL,1,6,SETTRKGYRO,125\n", 74500U, false);
+    assert(strcmp(last_reply, "MCTL,1,6,SETTRKGYRO,OK,125\n") == 0);
+    receive_line(&protocol, "MCTL,1,7,SETTRKGYRO,1001\n", 75000U, false);
+    assert(strcmp(last_reply, "MCTL,1,7,SETTRKGYRO,ERR,6\n") == 0);
+    test_state.running = true;
+    receive_line(&protocol, "MCTL,1,8,SETTRKGYRO,80\n", 75500U, false);
+    assert(strcmp(last_reply, "MCTL,1,8,SETTRKGYRO,ERR,7\n") == 0);
+    test_state.running = false;
+    receive_line(&protocol, "MCTL,1,9,SETTRKGYRO,60\n", 76000U, false);
+    assert(strcmp(last_reply, "MCTL,1,9,SETTRKGYRO,OK,60\n") == 0);
+
     puts("motor protocol tests passed: empty lines, TRACK range/readiness, motion and sequence commands, probe actions, GETFF/SETFF, polarity persistence, running guards and STOP");
     return 0;
 }
