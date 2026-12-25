@@ -355,18 +355,19 @@ def compute_imc_pi(model_a, model_b, style='balanced'):
         low_cm = min(model.y0_cm_s, model.y_inf_cm_s)
         high_cm = max(model.y0_cm_s, model.y_inf_cm_s)
         if model.y0_cm_s != 0.0 or model.y_inf_cm_s != 0.0:
-            if low_cm > 15.0 or high_cm < 28.0:
-                reject_reasons.append(f'{label} 未覆盖 15~28 cm/s（实测 {low_cm:.1f}~{high_cm:.1f} cm/s）')
+            span_cm = high_cm - low_cm
+            if span_cm < 13.0 or high_cm < 25.0:
+                reject_reasons.append(f'{label} 跨度或上限不足（实测 {low_cm:.1f}~{high_cm:.1f} cm/s，需跨度>=13且上限>=25 cm/s）')
             elif high_cm < 40.0:
                 coverage_notes.append(f'{label} 未达 40 cm/s（实测 {low_cm:.1f}~{high_cm:.1f} cm/s）')
         if model.sample_count < 35:
             reject_reasons.append(f'{label} 响应段样本 {model.sample_count} < 35')
         if model.max_gap_s > 0.055:
             reject_reasons.append(f'{label} 最大时间间隙 {model.max_gap_s * 1000.0:.1f} ms > 55 ms')
-        if not (0.015 <= model.tau <= 0.8):
-            reject_reasons.append(f'{label} τ={model.tau:.3f} s 超出 [0.015, 0.8] s')
-        if not (0.0 <= model.L <= 0.12):
-            reject_reasons.append(f'{label} L={model.L:.3f} s 超出 [0.0, 0.12] s')
+        if not (0.015 <= model.tau <= 0.6):
+            reject_reasons.append(f'{label} τ={model.tau:.3f} s 超出 [0.015, 0.6] s')
+        if not (0.0 <= model.L <= 0.08):
+            reject_reasons.append(f'{label} L={model.L:.3f} s 超出 [0.0, 0.08] s')
 
     tau_min = min(model_a.tau, model_b.tau)
     tau_max = max(model_a.tau, model_b.tau)

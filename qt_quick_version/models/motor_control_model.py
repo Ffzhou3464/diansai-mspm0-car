@@ -129,6 +129,8 @@ class MotorControlModel(QObject):
         self._apply_awaiting_getstore = False
         self.h24_status = '待机'
         self.h24_receipt = ''
+        self.h24_running = False
+        self.h24_error = False
 
     def key(self, field):
         return self.port.encode('utf8').hex() + '/' + field
@@ -771,6 +773,14 @@ class MotorControlModel(QObject):
     @Property(str, notify=changed)
     def h24Receipt(self):
         return self.h24_receipt
+
+    @Property(bool, notify=changed)
+    def h24Running(self):
+        return self.h24_running
+
+    @Property(bool, notify=changed)
+    def h24Error(self):
+        return self.h24_error
 
     @Slot(int, int)
     def startH24(self, task_id, speed_cms=32):
@@ -1436,7 +1446,20 @@ class MotorControlModel(QObject):
             return
         if line.startswith(('H24,', 'H24 ')):
             self.h24_receipt = line.strip()
-            self.h24_status = '运行回执：' + line.strip()
+            if line.startswith('H24,OK,'):
+                self.h24_running = True
+                self.h24_error = False
+                self.h24_status = '运行中：' + line.strip()
+            elif line.startswith('H24,ERR,'):
+                self.h24_running = False
+                self.h24_error = True
+                self.h24_status = '启动被拒绝：' + line.strip()
+            elif line.startswith('H24,STOP,'):
+                self.h24_running = False
+                self.h24_error = False
+                self.h24_status = '已急停：' + line.strip()
+            else:
+                self.h24_status = '运行回执：' + line.strip()
             self.changed.emit()
             return
         fields = line.split(',')

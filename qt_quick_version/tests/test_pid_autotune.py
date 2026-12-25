@@ -323,10 +323,10 @@ def test_hard_quality_gates_reject_bad_models():
     r = compute_imc_pi(bad_rmse, good_b)
     assert not r['applicable'] and 'RMSE' in r['reject_reason_text']
 
-    # 未覆盖 15~28 cm/s
-    bad_cov = FopdtModel(**dict(base, y0_cm_s=10.0, y_inf_cm_s=24.0))
+    # 跨度或上限不足（high < 25 或 span < 13）
+    bad_cov = FopdtModel(**dict(base, y0_cm_s=10.0, y_inf_cm_s=22.0))
     r = compute_imc_pi(bad_cov, good_b)
-    assert not r['applicable'] and '15~28' in r['reject_reason_text']
+    assert not r['applicable'] and '跨度' in r['reject_reason_text']
 
     # 20 ms 周期约 40 个样本可以通过（sample_count >= 35, max_gap_s <= 0.055）
     ok_20ms = FopdtModel(**dict(base, sample_count=40, max_gap_s=0.02, y0_cm_s=10.0, y_inf_cm_s=32.0))

@@ -236,7 +236,15 @@ class MotorModel(QObject):
         relative_us = (last['t_us'] - self.step_id['step_t_us']) & MASK
         if relative_us >= HALF or relative_us < 500000:
             return
-        fit_sig = (len(self.session_rows), last['t_us'], self.step_id['step_t_us'])
+        step_t_us = self.step_id['step_t_us']
+        resp_count = 0
+        resp_last_us = 0
+        for row in self.session_rows:
+            rel = (row['t_us'] - step_t_us) & MASK
+            if rel < HALF and rel <= 800000:
+                resp_count += 1
+                resp_last_us = row['t_us']
+        fit_sig = (resp_count, resp_last_us, step_t_us)
         if getattr(self, '_step_id_fit_sig', None) == fit_sig:
             return
         self._step_id_fit_sig = fit_sig

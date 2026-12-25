@@ -25,6 +25,15 @@ Item {
         if (timerRunning) { elapsedSec = Math.max(0.0, (Date.now() - startedMs) / 1000.0); timerRunning = false }
     }
 
+    Connections {
+        target: serialModel.motorControl
+        function onChanged() {
+            const running = Boolean(serialModel.motorControl.h24Running)
+            if (running && !root.timerRunning) root.startStopwatch()
+            else if (!running && root.timerRunning) root.stopStopwatch()
+        }
+    }
+
     Timer {
         interval: 40; repeat: true; running: root.timerRunning
         onTriggered: root.elapsedSec = Math.max(0.0, (Date.now() - root.startedMs) / 1000.0)
@@ -75,6 +84,7 @@ Item {
 
                     MouseArea {
                         anchors.fill: parent
+                        enabled: !serialModel.motorControl.h24Running
                         cursorShape: Qt.PointingHandCursor
                         onClicked: root.selectedTask = modelData.id
                     }
@@ -136,14 +146,13 @@ Item {
                     objectName: "h24StartButton"
                     text: "启动任务"
                     variant: "primary"
-                    enabled: serialModel.connected
+                    enabled: serialModel.connected && !serialModel.motorControl.h24Running
                     onClicked: {
                         const sp = Number(speedField.text)
                         if (!isFinite(sp) || sp < 15 || sp > 45 || Math.floor(sp) !== sp) {
                             root.toastRequested("速度须为 15～45 cm/s 的整数")
                             return
                         }
-                        root.startStopwatch()
                         serialModel.motorControl.startH24(root.selectedTask, sp)
                     }
                 }
@@ -170,7 +179,7 @@ Item {
                 RowLayout {
                     Layout.fillWidth: true
                     Text { text: "运行状态"; color: Theme.Theme.secondary; font.family: Theme.Theme.fontBody; font.pixelSize: Theme.Theme.fontCaption }
-                    Text { objectName: "h24StatusText"; text: serialModel.motorControl.h24Status; color: Theme.Theme.text; font.family: Theme.Theme.fontMono; font.pixelSize: Theme.Theme.fontCaption; Layout.fillWidth: true }
+                    Text { objectName: "h24StatusText"; text: serialModel.motorControl.h24Status; color: serialModel.motorControl.h24Error ? Theme.Theme.error : Theme.Theme.text; font.family: Theme.Theme.fontMono; font.pixelSize: Theme.Theme.fontCaption; Layout.fillWidth: true }
                 }
                 RowLayout {
                     Layout.fillWidth: true
