@@ -23,6 +23,7 @@
 #define TRACK_SLEW_LOST_RPM_S 480.0f
 #define TRACK_SOFT_START_CMS 6.0f
 #define TRACK_ACCEL_CMS2 35.0f
+#define TRACK_DECEL_CMS2 90.0f
 #define TRACK_GAP_ENTER_MS 120U
 #define TRACK_GAP_REACQUIRE_MS 15.0f
 #define TRACK_GAP_MAX_MM 3000.0f
@@ -73,12 +74,16 @@ static float track_common_rpm, track_prev_steer_diff_rpm;
 static TrackSubState track_sub_state;
 static float track_gap_target_yaw_deg, track_gap_start_dist_mm;
 static float track_gap_elapsed_ms, track_gap_reacquire_ms;
+static float track_last_online_yaw_deg;
+static bool track_last_online_yaw_valid;
 static int8_t track_corner_sign;
 static float track_corner_advance_mm;
 static float track_corner_advance_start_mm, track_corner_start_yaw_deg;
 static float track_corner_target_yaw_deg, track_corner_turn_elapsed_ms;
 static float track_corner_cooldown_ms;
 static bool track_corner_has_imu;
+static float track_corner_advance_yaw_deg;
+static bool track_corner_advance_has_imu;
 static bool track_active_high;
 static bool track_heading_invert;
 
@@ -164,12 +169,16 @@ void Motion_Init(void)
     track_sub_state = TRACK_SUB_NORMAL;
     track_gap_target_yaw_deg = track_gap_start_dist_mm = 0.0f;
     track_gap_elapsed_ms = track_gap_reacquire_ms = 0.0f;
+    track_last_online_yaw_deg = 0.0f;
+    track_last_online_yaw_valid = false;
     track_corner_sign = 0;
     track_corner_advance_mm = TRACK_CORNER_ADVANCE_MM;
     track_corner_advance_start_mm = track_corner_start_yaw_deg = 0.0f;
     track_corner_target_yaw_deg = track_corner_turn_elapsed_ms = 0.0f;
     track_corner_cooldown_ms = 0.0f;
     track_corner_has_imu = false;
+    track_corner_advance_yaw_deg = 0.0f;
+    track_corner_advance_has_imu = false;
     track_active_high = true;
     settling = false;
 }
@@ -181,9 +190,11 @@ bool Motion_ResetOdometry(float current_yaw_deg, bool yaw_valid)
         return false;
     }
     const uint32_t revision = odometry.revision + 1U;
+    const uint32_t prev_time_us = odometry.time_us;
     previous_yaw_valid = yaw_valid && isfinite(current_yaw_deg);
     previous_yaw_deg = previous_yaw_valid ? current_yaw_deg : 0.0f;
-    odometry = (MotionOdometry){.revision = revision, .heading_valid = previous_yaw_valid,
+    odometry = (MotionOdometry){.time_us = prev_time_us, .revision = revision,
+                                .heading_valid = previous_yaw_valid,
                                 .yaw_deg = previous_yaw_deg};
     return true;
 }
@@ -441,12 +452,16 @@ bool Motion_StartTrackEx(uint32_t speed_cms, uint32_t kp_c, uint32_t kd_c, uint3
     track_sub_state = TRACK_SUB_NORMAL;
     track_gap_target_yaw_deg = track_gap_start_dist_mm = 0.0f;
     track_gap_elapsed_ms = track_gap_reacquire_ms = 0.0f;
+    track_last_online_yaw_deg = 0.0f;
+    track_last_online_yaw_valid = false;
     track_corner_sign = 0;
     track_corner_advance_mm = (float)corner_advance_mm;
     track_corner_advance_start_mm = track_corner_start_yaw_deg = 0.0f;
     track_corner_target_yaw_deg = track_corner_turn_elapsed_ms = 0.0f;
     track_corner_cooldown_ms = TRACK_CORNER_COOLDOWN_MS;
     track_corner_has_imu = false;
+    track_corner_advance_yaw_deg = 0.0f;
+    track_corner_advance_has_imu = false;
     begin_task(MOTION_MODE_TRACK, (int32_t)stop_junctions, now_us, 0U);
     return true;
 }
@@ -699,12 +714,15 @@ static void update_distance(const MotorSpeedSample *sample, float gz_dps, uint32
         const float v_mm_s = fabsf(speed_cms) * 10.0f;
         float cte_corr_deg = atan2f(MOVE_STANLEY_K * cte_mm, v_mm_s + MOVE_STANLEY_V0_MMS) *
                              (180.0f / MOTION_PI);
+        if (abs_remaining < MOVE_CLOSE_MM) {
+            cte_corr_deg *= abs_remaining / MOVE_CLOSE_MM;
+        }
         if (cte_corr_deg > MOVE_STANLEY_MAX_DEG) cte_corr_deg = MOVE_STANLEY_MAX_DEG;
         if (cte_corr_deg < -MOVE_STANLEY_MAX_DEG) cte_corr_deg = -MOVE_STANLEY_MAX_DEG;
         const float yaw_cmd_deg = move_target_yaw_deg - direction * cte_corr_deg;
         const float heading_err_deg = wrap_deg_180(yaw_cmd_deg - odometry.yaw_deg);
         float steer_raw = MOVE_HEADING_KP * heading_err_deg - MOVE_HEADING_KD * gz_dps;
-        const float steer_lim = fminf(15.0f, 0.35f * move_max_rpm);
+        const float steer_lim = fminf(15.0f, fminf(0.35f * move_max_rpm, 0.60f * rpm));
         if (steer_raw > steer_lim) steer_raw = steer_lim;
         if (steer_raw < -steer_lim) steer_raw = -steer_lim;
         const float turn_sign = move_heading_invert ? 1.0f : -1.0f;
@@ -762,9 +780,10 @@ static void update_turn(const MotorSpeedSample *sample, float yaw_deg, float gz_
     if (fabsf(gz_dps) >= 10.0f) {
         turn_min_rpm = fmaxf(6.0f, turn_min_rpm - 2.0f * dt_s);
     }
-    const float envelope = fminf(turn_max_rpm,
-        (0.28f * turn_adaptive_scale) * sqrtf(2.0f * 260.0f * abs_error));
-    const float kd_turn = 0.14f + 0.10f * (1.0f - turn_adaptive_scale) / 0.30f;
+    const float sqrt_env = (0.24f * turn_adaptive_scale) * sqrtf(2.0f * 260.0f * abs_error);
+    const float linear_env = (1.6f * turn_adaptive_scale) * abs_error;
+    const float envelope = fminf(turn_max_rpm, fminf(sqrt_env, linear_env));
+    const float kd_turn = 0.16f + 0.10f * (1.0f - turn_adaptive_scale) / 0.30f;
     float output = copysignf(envelope, error_deg) - kd_turn * gz_dps;
     if (output > turn_max_rpm) output = turn_max_rpm;
     if (output < -turn_max_rpm) output = -turn_max_rpm;
@@ -794,12 +813,30 @@ static uint8_t gray_active_mask(uint8_t gray_bits, bool active_high, uint8_t *co
     return mask;
 }
 
+static void reset_track_reacquire_state(bool clear_steer_slew)
+{
+    /* 退出空白桥接或直角转向后重置微分与自适应历史，防止复线首帧跳变。 */
+    line_track.lost_elapsed_ms = 0.0f;
+    line_track.derivative_valid = false;
+    line_track.filtered_d_pos = 0.0f;
+    line_track.filtered_position = 0.0f;
+    line_track.center_dwell_s = 0.0f;
+    line_track.smooth_gz_dps = 0.0f;
+    line_track.curve_trim_rpm = 0.0f;
+    line_track.oscillation_level = 0.0f;
+    line_track.curve_bias_s = 0.0f;
+    if (clear_steer_slew) track_prev_steer_diff_rpm = 0.0f;
+}
+
 static void apply_track_drive(float target_common_rpm, float target_steer_diff,
                               float diff_slew_rpm_s, float dt_s)
 {
     const float accel_rpm_s = cms_to_rpm(TRACK_ACCEL_CMS2);
+    const float decel_rpm_s = cms_to_rpm(TRACK_DECEL_CMS2);
     if (target_common_rpm > track_common_rpm) {
         track_common_rpm = fminf(target_common_rpm, track_common_rpm + accel_rpm_s * dt_s);
+    } else if (target_common_rpm > 0.0f) {
+        track_common_rpm = fmaxf(target_common_rpm, track_common_rpm - decel_rpm_s * dt_s);
     } else {
         track_common_rpm = target_common_rpm;
     }
@@ -808,6 +845,49 @@ static void apply_track_drive(float target_common_rpm, float target_steer_diff,
     track_prev_steer_diff_rpm = steer_diff;
     (void)Motor_SpeedSetTargets(track_common_rpm, track_common_rpm);
     Motor_SpeedSetSteerDiff(steer_diff);
+}
+
+static void begin_corner_turn(float ref_yaw_deg, bool has_imu)
+{
+    track_sub_state = TRACK_SUB_CORNER_TURN;
+    track_corner_turn_elapsed_ms = 0.0f;
+    track_corner_has_imu = has_imu;
+    track_corner_start_yaw_deg = has_imu ? ref_yaw_deg : 0.0f;
+    const float yaw_dir = track_steer_sign * (track_heading_invert ? 1.0f : -1.0f);
+    track_corner_target_yaw_deg = wrap_deg_180(
+        track_corner_start_yaw_deg + (float)track_corner_sign * yaw_dir * 90.0f);
+}
+
+static void corner_advance_drive(float rem_mm, float current_yaw_deg, float gz_dps,
+                                 bool imu_valid, float dt_s)
+{
+    const float brake_cms = fmaxf(6.0f, sqrtf(2.0f * MOVE_DECEL_MMS2 * fmaxf(0.0f, rem_mm)) / 10.0f);
+    const float adv_rpm = fminf(cms_to_rpm(fminf(fminf(track_speed_cms_cfg, 18.0f), brake_cms)),
+                                track_rpm_limit);
+    float adv_steer = 0.0f;
+    if (track_corner_advance_has_imu && imu_valid &&
+        isfinite(current_yaw_deg) && isfinite(gz_dps)) {
+        const float err_deg = wrap_deg_180(track_corner_advance_yaw_deg - current_yaw_deg);
+        const float steer_raw = clamp_f(MOVE_HEADING_KP * err_deg - MOVE_HEADING_KD * gz_dps,
+                                        -12.0f, 12.0f);
+        const float turn_sign = track_heading_invert ? 1.0f : -1.0f;
+        adv_steer = turn_sign * steer_raw;
+    }
+    apply_track_drive(adv_rpm, adv_steer, TRACK_SLEW_ONLINE_RPM_S, dt_s);
+}
+
+static float corner_turn_raw_output(float err_deg, float gz_safe, float turn_lim)
+{
+    const float abs_err = fabsf(err_deg);
+    const float sqrt_env = 0.22f * sqrtf(2.0f * 240.0f * abs_err);
+    const float lin_env = 0.85f * abs_err;
+    const float desired = fminf(turn_lim, fminf(sqrt_env, lin_env));
+    float raw_out = clamp_f(copysignf(desired, err_deg) - 0.17f * gz_safe,
+                            -turn_lim, turn_lim);
+    if (abs_err > 3.0f && fabsf(gz_safe) < 5.0f && fabsf(raw_out) < 8.0f) {
+        raw_out = copysignf(fminf(8.0f, track_rpm_limit), err_deg);
+    }
+    return raw_out;
 }
 
 static void update_track(const MotorSpeedSample *sample, float current_yaw_deg, float gz_dps,
@@ -828,7 +908,7 @@ static void update_track(const MotorSpeedSample *sample, float current_yaw_deg, 
         else track_gap_reacquire_ms = 0.0f;
 
         if (track_gap_reacquire_ms >= TRACK_GAP_REACQUIRE_MS) {
-            line_track.lost_elapsed_ms = 0.0f;
+            reset_track_reacquire_state(false);
             track_sub_state = TRACK_SUB_NORMAL;
         } else {
             const float gap_dist_mm = fabsf(odometry.dist_mm - track_gap_start_dist_mm);
@@ -853,17 +933,14 @@ static void update_track(const MotorSpeedSample *sample, float current_yaw_deg, 
     if (track_sub_state == TRACK_SUB_CORNER_ADVANCE) {
         const float adv_mm = fabsf(odometry.dist_mm - track_corner_advance_start_mm);
         if (adv_mm >= track_corner_advance_mm) {
-            track_sub_state = TRACK_SUB_CORNER_TURN;
-            track_corner_turn_elapsed_ms = 0.0f;
-            track_corner_has_imu = imu_valid && isfinite(current_yaw_deg);
-            track_corner_start_yaw_deg = track_corner_has_imu ? current_yaw_deg : 0.0f;
-            const float yaw_dir = track_steer_sign * (track_heading_invert ? 1.0f : -1.0f);
-            track_corner_target_yaw_deg = wrap_deg_180(
-                track_corner_start_yaw_deg + (float)track_corner_sign * yaw_dir * 90.0f);
+            const bool has_imu = imu_valid && isfinite(current_yaw_deg);
+            const float ref_yaw = (track_corner_advance_has_imu && has_imu)
+                ? track_corner_advance_yaw_deg
+                : (has_imu ? current_yaw_deg : 0.0f);
+            begin_corner_turn(ref_yaw, has_imu);
         } else {
-            const float adv_rpm = fminf(cms_to_rpm(fminf(track_speed_cms_cfg, 18.0f)),
-                                        track_rpm_limit);
-            apply_track_drive(adv_rpm, 0.0f, TRACK_SLEW_ONLINE_RPM_S, dt_s);
+            corner_advance_drive(track_corner_advance_mm - adv_mm,
+                                 current_yaw_deg, gz_dps, imu_valid, dt_s);
             return;
         }
     }
@@ -878,16 +955,24 @@ static void update_track(const MotorSpeedSample *sample, float current_yaw_deg, 
         if (track_corner_has_imu && imu_valid && isfinite(current_yaw_deg)) {
             const float turned_deg = fabsf(wrap_deg_180(current_yaw_deg - track_corner_start_yaw_deg));
             const float err_deg = wrap_deg_180(track_corner_target_yaw_deg - current_yaw_deg);
-            if ((turned_deg >= 70.0f && center_hit) || fabsf(err_deg) <= 3.0f) {
-                line_track.lost_elapsed_ms = 0.0f;
+            const float gz_safe = isfinite(gz_dps) ? gz_dps : 0.0f;
+            const bool hit_line = turned_deg >= 70.0f && center_hit;
+            const bool reached_angle = fabsf(err_deg) <= 3.0f;
+            if ((hit_line && fabsf(gz_safe) <= 35.0f) ||
+                (reached_angle && fabsf(gz_safe) <= 25.0f)) {
+                reset_track_reacquire_state(true);
                 line_track.corner_enter_ms = 0.0f;
                 line_track.corner_candidate_dir = 0;
                 track_corner_cooldown_ms = 0.0f;
                 track_sub_state = TRACK_SUB_NORMAL;
             } else {
-                const float gz_safe = isfinite(gz_dps) ? gz_dps : 0.0f;
-                const float raw_out = clamp_f(MOVE_HEADING_KP * err_deg - MOVE_HEADING_KD * gz_safe,
-                                              -35.0f, 35.0f);
+                const float turn_lim = fminf(30.0f, track_rpm_limit);
+                float raw_out;
+                if (hit_line || reached_angle) {
+                    raw_out = clamp_f(-0.18f * gz_safe, -turn_lim, turn_lim);
+                } else {
+                    raw_out = corner_turn_raw_output(err_deg, gz_safe, turn_lim);
+                }
                 const float turn_sign = track_heading_invert ? 1.0f : -1.0f;
                 track_common_rpm = 0.0f;
                 apply_track_drive(0.0f, turn_sign * raw_out, TRACK_SLEW_ONLINE_RPM_S, dt_s);
@@ -895,14 +980,14 @@ static void update_track(const MotorSpeedSample *sample, float current_yaw_deg, 
             }
         } else {
             if (track_corner_turn_elapsed_ms >= 200.0f && center_hit) {
-                line_track.lost_elapsed_ms = 0.0f;
+                reset_track_reacquire_state(true);
                 line_track.corner_enter_ms = 0.0f;
                 line_track.corner_candidate_dir = 0;
                 track_corner_cooldown_ms = 0.0f;
                 track_sub_state = TRACK_SUB_NORMAL;
             } else {
                 track_common_rpm = 0.0f;
-                apply_track_drive(0.0f, track_steer_sign * (float)track_corner_sign * 20.0f,
+                apply_track_drive(0.0f, track_steer_sign * (float)track_corner_sign * fminf(20.0f, track_rpm_limit),
                                   TRACK_SLEW_ONLINE_RPM_S, dt_s);
                 return;
             }
@@ -916,6 +1001,18 @@ static void update_track(const MotorSpeedSample *sample, float current_yaw_deg, 
                                   dt_s, aligned_gz, imu_valid, &result)) {
         finish(MOTION_STATE_FAILED, MOTION_REASON_ENCODER_FAULT);
         return;
+    }
+    if (result.active_count >= 1U && result.active_count <= 5U &&
+        imu_valid && isfinite(current_yaw_deg)) {
+        track_last_online_yaw_deg = odometry.heading_valid ? odometry.yaw_deg : current_yaw_deg;
+        track_last_online_yaw_valid = true;
+    }
+    if ((track_flags_cfg & TRACK_FLAG_RUNWAY_GAP) != 0U &&
+        result.active_count == 0U && result.lost_ms < TRACK_GAP_ENTER_MS &&
+        imu_valid && isfinite(current_yaw_deg)) {
+        /* 进入空白直道前消抖窗内仅用角速度阻尼稳直，避免丢线猛打方向锁错航向。 */
+        result.diff_rpm = -LineTrack_GetGyroKd() * aligned_gz;
+        result.speed_scale = 0.85f;
     }
     track_info = (MotionTrackInfo){
         .active_mask = result.active_mask,
@@ -941,7 +1038,9 @@ static void update_track(const MotorSpeedSample *sample, float current_yaw_deg, 
         result.active_count == 0U && result.lost_ms >= TRACK_GAP_ENTER_MS &&
         imu_valid && isfinite(current_yaw_deg)) {
         track_sub_state = TRACK_SUB_GAP_STRAIGHT;
-        track_gap_target_yaw_deg = odometry.heading_valid ? odometry.yaw_deg : current_yaw_deg;
+        track_gap_target_yaw_deg = track_last_online_yaw_valid
+            ? track_last_online_yaw_deg
+            : (odometry.heading_valid ? odometry.yaw_deg : current_yaw_deg);
         track_gap_start_dist_mm = odometry.dist_mm;
         track_gap_elapsed_ms = 0.0f;
         track_gap_reacquire_ms = 0.0f;
@@ -959,23 +1058,34 @@ static void update_track(const MotorSpeedSample *sample, float current_yaw_deg, 
         result.corner_dir != 0 && track_corner_cooldown_ms >= TRACK_CORNER_COOLDOWN_MS) {
         track_corner_sign = result.corner_dir;
         if (track_corner_advance_mm <= 0.0f) {
-            track_sub_state = TRACK_SUB_CORNER_TURN;
-            track_corner_turn_elapsed_ms = 0.0f;
-            track_corner_has_imu = imu_valid && isfinite(current_yaw_deg);
-            track_corner_start_yaw_deg = track_corner_has_imu ? current_yaw_deg : 0.0f;
-            const float yaw_dir = track_steer_sign * (track_heading_invert ? 1.0f : -1.0f);
-            track_corner_target_yaw_deg = wrap_deg_180(
-                track_corner_start_yaw_deg + (float)track_corner_sign * yaw_dir * 90.0f);
+            const bool has_imu = imu_valid && isfinite(current_yaw_deg);
+            const float ref_yaw = has_imu
+                ? (track_last_online_yaw_valid ? track_last_online_yaw_deg : current_yaw_deg)
+                : 0.0f;
+            begin_corner_turn(ref_yaw, has_imu);
             track_common_rpm = 0.0f;
-            apply_track_drive(0.0f, track_steer_sign * (float)track_corner_sign * 20.0f,
-                              TRACK_SLEW_ONLINE_RPM_S, dt_s);
+            float turn_steer;
+            if (has_imu) {
+                const float err_deg = wrap_deg_180(track_corner_target_yaw_deg - current_yaw_deg);
+                const float gz_safe = isfinite(gz_dps) ? gz_dps : 0.0f;
+                const float turn_lim = fminf(30.0f, track_rpm_limit);
+                const float raw_out = corner_turn_raw_output(err_deg, gz_safe, turn_lim);
+                const float turn_sign = track_heading_invert ? 1.0f : -1.0f;
+                turn_steer = turn_sign * raw_out;
+            } else {
+                turn_steer = track_steer_sign * (float)track_corner_sign *
+                             fminf(20.0f, track_rpm_limit);
+            }
+            apply_track_drive(0.0f, turn_steer, TRACK_SLEW_ONLINE_RPM_S, dt_s);
             return;
         }
         track_sub_state = TRACK_SUB_CORNER_ADVANCE;
         track_corner_advance_start_mm = odometry.dist_mm;
-        const float adv_rpm = fminf(cms_to_rpm(fminf(track_speed_cms_cfg, 18.0f)),
-                                    track_rpm_limit);
-        apply_track_drive(adv_rpm, 0.0f, TRACK_SLEW_ONLINE_RPM_S, dt_s);
+        track_corner_advance_has_imu = imu_valid && isfinite(current_yaw_deg);
+        track_corner_advance_yaw_deg = track_last_online_yaw_valid
+            ? track_last_online_yaw_deg
+            : (track_corner_advance_has_imu ? current_yaw_deg : 0.0f);
+        corner_advance_drive(track_corner_advance_mm, current_yaw_deg, gz_dps, imu_valid, dt_s);
         return;
     }
 
@@ -987,8 +1097,9 @@ static void update_track(const MotorSpeedSample *sample, float current_yaw_deg, 
     target_a = fminf(track_rpm_limit, fmaxf(-track_rpm_limit, target_a));
     target_b = fminf(track_rpm_limit, fmaxf(-track_rpm_limit, target_b));
     if (result.active_count > 0U) {
-        target_a = fmaxf(0.0f, target_a);
-        target_b = fmaxf(0.0f, target_b);
+        const float outer_cap = fminf(track_rpm_limit, 2.0f * center_rpm);
+        target_a = fminf(outer_cap, fmaxf(0.0f, target_a));
+        target_b = fminf(outer_cap, fmaxf(0.0f, target_b));
     }
     /* 拆分为共模基础速度与差模转向差速：基础速度软起步且限斜率平滑，差速按在线/丢线限斜率。 */
     const float common_base = 0.5f * (target_a + target_b);

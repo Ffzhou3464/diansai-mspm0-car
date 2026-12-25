@@ -26,7 +26,7 @@ Item {
     }
 
     function recordTrajectory() {
-        if (page.summary.odomXMm == null || page.summary.odomYMm == null)
+        if (!page.summary.odomValid || page.summary.odomXMm == null || page.summary.odomYMm == null)
             return
         const x = Number(page.summary.odomXMm)
         const y = Number(page.summary.odomYMm)
@@ -52,6 +52,16 @@ Item {
     Connections {
         target: serialModel.motor
         function onChanged() { page.recordTrajectory() }
+    }
+
+    Connections {
+        target: serialModel.motorControl
+        function onOdometryReset() { page.clearTrajectory(true) }
+    }
+
+    Connections {
+        target: serialModel
+        function onConnectedChanged() { page.clearTrajectory(false) }
     }
 
     ColumnLayout {

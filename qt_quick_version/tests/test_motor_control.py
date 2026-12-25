@@ -752,30 +752,41 @@ def test_serial_model_end_to_end_wizard_from_raw_frames(tmp_path):
     from models.imu_model import ImuModel
     from models.serial_model import SerialModel
     sm = SerialModel(ImuModel(), tmp_path)
-    mc = sm._motor_control
-    mc.connected = True
-    mc.deadzone = [50, 50, 50, 50]
-    mc.encoder = [1768, 1768, 0, 0, 0, 0, 0, 0]
+    try:
+        mc = sm._motor_control
+        mc.connected = True
+        mc.deadzone = [50, 50, 50, 50]
+        mc.encoder = [1768, 1768, 0, 0, 0, 0, 0, 0]
 
-    mc.startMotorCalibrationWizard(True, 40, 160)
-    assert mc.wizardState == 'running' and mc.wizardStep == 1
-    reply(mc, 'PROBEDZ', 'OK')
-    mc.pending = None
+        mc.startMotorCalibrationWizard(True, 40, 160)
+        assert mc.wizardState == 'running' and mc.wizardStep == 1
+        reply(mc, 'PROBEDZ', 'OK')
+        mc.pending = None
 
-    # 模拟真实串口收到 MDZ DONE 帧触发 MotorModel.changed
-    sm._motor.deadzone_probe = {'state': 2, 'recommended': [80, 82, 84, 86]}
-    sm._motor.changed.emit()
-    assert mc.wizardStep == 2
-    assert mc.pending is not None and mc.pending[1] == 'SETDZ'
+        # 模拟真实串口收到 MDZ DONE 帧触发 MotorModel.changed
+        sm._motor.deadzone_probe = {'state': 2, 'recommended': [80, 82, 84, 86]}
+        sm._motor.changed.emit()
+        assert mc.wizardStep == 2
+        assert mc.pending is not None and mc.pending[1] == 'SETDZ'
 
-    # 模拟 MDZ FAILED 立即报失败退出
-    mc.pending = None
-    mc.flow.clear()
-    mc.startMotorCalibrationWizard(True, 40, 160)
-    reply(mc, 'PROBEDZ', 'OK')
-    sm._motor.deadzone_probe = {'state': 3, 'fail_reason': 2}
-    sm._motor.changed.emit()
-    assert mc.wizardState == 'failed' and '失败' in mc.wizardMessage
+        # 模拟 MDZ FAILED 立即报失败退出并展示中文原因（兼容 fail_reason 与 failReason）
+        mc.pending = None
+        mc.flow.clear()
+        mc.startMotorCalibrationWizard(True, 40, 160)
+        reply(mc, 'PROBEDZ', 'OK')
+        sm._motor.deadzone_probe = {'state': 3, 'fail_reason': 2}
+        sm._motor.changed.emit()
+        assert mc.wizardState == 'failed' and '编码器检测到反方向位移' in mc.wizardMessage
+
+        mc.pending = None
+        mc.flow.clear()
+        mc.startMotorCalibrationWizard(True, 40, 160)
+        reply(mc, 'PROBEDZ', 'OK')
+        sm._motor.deadzone_probe = {'state': 3, 'failReason': 1}
+        sm._motor.changed.emit()
+        assert mc.wizardState == 'failed' and '未起转' in mc.wizardMessage
+    finally:
+        sm.shutdown()
 
 
 def test_wizard_queues_stepid_behind_pending_getstore_and_fails_on_err(tmp_path):
@@ -872,3 +883,57 @@ def test_apply_all_and_save_with_deadzone_serial_queue(tmp_path):
     reply(motor, 'SAVE', 'OK,5,2')
     assert motor.wizardState == 'done'
     assert '步骤 4/4 完成' in motor.wizardMessage
+
+
+def test_track_gyro_kd_protocol_and_legacy_fallback(tmp_path):
+    worker, motor = ready_link(tmp_path)
+    motor.queryTrackGyro()
+    assert motor.pending is not None and motor.pending[1] == 'GETTRKGYRO'
+    reply(motor, 'GETTRKGYRO', 'OK,60')
+    assert motor.view['trackGyroKdM'] == 60
+    assert motor.view['trackGyroKdText'] == '0.060'
+
+    motor.setTrackGyroKd('1.500')
+    assert motor.pending is None and '0.000～1.000' in motor.message
+
+    motor.setTrackGyroKd('0.125')
+    assert motor.pending is not None and motor.pending[1] == 'SETTRKGYRO'
+    assert worker._motor_command[0].endswith(b',SETTRKGYRO,125\n')
+    reply(motor, 'SETTRKGYRO', 'OK,125')
+    assert motor.view['trackGyroKdM'] == 125
+
+    # 旧固件 ERR,4 静默降级且不中断后续队列
+    motor.flow.append(('GETSTORE', ()))
+    motor.issue('GETTRKGYRO')
+    reply(motor, 'GETTRKGYRO', 'ERR,4')
+    assert motor.view['trackGyroSupported'] is False
+    assert motor.pending is not None and motor.pending[1] == 'GETSTORE'
+
+
+def test_start_line_track_queues_behind_ball_when_no_reset(tmp_path):
+    _, motor = ready_link(tmp_path)
+    motor.observe({'enc': 1, 'run': 0, 'fault': 0})
+    motor.setBallTargetMm(0.0)
+    assert motor.pending is not None and motor.pending[1] == 'BALLSET'
+    motor.startLineTrack(25, 12.0, 1.0, True, False, 600, 0, False, False)
+    assert motor.pending[1] == 'BALLSET'
+    assert any(a == 'TRACK' for a, _ in motor.flow)
+
+
+def test_apply_all_and_save_orders_setpid_before_setdz_when_raising_limit(tmp_path):
+    _, motor = ready_link(tmp_path)
+    # ready_link 默认板端 duty_limit=200，这里死区为 250 >= 200 且新上限 800
+    motor.applyAllAndSave(0.8, 4.5, 0.0, 800, 75.0, 2.8, 2.8, 250, 250, 250, 250)
+    assert motor.pending is not None and motor.pending[1] == 'SETPID'
+    reply(motor, 'SETPID', 'OK,A,800,4500,0,800,22040,B,800,4500,0,800,22040')
+    assert motor.pending is not None and motor.pending[1] == 'SETDZ'
+    reply(motor, 'SETDZ', 'OK,250,250,250,250')
+    assert motor.pending is not None and motor.pending[1] == 'SETFF'
+    reply(motor, 'SETFF', 'OK,2800,2800')
+    assert motor.pending is not None and motor.pending[1] == 'SAVE'
+    reply(motor, 'SAVE', 'OK,6,1')
+    assert motor.wizardState == 'done'
+
+    # 死区大于等于新上限时应立即拒绝
+    motor.applyAllAndSave(0.8, 4.5, 0.0, 200, 75.0, 2.8, 2.8, 250, 250, 250, 250)
+    assert motor.wizardState == 'failed' and '死区须小于 PWM 上限' in motor.wizardMessage

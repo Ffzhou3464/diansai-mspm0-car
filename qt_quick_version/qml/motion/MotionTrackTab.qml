@@ -10,52 +10,74 @@ ColumnLayout {
     property var controls: serialModel.motorControl.view
     property var grayscale: serialModel.grayscale.snapshot
     property int trackMode: Number(serialModel.uiSettings.trackMode || 0)
+    property bool _gyroAutoQueried: false
 
     signal clearTrajectoryRequested(bool waitForReset)
 
+    function syncGyroFromBoard() {
+        if (root.controls.trackGyroKdM != null && !trackGyroKdInput.activeFocus) {
+            trackGyroKdInput.text = (Number(root.controls.trackGyroKdM) / 1000.0).toFixed(3)
+        }
+    }
+
+    function maybeQueryGyro() {
+        if (root.visible && serialModel.connected && !root._gyroAutoQueried
+                && root.controls.trackGyroKdM == null && root.controls.trackGyroSupported !== false
+                && root.controls.canQuery) {
+            root._gyroAutoQueried = true
+            serialModel.motorControl.queryTrackGyro()
+        }
+    }
+
+    onVisibleChanged: root.maybeQueryGyro()
+    Connections {
+        target: serialModel.motorControl
+        function onChanged() {
+            root.syncGyroFromBoard()
+            root.maybeQueryGyro()
+        }
+    }
+    Connections {
+        target: serialModel
+        function onConnectedChanged() {
+            if (!serialModel.connected) root._gyroAutoQueried = false
+        }
+    }
+
     function startTrack(speedCms, kp, kd, lostMs, stopJunctions) {
-        if (resetBeforeTrackCheck.checked) {
-            root.clearTrajectoryRequested(true)
-            serialModel.resetAttitudeAndStartLineTrack(Number(speedCms), Number(kp), Number(kd),
-                trackActiveHigh.checked, trackInvertSteer.checked, Number(lostMs), Number(stopJunctions),
-                trackAdaptive.checked, root.trackMode, Number(cornerAdvanceInput.text))
+        const s = Number(speedCms), p = Number(kp), d = Number(kd)
+        const lm = Number(lostMs), sj = Number(stopJunctions), adv = Number(cornerAdvanceInput.text)
+        if (!isFinite(s) || !isFinite(p) || !isFinite(d) || !isFinite(lm) || !isFinite(sj) || !isFinite(adv)) {
+            serialModel.motorControl.bad_input("循迹参数格式无效，请检查输入")
             return
         }
-        serialModel.motorControl.startLineTrack(Number(speedCms), Number(kp), Number(kd),
-            trackActiveHigh.checked, trackInvertSteer.checked, Number(lostMs), Number(stopJunctions),
-            trackAdaptive.checked, false, root.trackMode, Number(cornerAdvanceInput.text))
+        if (resetBeforeTrackCheck.checked) {
+            root.clearTrajectoryRequested(true)
+            serialModel.resetAttitudeAndStartLineTrack(s, p, d,
+                trackActiveHigh.checked, trackInvertSteer.checked, lm, sj,
+                trackAdaptive.checked, root.trackMode, adv)
+            return
+        }
+        serialModel.motorControl.startLineTrack(s, p, d,
+            trackActiveHigh.checked, trackInvertSteer.checked, lm, sj,
+            trackAdaptive.checked, false, root.trackMode, adv)
     }
 
     function currentTrackStep() {
         return {
-            type: "TRACK",
-            speedCms: Number(trackSpeedInput.text),
-            kp: Number(trackKpInput.text),
-            kd: Number(trackKdInput.text),
-            activeHigh: trackActiveHigh.checked,
-            invertSteer: trackInvertSteer.checked,
-            adaptive: trackAdaptive.checked,
-            trackMode: root.trackMode,
-            cornerAdvanceMm: Number(cornerAdvanceInput.text),
-            lostMs: Number(trackLostInput.text),
-            stopJunctions: 1
+            type: "TRACK", speedCms: Number(trackSpeedInput.text), kp: Number(trackKpInput.text), kd: Number(trackKdInput.text),
+            activeHigh: trackActiveHigh.checked, invertSteer: trackInvertSteer.checked, adaptive: trackAdaptive.checked,
+            trackMode: root.trackMode, cornerAdvanceMm: Number(cornerAdvanceInput.text), lostMs: Number(trackLostInput.text), stopJunctions: 1
         }
     }
 
     function exportCurrentProfile() {
         return {
-            trackSpeed: trackSpeedInput.text,
-            trackKp: trackKpInput.text,
-            trackKd: trackKdInput.text,
-            trackLostMs: trackLostInput.text,
-            trackJunctions: trackJunctionInput.text,
-            trackInvertSteer: trackInvertSteer.checked,
-            trackAdaptive: trackAdaptive.checked,
-            activeHigh: trackActiveHigh.checked,
-            trackMode: root.trackMode,
-            track_mode: root.trackMode,
-            cornerAdvanceMm: cornerAdvanceInput.text,
-            corner_advance_mm: Number(cornerAdvanceInput.text)
+            trackSpeed: trackSpeedInput.text, trackKp: trackKpInput.text, trackKd: trackKdInput.text,
+            trackLostMs: trackLostInput.text, trackJunctions: trackJunctionInput.text,
+            trackInvertSteer: trackInvertSteer.checked, trackAdaptive: trackAdaptive.checked, activeHigh: trackActiveHigh.checked,
+            trackMode: root.trackMode, track_mode: root.trackMode, cornerAdvanceMm: cornerAdvanceInput.text,
+            corner_advance_mm: Number(cornerAdvanceInput.text), trackGyroKd: trackGyroKdInput.text, track_gyro_kd: Number(trackGyroKdInput.text)
         }
     }
 
@@ -76,167 +98,120 @@ ColumnLayout {
         const validAdv = (isFinite(loadedAdv) && loadedAdv >= 0 && loadedAdv <= 200) ? Math.round(loadedAdv) : 70
         cornerAdvanceInput.text = String(validAdv)
         serialModel.saveUiSetting("cornerAdvanceMm", cornerAdvanceInput.text)
+        if (data.trackGyroKd !== undefined || data.track_gyro_kd !== undefined) {
+            const loadedGyro = Number(data.trackGyroKd !== undefined ? data.trackGyroKd : data.track_gyro_kd)
+            if (isFinite(loadedGyro) && loadedGyro >= 0 && loadedGyro <= 1) {
+                trackGyroKdInput.text = loadedGyro.toFixed(3)
+                serialModel.saveUiSetting("trackGyroKd", trackGyroKdInput.text)
+                if (root.controls.canSetTrackGyro) {
+                    serialModel.motorControl.setTrackGyroKd(trackGyroKdInput.text)
+                }
+            }
+        }
     }
 
     spacing: Theme.Theme.spaceMd
 
-    // 参数行
     RowLayout {
-        Layout.fillWidth: true
-        spacing: Theme.Theme.spaceSm
+        Layout.fillWidth: true; spacing: Theme.Theme.spaceSm
         Components.CompactField {
-            id: trackSpeedInput
-            objectName: "trackSpeedInput"
-            label: "速度 (cm/s)"
-            text: String(serialModel.uiSettings.trackSpeed || "5")
-            fieldWidth: 68
-            validator: IntValidator { bottom: 3; top: 100 }
-            onTextEdited: serialModel.saveUiSetting("trackSpeed", text)
-            onAccepted: startTrackBtn.clicked()
+            id: trackSpeedInput; objectName: "trackSpeedInput"; label: "速度 (cm/s)"; fieldWidth: 68
+            text: String(serialModel.uiSettings.trackSpeed || "5"); validator: IntValidator { bottom: 3; top: 100 }
+            onTextEdited: serialModel.saveUiSetting("trackSpeed", text); onAccepted: startTrackBtn.clicked()
         }
         Components.CompactField {
-            id: trackKpInput
-            objectName: "trackKpInput"
-            label: "Kp"
-            text: String(serialModel.uiSettings.trackKp || "12.0")
-            fieldWidth: 68
-            validator: DoubleValidator { bottom: 0; top: 50; decimals: 2 }
-            onTextEdited: serialModel.saveUiSetting("trackKp", text)
-            onAccepted: startTrackBtn.clicked()
+            id: trackKpInput; objectName: "trackKpInput"; label: "Kp"; fieldWidth: 68
+            text: String(serialModel.uiSettings.trackKp || "12.0"); validator: DoubleValidator { bottom: 0; top: 50; decimals: 2 }
+            onTextEdited: serialModel.saveUiSetting("trackKp", text); onAccepted: startTrackBtn.clicked()
         }
         Components.CompactField {
-            id: trackKdInput
-            objectName: "trackKdInput"
-            label: "Kd"
-            text: String(serialModel.uiSettings.trackKd || "1.0")
-            fieldWidth: 68
-            validator: DoubleValidator { bottom: 0; top: 20; decimals: 2 }
-            onTextEdited: serialModel.saveUiSetting("trackKd", text)
-            onAccepted: startTrackBtn.clicked()
+            id: trackKdInput; objectName: "trackKdInput"; label: "Kd"; fieldWidth: 68
+            text: String(serialModel.uiSettings.trackKd || "1.0"); validator: DoubleValidator { bottom: 0; top: 20; decimals: 2 }
+            onTextEdited: serialModel.saveUiSetting("trackKd", text); onAccepted: startTrackBtn.clicked()
         }
         Components.CompactField {
-            id: trackLostInput
-            objectName: "trackLostInput"
-            label: "丢线超时 (ms)"
-            text: String(serialModel.uiSettings.trackLostMs || "600")
-            fieldWidth: 72
-            validator: IntValidator { bottom: 100; top: 3000 }
-            onTextEdited: serialModel.saveUiSetting("trackLostMs", text)
-            onAccepted: startTrackBtn.clicked()
+            id: trackLostInput; objectName: "trackLostInput"; label: "丢线超时 (ms)"; fieldWidth: 72
+            text: String(serialModel.uiSettings.trackLostMs || "600"); validator: IntValidator { bottom: 100; top: 3000 }
+            onTextEdited: serialModel.saveUiSetting("trackLostMs", text); onAccepted: startTrackBtn.clicked()
         }
         Components.CompactField {
-            id: trackJunctionInput
-            objectName: "trackJunctionInput"
-            label: "停路口"
-            text: String(serialModel.uiSettings.trackJunctions || "0")
-            fieldWidth: 56
-            validator: IntValidator { bottom: 0; top: 20 }
-            onTextEdited: serialModel.saveUiSetting("trackJunctions", text)
-            onAccepted: startTrackBtn.clicked()
+            id: trackJunctionInput; objectName: "trackJunctionInput"; label: "停路口"; fieldWidth: 56
+            text: String(serialModel.uiSettings.trackJunctions || "0"); validator: IntValidator { bottom: 0; top: 20 }
+            onTextEdited: serialModel.saveUiSetting("trackJunctions", text); onAccepted: startTrackBtn.clicked()
         }
         Item { Layout.fillWidth: true }
         Components.ActionButton {
-            id: startTrackBtn
-            objectName: "startLineTrackButton"
-            text: "启动循迹"
-            variant: "primary"
+            id: startTrackBtn; objectName: "startLineTrackButton"; text: "启动循迹"; variant: "primary"
             enabled: root.controls.canRunMotion && root.grayscale.status === "live"
             onClicked: root.startTrack(trackSpeedInput.text, trackKpInput.text, trackKdInput.text, trackLostInput.text, trackJunctionInput.text)
         }
     }
 
-    // 勾选与快捷预设行
     RowLayout {
-        Layout.fillWidth: true
-        spacing: Theme.Theme.spaceMd
+        Layout.fillWidth: true; spacing: Theme.Theme.spaceMd
         CheckBox {
-            id: trackActiveHigh
-            objectName: "trackActiveHighCheckBox"
-            text: "高电平=黑线"
+            id: trackActiveHigh; objectName: "trackActiveHighCheckBox"; text: "高电平=黑线"
             checked: serialModel.grayscale.activeHigh
-            onToggled: {
-                serialModel.grayscale.setActiveHigh(checked)
-                serialModel.saveUiSetting("activeHigh", checked)
-            }
+            onToggled: { serialModel.grayscale.setActiveHigh(checked); serialModel.saveUiSetting("activeHigh", checked) }
         }
         CheckBox {
-            id: trackInvertSteer
-            objectName: "trackInvertSteerCheckBox"
-            text: "反向转向"
-            checked: Boolean(serialModel.uiSettings.trackInvertSteer)
-            onToggled: serialModel.saveUiSetting("trackInvertSteer", checked)
+            id: trackInvertSteer; objectName: "trackInvertSteerCheckBox"; text: "反向转向"
+            checked: Boolean(serialModel.uiSettings.trackInvertSteer); onToggled: serialModel.saveUiSetting("trackInvertSteer", checked)
         }
         CheckBox {
-            id: trackAdaptive
-            objectName: "trackAdaptiveCheckBox"
-            text: "自适应 PID"
-            checked: Boolean(serialModel.uiSettings.trackAdaptive)
-            onToggled: serialModel.saveUiSetting("trackAdaptive", checked)
+            id: trackAdaptive; objectName: "trackAdaptiveCheckBox"; text: "自适应 PID"
+            checked: Boolean(serialModel.uiSettings.trackAdaptive); onToggled: serialModel.saveUiSetting("trackAdaptive", checked)
         }
-        CheckBox {
-            id: resetBeforeTrackCheck
-            objectName: "resetBeforeTrackCheckBox"
-            text: "启动前清零里程计与姿态"
-            checked: true
-        }
+        CheckBox { id: resetBeforeTrackCheck; objectName: "resetBeforeTrackCheckBox"; text: "启动前清零里程计与姿态"; checked: true }
         Item { Layout.fillWidth: true }
     }
 
     RowLayout {
-        Layout.fillWidth: true
-        spacing: Theme.Theme.spaceSm
-        Text {
-            text: "赛道模式"
-            color: Theme.Theme.secondary
-            font.family: Theme.Theme.fontBody
-            font.pixelSize: Theme.Theme.fontCaption
-        }
+        Layout.fillWidth: true; spacing: Theme.Theme.spaceSm
+        Text { text: "赛道模式"; color: Theme.Theme.secondary; font.family: Theme.Theme.fontBody; font.pixelSize: Theme.Theme.fontCaption }
         Components.SegmentedControl {
-            id: trackModeSegment
-            objectName: "trackModeSegment"
-            items: ["操场跑道", "跑道无直道", "正方形直角"]
-            currentIndex: root.trackMode
-            equalWidth: false
-            onSelected: function(idx) {
-                root.trackMode = idx
-                serialModel.saveUiSetting("trackMode", idx)
-            }
+            id: trackModeSegment; objectName: "trackModeSegment"; items: ["操场跑道", "跑道无直道", "正方形直角"]
+            currentIndex: root.trackMode; equalWidth: false
+            onSelected: function(idx) { root.trackMode = idx; serialModel.saveUiSetting("trackMode", idx) }
         }
         Components.CompactField {
-            id: cornerAdvanceInput
-            objectName: "cornerAdvanceInput"
-            visible: root.trackMode === 2
-            label: "直角前移 (mm)"
+            id: cornerAdvanceInput; objectName: "cornerAdvanceInput"; visible: root.trackMode === 2; label: "直角前移 (mm)"; fieldWidth: 60
             text: String(serialModel.uiSettings.cornerAdvanceMm !== undefined ? serialModel.uiSettings.cornerAdvanceMm : "70")
-            fieldWidth: 60
             validator: IntValidator { bottom: 0; top: 200 }
-            onTextEdited: serialModel.saveUiSetting("cornerAdvanceMm", text)
-            onAccepted: startTrackBtn.clicked()
+            onTextEdited: serialModel.saveUiSetting("cornerAdvanceMm", text); onAccepted: startTrackBtn.clicked()
         }
         Item { Layout.fillWidth: true }
+        Components.CompactField {
+            id: trackGyroKdInput; objectName: "trackGyroKdInput"; label: "Gyro Kd"; fieldWidth: 66
+            text: String(serialModel.uiSettings.trackGyroKd !== undefined ? serialModel.uiSettings.trackGyroKd : "0.060")
+            validator: DoubleValidator { bottom: 0; top: 1; decimals: 3 }
+            onTextEdited: serialModel.saveUiSetting("trackGyroKd", text); onAccepted: setGyroBtn.clicked()
+        }
+        Components.ActionButton {
+            id: setGyroBtn; objectName: "setTrackGyroButton"; text: "写入"; variant: "secondary"
+            enabled: root.controls.canSetTrackGyro; onClicked: serialModel.motorControl.setTrackGyroKd(trackGyroKdInput.text)
+        }
+        Components.ActionButton {
+            id: getGyroBtn; objectName: "getTrackGyroButton"; text: "读取"; variant: "ghost"
+            enabled: serialModel.connected && root.controls.trackGyroSupported !== false
+            onClicked: serialModel.motorControl.queryTrackGyro()
+        }
     }
 
     RowLayout {
-        Layout.fillWidth: true
-        spacing: Theme.Theme.spaceSm
+        Layout.fillWidth: true; spacing: Theme.Theme.spaceSm
         Components.ActionButton {
-            objectName: "trackSlowPresetButton"
-            text: "慢速调试 25 cm/s"
-            variant: "secondary"
+            objectName: "trackSlowPresetButton"; text: "慢速调试 25 cm/s"; variant: "secondary"
             enabled: root.controls.canRunMotion && root.grayscale.status === "live"
             onClicked: root.startTrack(25, trackKpInput.text, trackKdInput.text, trackLostInput.text, 0)
         }
         Components.ActionButton {
-            objectName: "trackOneJunctionButton"
-            text: "运行至 1 路口"
-            variant: "secondary"
+            objectName: "trackOneJunctionButton"; text: "运行至 1 路口"; variant: "secondary"
             enabled: root.controls.canRunMotion && root.grayscale.status === "live"
             onClicked: root.startTrack(trackSpeedInput.text, trackKpInput.text, trackKdInput.text, trackLostInput.text, 1)
         }
         Components.ActionButton {
-            objectName: "trackTwoJunctionButton"
-            text: "运行至 2 路口"
-            variant: "secondary"
+            objectName: "trackTwoJunctionButton"; text: "运行至 2 路口"; variant: "secondary"
             enabled: root.controls.canRunMotion && root.grayscale.status === "live"
             onClicked: root.startTrack(trackSpeedInput.text, trackKpInput.text, trackKdInput.text, trackLostInput.text, 2)
         }

@@ -12,8 +12,10 @@ RowLayout {
         const distanceMm = Number(distanceCm) * 10
         const speed = Number(speedCms)
         if (!isFinite(distanceMm) || Math.abs(distanceMm - Math.round(distanceMm)) > 0.001
-                || !isFinite(speed) || Math.floor(speed) !== speed)
+                || !isFinite(speed) || Math.floor(speed) !== speed) {
+            serialModel.motorControl.bad_input("定距距离须为 0.1 cm 精度且速度为整数 cm/s")
             return
+        }
         const yawStr = targetYawText === undefined ? "" : String(targetYawText).trim()
         if (yawStr.length > 0) {
             serialModel.motorControl.startMoveDistance(Math.round(distanceMm), speed, yawStr)
@@ -132,7 +134,8 @@ RowLayout {
                   ? ("上次复盘：" + root.summary.lastMoveReview.stateText
                      + " · 距残差 " + root.summary.lastMoveReview.distErrorMm + " mm"
                      + " · 最大侧偏 " + root.summary.lastMoveReview.maxCteMm + " mm"
-                     + " · 航向残差 " + root.summary.lastMoveReview.yawErrorDeg + "°")
+                     + " · 航向残差 " + root.summary.lastMoveReview.yawErrorDeg + "°"
+                     + (root.summary.lastMoveReview.imuValid === false ? "（无有效 IMU）" : ""))
                   : "上次复盘：待执行"
             color: Theme.Theme.secondary
             font.family: Theme.Theme.fontMono

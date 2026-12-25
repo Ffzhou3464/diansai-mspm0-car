@@ -66,6 +66,8 @@ class SerialModel(QObject):
         self._track_was_running = False
         self._motor_control.odometryReset.connect(self._motor.invalidate_odometry)
         self._motor_control.stopConfirmed.connect(self._motor.confirm_stopped)
+        self._motor_control.stopIssued.connect(self._cancel_pending_after_reset)
+        self._motor_control.moveIssued.connect(self._motor.note_move_command)
         self._motor_control.feedbackLost.connect(self.notification)
         self._motor.stepDone.connect(self._motor_control.queueFeedforwardSync)
         self._motor.changed.connect(self._sync_motor_probes_to_control)
@@ -292,6 +294,17 @@ class SerialModel(QObject):
         else:
             self._motor_control.startLineTrack(*args)
 
+    def _cancel_pending_after_reset(self) -> None:
+        self._pending_after_reset = None
+
+    @Slot()
+    def resetAttitudeAndOdometry(self) -> None:
+        if self._imu_model.ready and self._calibration.status.get("canQuery"):
+            self._pending_after_reset = ("odom", (), time.monotonic())
+            self._calibration.resetAttitude()
+        else:
+            self._motor_control.resetOdometry()
+
     def _on_calibration_changed(self) -> None:
         pending = self._pending_after_reset
         if pending is None:
@@ -301,10 +314,13 @@ class SerialModel(QObject):
         if self._calibration.pending is not None:
             return
         self._pending_after_reset = None
-        if state == "姿态已归零" and kind == "track":
-            self._motor_control.startLineTrack(*args)
+        if state == "姿态已归零":
+            if kind == "track":
+                self._motor_control.startLineTrack(*args)
+            elif kind == "odom":
+                self._motor_control.resetOdometry()
         elif time.monotonic() - started_at >= 1.0 or state in ("请求被拒绝", "结果未知"):
-            self.notification.emit(f"姿态归零未完成（{state}），已取消启动")
+            self.notification.emit(f"姿态归零未完成（{state}），已取消后续操作")
 
     @Slot(int)
     def setBaudRate(self, baud: int) -> None:
@@ -336,6 +352,7 @@ class SerialModel(QObject):
     @Slot()
     def closePort(self) -> None:
         if self._connected or self._connecting:
+            self._pending_after_reset = None
             self._status_text = "正在断开"
             self._motor_control.link(False)
             self._grayscale.set_connected(False)
@@ -406,6 +423,10 @@ class SerialModel(QObject):
     @Slot()
     def drain(self) -> None:
         self._calibration.tick()
+        if (self._pending_after_reset is not None
+                and time.monotonic() - self._pending_after_reset[2] >= 1.5):
+            self._pending_after_reset = None
+            self.notification.emit("姿态归零超时，已取消后续操作")
         chunks, dropped, at_line_boundary = self._worker.take_timed_batch(limit=200)
         if self._connected:
             previous = self._motor.rows[-1] if self._motor.rows else None
@@ -465,6 +486,7 @@ class SerialModel(QObject):
             self._last_turn_probe_done_revision = self._motor.turn_probe_done_revision
             self._last_motor_session_revision = self._motor.session_revision
         else:
+            self._pending_after_reset = None
             self._motor.disconnected()
         self._calibration.connection(connected, self._selected_port)
         self._grayscale.set_connected(connected)

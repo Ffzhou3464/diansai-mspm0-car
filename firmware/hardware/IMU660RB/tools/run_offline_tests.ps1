@@ -11,6 +11,7 @@ $tests = @(
     @{Name='motor-step-id'; Defines=@('MOTOR_STEP_ID_HOST_TEST'); Sources=@((Join-Path $project 'hardware/motor.c'),(Join-Path $project 'hardware/motion.c'),(Join-Path $project 'hardware/line_track.c'),(Join-Path $project 'hardware/tests/test_motor_step_id.c'))},
     @{Name='motor-turn-probe'; Defines=@('MOTOR_TURN_PROBE_HOST_TEST'); Sources=@((Join-Path $project 'hardware/motor.c'),(Join-Path $project 'hardware/motion.c'),(Join-Path $project 'hardware/line_track.c'),(Join-Path $project 'hardware/tests/test_motor_turn_probe.c'))},
     @{Name='line-track'; Defines=@('LINE_TRACK_HOST_TEST'); Sources=@((Join-Path $project 'hardware/line_track.c'),(Join-Path $project 'hardware/tests/test_line_track.c'))},
+    @{Name='encoder'; Defines=@('ENCODER_HOST_TEST'); Sources=@((Join-Path $project 'hardware/encoder.c'),(Join-Path $project 'hardware/tests/test_encoder.c'))},
     @{Name='motion'; Defines=@('MOTION_HOST_TEST'); Sources=@((Join-Path $project 'hardware/motion.c'),(Join-Path $project 'hardware/line_track.c'),(Join-Path $project 'hardware/tests/test_motion.c'))}
 )
 foreach ($test in $tests) {

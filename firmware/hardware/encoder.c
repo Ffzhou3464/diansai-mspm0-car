@@ -339,6 +339,14 @@ static float filtered_speed(MtChannelState *mt, float raw_rpm, float rpm_us_per_
                 rpm = raw_rpm * (float)elapsed_us / dt_us;
             }
         }
+        if (has_edge) {
+            const float age_us = (float)(cur_edge_tick - now_tick) * us_per_tick;
+            if (age_us > 1000.0f && age_us <= MT_MAX_SPAN_US) {
+                const float max_rpm = rpm_us_per_count / age_us;
+                if (rpm > max_rpm) rpm = max_rpm;
+                else if (rpm < -max_rpm) rpm = -max_rpm;
+            }
+        }
         mt->prev_edge_tick = cur_edge_tick;
         mt->has_prev_edge = has_edge;
         mt->last_rpm = rpm;

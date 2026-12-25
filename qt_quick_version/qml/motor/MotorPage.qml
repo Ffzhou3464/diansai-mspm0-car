@@ -74,6 +74,33 @@ Item {
         }
 
         Rectangle {
+            objectName: "motorControlMessageBanner"
+            Layout.fillWidth: true
+            visible: Boolean(page.controls.message) || Boolean(page.controls.saveStatus)
+            implicitHeight: 30
+            radius: Theme.Theme.radiusSmall
+            color: Theme.Theme.accentSoft
+            border.width: 1
+            border.color: Theme.Theme.border
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: 10
+                anchors.rightMargin: 10
+                elide: Text.ElideRight
+                text: {
+                    const msg = String(page.controls.message || "")
+                    const save = String(page.controls.saveStatus || "")
+                    return save && msg && save !== msg ? (msg + " · " + save) : (save || msg)
+                }
+                color: Theme.Theme.text
+                font.family: Theme.Theme.fontBody
+                font.pixelSize: Theme.Theme.fontCaption
+            }
+        }
+
+        Rectangle {
             Layout.fillWidth: true
             visible: Boolean(page.controls.encoderCprMismatch)
             implicitHeight: 32

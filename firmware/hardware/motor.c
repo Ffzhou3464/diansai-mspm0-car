@@ -320,6 +320,7 @@ typedef struct {
     float reference_rpm;
     float integral;
     float last_measurement;
+    float filtered_d_rpm;
     float pwm;
     uint32_t feedback_wait_us;
     uint32_t stall_assist_us;
@@ -1086,9 +1087,10 @@ static void advance_speed_reference(SpeedPid *pid, float requested, float raw, f
 static float wheel_reference(float base, float target, float steer, float trim)
 {
     /* 差速旁路斜坡。共模尚未升到目标时，不能让本应前进的内轮倒转；
-     * 丢线搜索等显式要求异向的目标仍可原地转向。 */
+     * 目标降零或显式要求异向时允许平滑减速过渡到原地转向，避免内轮瞬时归零冲击。 */
     const float rpm = base + steer + trim;
-    if (steer != 0.0f && rpm * (target + steer) <= 0.0f) return 0.0f;
+    if (steer != 0.0f && target * (target + steer) > 0.0f &&
+        rpm * (target + steer) <= 0.0f) return 0.0f;
     const float max_rpm = speed_config.pid.rpm_limit;
     return limit_float(rpm, -max_rpm, max_rpm);
 }
@@ -1117,9 +1119,13 @@ static bool speed_pid_step(SpeedPid *pid, const MotorFeedforward *ff, float effe
     /* 2-DOF PI-D：比例项对设定值加权 0.70 抑制起步超调，微分仅对测量值求导。 */
     float pd = config.kp * (SPEED_PID_PROP_WEIGHT_B * ref_mag - measured);
     if (pid->control_direction == direction) {
-        pd -= config.kd * ((measured - pid->last_measurement) / seconds);
+        const float raw_d = (measured - pid->last_measurement) / seconds;
+        const float alpha_d = seconds / (0.020f + seconds);
+        pid->filtered_d_rpm += alpha_d * (raw_d - pid->filtered_d_rpm);
+        pd -= config.kd * pid->filtered_d_rpm;
     } else {
         pid->integral = 0.0f;
+        pid->filtered_d_rpm = 0.0f;
         pid->stall_assist_us = 0U;
     }
     float increment = config.ki * error * seconds;

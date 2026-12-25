@@ -808,9 +808,178 @@ static void test_track_custom_corner_advance_zero_and_range(void)
     Motion_Abort(MOTION_REASON_STOPPED);
 }
 
+static void test_odometry_reset_preserves_monotonic_time_us(void)
+{
+    setup();
+    sample(5000000U, 100, 100, 0.0f, 0.0f, 0U, true);
+    MotionOdometry odom;
+    assert(Motion_ReadOdometry(&odom) && odom.time_us == 5000000U && odom.dist_mm > 0.0f);
+    assert(Motion_ResetOdometry(0.0f, true));
+    assert(Motion_ReadOdometry(&odom));
+    assert(odom.dist_mm == 0.0f && odom.x_mm == 0.0f && odom.y_mm == 0.0f);
+    assert(odom.time_us == 5000000U);
+}
+
+static void test_track_runway_gap_holds_last_online_heading_without_twist(void)
+{
+    setup();
+    Motion_SetGrayInput(0x18U, 0U, true);
+    assert(Motion_ResetOdometry(10.0f, true));
+    /* flags = 1 (active_high) | 16 (TRACK_FLAG_RUNWAY_GAP) = 17 */
+    assert(Motion_StartTrack(25U, 1000U, 0U, 17U, 600U, 0U, 0U));
+    uint32_t now = 10000U;
+    /* 在右弯 (0x40, yaw=10°) 上采样，随后进入全白丢线。 */
+    test_gray_bits = 0x40U;
+    sample(now, 10, 10, 10.0f, 0.0f, 0U, true);
+    now += 10000U;
+    test_gray_bits = 0U;
+    /* 0..110 ms 消抖窗内仅角速度阻尼（gz=0 时不猛打方向）。 */
+    for (unsigned i = 0U; i < 11U; ++i, now += 10000U) {
+        sample(now, 10, 10, 10.0f, 0.0f, 0U, true);
+        MotionTrackInfo trk;
+        assert(Motion_ReadTrack(&trk));
+        assert(fabsf(trk.diff_rpm) < 0.01f);
+        assert(Motion_IsRunning());
+    }
+    /* 进入空白直道前若 yaw 偏至 14°，仍按最后在线航向 10° 纠偏。 */
+    sample(now, 10, 10, 14.0f, 0.0f, 0U, true);
+    now += 10000U;
+    sample(now, 10, 10, 14.0f, 0.0f, 0U, true);
+    assert(Motion_IsRunning());
+    /* heading_invert=false -> turn_sign=-1, err=10-14=-4 -> steer_raw=-3.2 -> target_a > target_b */
+    assert(target_a > target_b + 0.5f);
+    /* 复线后正常退出空白直道并继续运行。 */
+    test_gray_bits = 0x18U;
+    sample(now += 10000U, 10, 10, 10.0f, 0.0f, 0U, true);
+    sample(now += 10000U, 10, 10, 10.0f, 0.0f, 0U, true);
+    assert(Motion_IsRunning());
+    Motion_Abort(MOTION_REASON_STOPPED);
+}
+
+static void test_track_corner_turn_minimum_torque_near_target(void)
+{
+    setup();
+    Motion_SetGrayInput(0x18U, 0U, true);
+    assert(Motion_ResetOdometry(0.0f, true));
+    /* corner_advance_mm=0：检测到右直角 (0x70) 立即进入 90° 转向（target_yaw = -90°）。 */
+    assert(Motion_StartTrackEx(25U, 1000U, 500U, 9U, 600U, 0U, 0U, 0U));
+    uint32_t now = 10000U;
+    test_gray_bits = 0x70U;
+    sample(now, 10, 10, 0.0f, 0.0f, 0U, true);
+    now += 10000U;
+    sample(now, 10, 10, 0.0f, 0.0f, 0U, true);
+    /* 逼近目标误差 5° 且角速度 0：比例输出仅 4 RPM，应抬升至最小起转地板 8 RPM。 */
+    test_gray_bits = 0U;
+    for (unsigned i = 0U; i < 10U; ++i, now += 10000U) {
+        sample(now, 0, 0, -85.0f, 0.0f, 0U, true);
+    }
+    assert(Motion_IsRunning());
+    assert(fabsf(target_a + target_b) < 0.01f);
+    assert(fabsf(target_a) >= 7.5f);
+    /* 退出直角复线首帧不得携带旧弯道微分产生大尖峰。 */
+    test_gray_bits = 0x18U;
+    sample(now += 10000U, 10, 10, -89.0f, 0.0f, 0U, true);
+    MotionTrackInfo trk;
+    assert(Motion_ReadTrack(&trk));
+    assert(fabsf(trk.diff_rpm) < 1.0f);
+    Motion_Abort(MOTION_REASON_STOPPED);
+}
+
+static void test_turn_small_angle_linear_envelope_no_bang_bang(void)
+{
+    setup();
+    assert(Motion_StartTurn(9000, 60U, 0U, 0.0f, 0U, true));
+    /* abs_error=0.5 deg, gz=+10 dps: linear envelope=0.8 RPM, damping=-1.6 -> output=-0.8 RPM. */
+    sample(10000U, 0, 0, 89.5f, 10.0f, 0U, true);
+    assert(fabsf(target_a) <= 1.0f && target_a > 0.0f);
+    assert(fabsf(target_a + target_b) < 0.001f);
+    Motion_Abort(MOTION_REASON_STOPPED);
+}
+
+static void test_track_glitch_does_not_crash_common_speed(void)
+{
+    setup();
+    Motion_SetGrayInput(0x18U, 0U, true);
+    assert(Motion_StartTrack(30U, 1000U, 0U, 1U, 600U, 0U, 0U));
+    uint32_t now = 10000U;
+    test_gray_bits = 0x18U;
+    for (unsigned i = 0U; i < 60U; ++i, now += 10000U) {
+        sample(now, 10, 10, 0.0f, 0.0f, 0U, true);
+    }
+    const float prev_common = 0.5f * (target_a + target_b);
+    assert(prev_common >= 40.0f);
+    /* Single 10 ms lost-line glitch must slew down gently (<= 3.1 RPM/tick at 90 cm/s^2). */
+    test_gray_bits = 0U;
+    sample(now, 10, 10, 0.0f, 0.0f, 0U, true);
+    const float cur_common = 0.5f * (target_a + target_b);
+    assert(prev_common - cur_common <= 3.1f && cur_common > 35.0f);
+    Motion_Abort(MOTION_REASON_STOPPED);
+}
+
+static void test_track_corner_turn_brakes_high_spin_before_reacquire(void)
+{
+    setup();
+    Motion_SetGrayInput(0x18U, 0U, true);
+    assert(Motion_ResetOdometry(0.0f, true));
+    assert(Motion_StartTrackEx(25U, 1000U, 0U, 9U, 600U, 0U, 0U, 0U));
+    uint32_t now = 10000U;
+    test_gray_bits = 0x70U;
+    sample(now, 10, 10, 0.0f, 0.0f, 0U, true);
+    now += 10000U;
+    sample(now, 10, 10, 0.0f, 0.0f, 0U, true);
+    /* Turned 75 deg and center line hit, but still spinning fast (-70 dps): brake first. */
+    const float turning_a = target_a;
+    test_gray_bits = 0x18U;
+    now += 10000U;
+    sample(now, 0, 0, -75.0f, -70.0f, 0U, true);
+    assert(Motion_IsRunning());
+    assert(fabsf(target_a + target_b) < 0.01f);
+    assert(target_a < turning_a);
+    for (unsigned i = 0U; i < 3U; ++i) {
+        now += 10000U;
+        sample(now, 0, 0, -75.0f, -70.0f, 0U, true);
+        assert(Motion_IsRunning() && fabsf(target_a + target_b) < 0.01f);
+    }
+    assert(target_a < 0.0f);
+    /* Once spin rate drops below 35 dps, exit cleanly back into normal line tracking. */
+    now += 10000U;
+    sample(now, 10, 10, -80.0f, -20.0f, 0U, true);
+    assert(Motion_IsRunning() && (target_a + target_b) > 0.0f);
+    Motion_Abort(MOTION_REASON_STOPPED);
+}
+
+static void test_sharp_curve_outer_cap_and_move_close_steer_taper(void)
+{
+    /* Sharp curve at low speed must cap outer wheel at 2*center_rpm (no forward speed surge). */
+    setup();
+    Motion_SetGrayInput(0x18U, 0U, true);
+    const float base_rpm = 6.0f * 600.0f / (3.14159265358979323846f * 65.0f);
+    assert(Motion_StartTrack(6U, 5000U, 0U, 1U, 600U, 0U, 0U));
+    test_gray_bits = 0x80U;
+    uint32_t now = 10000U;
+    for (unsigned i = 0U; i < 40U; ++i, now += 10000U) {
+        sample(now, 0, 0, 0.0f, 0.0f, 0U, false);
+    }
+    assert(target_b >= 0.0f);
+    assert(0.5f * (target_a + target_b) <= base_rpm + 0.05f);
+    Motion_Abort(MOTION_REASON_STOPPED);
+
+    /* Close-range MOVE tapers steering to <= 0.60 * common rpm so neither wheel reverses. */
+    setup();
+    assert(Motion_ResetOdometry(0.0f, true));
+    assert(Motion_StartMoveWithHeading(100, 30U, true, 0, 0U));
+    sample(10000U, 416, 416, -8.0f, 0.0f, 0U, true);
+    const float common = 0.5f * (target_a + target_b);
+    const float diff = fabsf(0.5f * (target_a - target_b));
+    assert(target_a > 0.0f && target_b > 0.0f);
+    assert(diff <= 0.61f * common);
+    Motion_Abort(MOTION_REASON_STOPPED);
+}
+
 int main(void)
 {
     test_odometry_integrates_and_resets();
+    test_odometry_reset_preserves_monotonic_time_us();
     test_odometry_wrap_and_arc_chord();
     test_move_ramp_stanley_cte_and_heading();
     test_move_forward_reverse_auto_stop();
@@ -837,6 +1006,12 @@ int main(void)
     test_track_runway_gap_straight_and_reacquire();
     test_track_square_corner_90_advance_turn_and_reacquire();
     test_track_custom_corner_advance_zero_and_range();
+    test_track_runway_gap_holds_last_online_heading_without_twist();
+    test_track_corner_turn_minimum_torque_near_target();
+    test_turn_small_angle_linear_envelope_no_bang_bang();
+    test_track_glitch_does_not_crash_common_speed();
+    test_track_corner_turn_brakes_high_spin_before_reacquire();
+    test_sharp_curve_outer_cap_and_move_close_steer_taper();
     puts("motion host tests passed");
     return 0;
 }

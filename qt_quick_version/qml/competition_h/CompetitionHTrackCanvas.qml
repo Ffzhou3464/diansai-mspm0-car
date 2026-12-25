@@ -26,7 +26,7 @@ Components.SurfaceCard {
         target: serialModel.motor
         function onChanged() {
             const s = serialModel.motor.summary
-            if (s.odomXMm != null && s.odomYMm != null) {
+            if (s.odomValid && s.odomXMm != null && s.odomYMm != null) {
                 const x = Number(s.odomXMm) / 1000.0
                 const y = Number(s.odomYMm) / 1000.0
                 const pts = root.points.slice()
@@ -38,6 +38,11 @@ Components.SurfaceCard {
             }
             root.repaintIfVisible()
         }
+    }
+
+    Connections {
+        target: serialModel.motorControl
+        function onOdometryReset() { root.clearTrack() }
     }
 
     RowLayout {

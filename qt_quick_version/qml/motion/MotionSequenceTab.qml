@@ -27,6 +27,30 @@ ColumnLayout {
         serialModel.motorControl.runSequence(steps)
     }
 
+    function appendStep(step) {
+        if (root.customSteps.length >= 8) {
+            serialModel.motorControl.bad_input("自定义序列最多 8 步")
+            return
+        }
+        const next = root.customSteps.slice()
+        next.push(step)
+        root.customSteps = next
+    }
+
+    function formatStepsPreview() {
+        if (root.customSteps.length === 0) return "尚未添加步骤（最多 8 步）"
+        const parts = []
+        for (let i = 0; i < root.customSteps.length; ++i) {
+            const s = root.customSteps[i]
+            if (s.type === "MOVE") parts.push("直行 " + (s.distanceMm / 10).toFixed(0) + "cm")
+            else if (s.type === "TURN") parts.push((s.deltaDeg > 0 ? "左转 " : "右转 ") + Math.abs(s.deltaDeg) + "°")
+            else if (s.type === "WAIT") parts.push("等待 " + s.durationMs + "ms")
+            else if (s.type === "TRACK") parts.push("循迹 " + s.speedCms + "cm/s")
+            else parts.push(String(s.type))
+        }
+        return "步骤预览：" + parts.join(" → ")
+    }
+
     spacing: Theme.Theme.spaceMd
 
     RowLayout {
@@ -81,28 +105,70 @@ ColumnLayout {
         spacing: Theme.Theme.spaceSm
         Components.ActionButton {
             objectName: "sequenceAddStepButton"
-            text: "追加直行 20cm"
+            text: "直行 20cm"
             variant: "ghost"
+            enabled: root.customSteps.length < 8
+            onClicked: root.appendStep({ type: "MOVE", distanceMm: 200, speedCms: 20 })
+        }
+        Components.ActionButton {
+            objectName: "sequenceAddTrackButton"
+            text: "追加循迹"
+            variant: "ghost"
+            enabled: root.customSteps.length < 8
             onClicked: {
-                const next = root.customSteps.slice()
-                next.push({ type: "MOVE", distanceMm: 200, speedCms: 20 })
-                root.customSteps = next
+                const trackStep = root.trackStepProvider ? root.trackStepProvider() : {
+                    type: "TRACK", speedCms: 25, kp: 12.0, kd: 1.0,
+                    activeHigh: serialModel.grayscale.activeHigh, invertSteer: false,
+                    adaptive: false, trackMode: 0, cornerAdvanceMm: 70, lostMs: 600, stopJunctions: 1
+                }
+                root.appendStep(trackStep)
             }
         }
         Components.ActionButton {
+            objectName: "sequenceAddLeftTurnButton"
+            text: "左转 90°"
+            variant: "ghost"
+            enabled: root.customSteps.length < 8
+            onClicked: root.appendStep({ type: "TURN", deltaDeg: 90, maxRpm: 35 })
+        }
+        Components.ActionButton {
+            objectName: "sequenceAddRightTurnButton"
+            text: "右转 90°"
+            variant: "ghost"
+            enabled: root.customSteps.length < 8
+            onClicked: root.appendStep({ type: "TURN", deltaDeg: -90, maxRpm: 35 })
+        }
+        Components.ActionButton {
+            objectName: "sequenceAddWaitButton"
+            text: "等待 300ms"
+            variant: "ghost"
+            enabled: root.customSteps.length < 8
+            onClicked: root.appendStep({ type: "WAIT", durationMs: 300 })
+        }
+        Components.ActionButton {
             objectName: "sequenceClearButton"
-            text: "清空序列"
+            text: "清空"
             variant: "ghost"
             onClicked: root.customSteps = []
         }
+        Item { Layout.fillWidth: true }
         Components.ActionButton {
             objectName: "sequenceStartCustomButton"
-            text: "启动自定义序列 (" + root.customSteps.length + ")"
+            text: "启动序列 (" + root.customSteps.length + "/8)"
             variant: "primary"
             enabled: root.controls.canRunMotion && root.customSteps.length > 0
             onClicked: serialModel.motorControl.runSequence(root.customSteps)
         }
-        Item { Layout.fillWidth: true }
+    }
+
+    Text {
+        objectName: "sequencePreviewText"
+        Layout.fillWidth: true
+        text: root.formatStepsPreview()
+        color: Theme.Theme.secondary
+        font.family: Theme.Theme.fontMono
+        font.pixelSize: Theme.Theme.fontCaption
+        elide: Text.ElideRight
     }
 
     Text {

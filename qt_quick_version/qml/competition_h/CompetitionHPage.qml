@@ -75,8 +75,13 @@ Item {
                 }
                 Item { Layout.fillWidth: true }
                 Components.ActionButton {
-                    objectName: "hResetOdomButton"; text: "清零里程与姿态"; variant: "secondary"; enabled: root.controls.canRunMotion
-                    onClicked: { if (imuModel.ready) serialModel.calibration.resetAttitude(); serialModel.motorControl.resetOdometry(); root.elapsedSec = 0.0; root.timerRunning = false }
+                    objectName: "hResetOdomButton"; text: "清零里程与姿态"; variant: "secondary"; enabled: root.controls.canEdit
+                    onClicked: {
+                        hTrackCanvas.clearTrack()
+                        serialModel.resetAttitudeAndOdometry()
+                        root.elapsedSec = 0.0
+                        root.timerRunning = false
+                    }
                 }
                 Components.ActionButton {
                     objectName: "hEmergencyStopButton"; text: "急停"; variant: "danger"; enabled: serialModel.connected
@@ -132,6 +137,7 @@ Item {
                 spacing: Theme.Theme.spaceMd
 
                 CompetitionHTrackCanvas {
+                    id: hTrackCanvas
                     visible: taskSeg.currentIndex === 1 || taskSeg.currentIndex >= 3
                     Layout.fillWidth: true
                     Layout.fillHeight: true

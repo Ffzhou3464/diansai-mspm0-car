@@ -290,6 +290,94 @@ static void test_l_corner_detection_and_junction_isolation(void)
     }
 }
 
+static void test_adaptive_flicker_attenuation_and_center_crossing_oscillation(void)
+{
+    LineTrackState adaptive = make_track_with_adaptive(4.0f, 1.0f, 100.0f, 600U, true);
+    LineTrackState fixed = make_track(4.0f, 1.0f, 100.0f, 600U);
+    float adapt_min = 1e9f, adapt_max = -1e9f;
+    float fixed_min = 1e9f, fixed_max = -1e9f;
+    for (unsigned i = 0U; i < 20U; ++i) {
+        const uint8_t mask = (i & 1U) ? 0x10U : 0x18U;
+        LineTrackResult ra = update(&adaptive, mask, true);
+        LineTrackResult rf = update(&fixed, mask, true);
+        if (i >= 10U) {
+            if (ra.diff_rpm < adapt_min) adapt_min = ra.diff_rpm;
+            if (ra.diff_rpm > adapt_max) adapt_max = ra.diff_rpm;
+            if (rf.diff_rpm < fixed_min) fixed_min = rf.diff_rpm;
+            if (rf.diff_rpm > fixed_max) fixed_max = rf.diff_rpm;
+        }
+    }
+    assert((adapt_max - adapt_min) < 0.5f * (fixed_max - fixed_min));
+
+    /* Weaving across 0x18 (0.0) briefly must still trigger oscillation detection. */
+    LineTrackState weave = make_track_with_adaptive(4.0f, 1.0f, 100.0f, 600U, true);
+    (void)update(&weave, 0x08U, true);
+    (void)update(&weave, 0x18U, true);
+    (void)update(&weave, 0x18U, true);
+    (void)update(&weave, 0x10U, true);
+    assert(weave.oscillation_level > 0.0f && weave.adaptive_gain < 1.0f);
+
+    /* Oscillation boosts gyro rate damping effectiveness. */
+    LineTrackState calm = make_track_with_adaptive(4.0f, 1.0f, 100.0f, 600U, true);
+    (void)update(&calm, 0x10U, true);
+    LineTrackResult r_osc_no_g, r_osc_g, r_calm_no_g, r_calm_g;
+    LineTrackState weave_no_g = weave;
+    LineTrackState calm_no_g = calm;
+    assert(LineTrack_UpdateWithGyro(&weave_no_g, 0x40U, true, 0.01f, 0.0f, false, &r_osc_no_g));
+    assert(LineTrack_UpdateWithGyro(&weave, 0x40U, true, 0.01f, 80.0f, true, &r_osc_g));
+    assert(LineTrack_UpdateWithGyro(&calm_no_g, 0x40U, true, 0.01f, 0.0f, false, &r_calm_no_g));
+    assert(LineTrack_UpdateWithGyro(&calm, 0x40U, true, 0.01f, 80.0f, true, &r_calm_g));
+    assert((r_osc_no_g.diff_rpm - r_osc_g.diff_rpm) >
+           (r_calm_no_g.diff_rpm - r_calm_g.diff_rpm) + 0.5f);
+
+    /* Lost line applies gyro rate damping when IMU is valid. */
+    LineTrackState lost_no_g = make_track(4.0f, 0.0f, 100.0f, 600U);
+    LineTrackState lost_g = make_track(4.0f, 0.0f, 100.0f, 600U);
+    (void)update(&lost_no_g, 0x40U, true);
+    (void)update(&lost_g, 0x40U, true);
+    LineTrackResult rl0, rl1;
+    assert(LineTrack_UpdateWithGyro(&lost_no_g, 0U, true, 0.01f, 50.0f, false, &rl0));
+    assert(LineTrack_UpdateWithGyro(&lost_g, 0U, true, 0.01f, 50.0f, true, &rl1));
+    assert(rl1.diff_rpm < rl0.diff_rpm - 2.0f);
+}
+
+static void test_cluster_outlier_rejection_curve_trim_and_gyro_washout(void)
+{
+    /* Nearest contiguous cluster rejects an isolated edge speck. */
+    LineTrackState cluster = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
+    (void)update(&cluster, 0x18U, true);
+    (void)update(&cluster, 0x18U, true);
+    LineTrackResult rc = update(&cluster, 0x98U, true);
+    assert(rc.active_count == 3U && fabsf(rc.position) < 0.01f);
+
+    /* Bounded curve feedforward builds on sustained bend and dumps on sign flip. */
+    LineTrackState curve = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
+    for (unsigned i = 0U; i < 40U; ++i) {
+        (void)update(&curve, 0x40U, true);
+    }
+    assert(curve.curve_trim_rpm > 1.0f && curve.curve_trim_rpm <= 14.0f);
+    for (unsigned i = 0U; i < 10U; ++i) {
+        (void)update(&curve, 0x02U, true);
+    }
+    assert(curve.curve_trim_rpm < 0.5f);
+
+    /* Gyro washout removes steady curve drag while preserving spike damping. */
+    LineTrackState wash = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
+    LineTrackResult rw = {0};
+    for (unsigned i = 0U; i < 60U; ++i) {
+        assert(LineTrack_UpdateWithGyro(&wash, 0x40U, true, 0.01f, 60.0f, true, &rw));
+    }
+    assert(wash.smooth_gz_dps > 40.0f);
+    LineTrackState wash_no_g = wash;
+    LineTrackState wash_spike = wash;
+    LineTrackResult r_no_g, r_steady, r_spike;
+    assert(LineTrack_UpdateWithGyro(&wash_no_g, 0x40U, true, 0.01f, 0.0f, false, &r_no_g));
+    assert(LineTrack_UpdateWithGyro(&wash, 0x40U, true, 0.01f, 60.0f, true, &r_steady));
+    assert(LineTrack_UpdateWithGyro(&wash_spike, 0x40U, true, 0.01f, 110.0f, true, &r_spike));
+    assert((r_no_g.diff_rpm - r_steady.diff_rpm) < LineTrack_GetGyroKd() * 60.0f - 1.0f);
+    assert((r_steady.diff_rpm - r_spike.diff_rpm) >= 2.5f);
+}
+
 int main(void)
 {
     test_active_high_low_weighted_position();
@@ -305,6 +393,8 @@ int main(void)
     test_stable_curve_adaptive_gain_and_smooth_speed_scale();
     test_adaptive_smooth_envelope_under_adjacent_jitter();
     test_l_corner_detection_and_junction_isolation();
+    test_adaptive_flicker_attenuation_and_center_crossing_oscillation();
+    test_cluster_outlier_rejection_curve_trim_and_gyro_washout();
     puts("line track host tests passed");
     return 0;
 }

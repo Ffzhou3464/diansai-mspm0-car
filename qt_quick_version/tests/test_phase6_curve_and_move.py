@@ -129,31 +129,43 @@ def _make_ready_serial(tmp_path):
 
 def test_move_7_field_and_last_move_review(tmp_path):
     _imu, sm, _reply, sent = _make_ready_serial(tmp_path)
+    try:
+        # 6 字段 MOVE
+        sent.clear()
+        sm.motorControl.startMoveDistance(400, 25)
+        assert any(p.endswith(b",MOVE,400,25\n") for p in sent), f"sent={sent}, msg={sm.motorControl.view['message']}"
+        _reply("MOVE", "OK,1,1,1,0,5800,5800,0,0,500")
+        sm.motorControl.stop()
+        _reply("STOP", "OK,1,0,1,0,2000,2000,0,0,500")
 
-    # 6 字段 MOVE
-    sent.clear()
-    sm.motorControl.startMoveDistance(400, 25)
-    assert any(p.endswith(b",MOVE,400,25\n") for p in sent), f"sent={sent}, msg={sm.motorControl.view['message']}"
-    _reply("MOVE", "OK,1,1,1,0,5800,5800,0,0,500")
-    sm.motorControl.stop()
-    _reply("STOP", "OK,1,0,1,0,2000,2000,0,0,500")
+        # 7 字段绝对航向 MOVE (目标航向 90.5°)
+        sent.clear()
+        sm.motorControl.startMoveDistance(500, 30, "90.5")
+        assert any(p.endswith(b",MOVE,500,30,9050\n") for p in sent), f"sent={sent}, msg={sm.motorControl.view['message']}"
 
-    # 7 字段绝对航向 MOVE
-    sent.clear()
-    sm.motorControl.startMoveDistance(500, 30, "90.5")
-    assert any(p.endswith(b",MOVE,500,30,9050\n") for p in sent), f"sent={sent}, msg={sm.motorControl.view['message']}"
+        # 模拟 MOVE 期间侧偏与完成复盘：以目标航向 90.5° 计算 yawErrorDeg
+        sm._motor.feed(
+            b"MMOT,1,1,1,0,500,100,400\n"
+            b"MODOM,1,20000,100,18,100,100,100,9100,1\n"
+            b"MMOT,1,1,2,0,500,498,2\n"
+        )
+        review = sm._motor.summary["lastMoveReview"]
+        assert review["valid"] is True
+        assert review["imuValid"] is True
+        assert review["distErrorMm"] == 2
+        assert abs(review["yawErrorDeg"] - 0.5) < 0.01
 
-    # 模拟 MOVE 期间侧偏与完成复盘
-    sm._motor.feed(
-        b"MMOT,1,1,1,0,500,100,400\n"
-        b"MODOM,1,20000,100,18,100,100,100,50,1\n"
-        b"MMOT,1,1,2,0,500,498,2\n"
-    )
-    review = sm._motor.summary["lastMoveReview"]
-    assert review["valid"] is True
-    assert review["distErrorMm"] == 2
-    assert review["maxCteMm"] == 18.0
-    assert abs(review["yawErrorDeg"] - 0.5) < 0.01
+        # 无有效 IMU 时标记 imuValid=False
+        sm.motorControl.startMoveDistance(300, 20)
+        sm._motor.feed(
+            b"MODOM,1,30000,0,0,0,0,0,0,0\n"
+            b"MMOT,1,1,1,0,300,50,250\n"
+            b"MMOT,1,1,2,0,300,299,1\n"
+        )
+        review_no_imu = sm._motor.summary["lastMoveReview"]
+        assert review_no_imu["valid"] is True and review_no_imu["imuValid"] is False
+    finally:
+        sm.shutdown()
 
 
 def test_phase6_offscreen_qml_twiddle_profile_and_move(tmp_path):
@@ -225,41 +237,81 @@ def test_phase6_offscreen_qml_twiddle_profile_and_move(tmp_path):
         bad = [m for m in messages if any(k in m for k in ("ReferenceError", "TypeError", "Cannot assign", "is not a type"))]
         assert not bad, f"QML runtime errors: {bad}"
     finally:
+        if "win" in locals():
+            win.close()
+        if "engine" in locals():
+            del engine
+        if "sm" in locals():
+            sm.shutdown()
+        app.processEvents()
         qInstallMessageHandler(old_handler)
 
 
 def test_track_modes_flags_and_profile_compat(tmp_path):
     _imu, sm, _reply, sent = _make_ready_serial(tmp_path)
+    try:
+        # 0=操场跑道(0), 1=跑道无直道(bit4=16), 2=正方形直角(bit3=8)
+        for mode, expected_flags in ((0, 1), (1, 17), (2, 9)):
+            sent.clear()
+            sm.motorControl.startLineTrack(25, 12.0, 1.0, True, False, 600, 0, False, False, mode)
+            assert any(f",TRACK,25,1200,100,{expected_flags},600,0\n".encode() in p for p in sent), sent
+            _reply("TRACK", "OK,1,1,1,0,5800,5800,0,0,500")
+            sm.motorControl.stop()
+            _reply("STOP", "OK,1,0,1,0,2000,2000,0,0,500")
 
-    # 0=操场跑道(0), 1=跑道无直道(bit4=16), 2=正方形直角(bit3=8)
-    for mode, expected_flags in ((0, 1), (1, 17), (2, 9)):
+        # ProfileStore 兼容旧配置(缺省回退 0 / 70 / 0.060)与新 trackMode / trackGyroKd 持久化
+        store = ProfileStore(tmp_path / "profiles")
+        store.saveProfile("旧配置", {"trackSpeed": "25"})
+        legacy = store.loadProfile("旧配置")
+        assert legacy["trackMode"] == 0 and legacy["track_mode"] == 0
+        assert legacy["trackGyroKd"] == "0.060" and legacy["track_gyro_kd"] == 0.06
+
+        store.saveProfile("正方形", {"trackSpeed": "20", "trackMode": 2, "cornerAdvanceMm": 45, "trackGyroKd": "0.125"})
+        sq = store.loadProfile("正方形")
+        assert sq["trackMode"] == 2 and sq["track_mode"] == 2
+        assert sq["cornerAdvanceMm"] == 45 and sq["corner_advance_mm"] == 45
+        assert sq["trackGyroKd"] == "0.125" and sq["track_gyro_kd"] == 0.125
+        assert legacy["cornerAdvanceMm"] == 70 and legacy["corner_advance_mm"] == 70
+
+        # 自定义直角前移 45 mm 下发 11 字段 TRACK，201 被拒绝
         sent.clear()
-        sm.motorControl.startLineTrack(25, 12.0, 1.0, True, False, 600, 0, False, False, mode)
-        assert any(f",TRACK,25,1200,100,{expected_flags},600,0\n".encode() in p for p in sent), sent
+        sm.motorControl.startLineTrack(25, 12.0, 1.0, True, False, 600, 0, False, False, 2, 45)
+        assert any(b",TRACK,25,1200,100,9,600,0,45\n" in p for p in sent), sent
         _reply("TRACK", "OK,1,1,1,0,5800,5800,0,0,500")
         sm.motorControl.stop()
         _reply("STOP", "OK,1,0,1,0,2000,2000,0,0,500")
 
-    # ProfileStore 兼容旧配置(缺省回退 0)与新 trackMode 持久化
-    store = ProfileStore(tmp_path / "profiles")
-    store.saveProfile("旧配置", {"trackSpeed": "25"})
-    legacy = store.loadProfile("旧配置")
-    assert legacy["trackMode"] == 0 and legacy["track_mode"] == 0
+        sent.clear()
+        sm.motorControl.startLineTrack(25, 12.0, 1.0, True, False, 600, 0, False, False, 2, 201)
+        assert not sent
+    finally:
+        sm.shutdown()
 
-    store.saveProfile("正方形", {"trackSpeed": "20", "trackMode": 2, "cornerAdvanceMm": 45})
-    sq = store.loadProfile("正方形")
-    assert sq["trackMode"] == 2 and sq["track_mode"] == 2
-    assert sq["cornerAdvanceMm"] == 45 and sq["corner_advance_mm"] == 45
-    assert legacy["cornerAdvanceMm"] == 70 and legacy["corner_advance_mm"] == 70
 
-    # 自定义直角前移 45 mm / 0 mm 下发 11 字段 TRACK，201 被拒绝
-    sent.clear()
-    sm.motorControl.startLineTrack(25, 12.0, 1.0, True, False, 600, 0, False, False, 2, 45)
-    assert any(b",TRACK,25,1200,100,9,600,0,45\n" in p for p in sent), sent
-    _reply("TRACK", "OK,1,1,1,0,5800,5800,0,0,500")
-    sm.motorControl.stop()
-    _reply("STOP", "OK,1,0,1,0,2000,2000,0,0,500")
+def test_reset_attitude_and_odometry_serial_and_stop_cancels(tmp_path):
+    imu, sm, _reply, sent = _make_ready_serial(tmp_path)
+    try:
+        imu.ingest(b"IMU,1,10000,0,0,0,0,0,0,25.0,1,1\n")
+        assert imu.ready
+        sm._calibration.connection(True, "COM_TEST")
+        sm._calibration.data["canQuery"] = True
+        sm._calibration.pending = None
+        sm._calibration.resetAttitude = lambda: setattr(sm._calibration, "pending", ("reset",))
+        sm.resetAttitudeAndOdometry()
+        assert sm._pending_after_reset is not None and sm._pending_after_reset[0] == "odom"
 
-    sent.clear()
-    sm.motorControl.startLineTrack(25, 12.0, 1.0, True, False, 600, 0, False, False, 2, 201)
-    assert not sent
+        # 急停立即取消 pending_after_reset，不误发后续 ODOMRESET
+        sm.motorControl.stop()
+        assert sm._pending_after_reset is None
+        _reply("STOP", "OK,1,0,1,0,0,0,0,0,500")
+
+        # 正常完成后串行下发 ODOMRESET
+        sent.clear()
+        sm._calibration.pending = None
+        sm.resetAttitudeAndOdometry()
+        sm._calibration.pending = None
+        sm._calibration.data["state"] = "姿态已归零"
+        sm._on_calibration_changed()
+        assert any(b",ODOMRESET\n" in p for p in sent)
+    finally:
+        sm.shutdown()

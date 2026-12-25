@@ -35,6 +35,10 @@ typedef struct {
     LineTrackResult result;
     float previous_position;
     float filtered_d_pos;
+    float filtered_position;
+    float center_dwell_s;
+    float smooth_gz_dps;
+    float curve_trim_rpm;
     float last_valid_position;
     float lost_elapsed_ms;
     float junction_enter_ms;

@@ -574,6 +574,19 @@ int main(void)
             Motor_SpeedSetHeading(imu.yaw_continuous_deg, imu.gyro_dps[2], imu.euler_cache_us,
                                   imu.attitude_losses, motion_imu_ready(micros()));
         }
+        /* 200 Hz (5 ms) grayscale scan runs before control so Motion_OnSample sees fresh frames. */
+        uint32_t gray_now = micros();
+        if ((uint32_t)(gray_now - last_gray_scan) >= 5000U) {
+            last_gray_scan += ((uint32_t)(gray_now - last_gray_scan) / 5000U) * 5000U;
+            (void)grayscale_start();
+        }
+        uint8_t gray;
+        if (grayscale_poll(gray_now, &gray)) {
+            latest_gray_bits = gray;
+            latest_gray_us = gray_now;
+            latest_gray_valid = true;
+        }
+        Motion_SetGrayInput(latest_gray_bits, latest_gray_us, latest_gray_valid);
         uart_service();
         now = micros();
         if (motor_ready) motor_telemetry_service(now, line, sizeof line);
@@ -582,19 +595,6 @@ int main(void)
             uint16_t n = imu660rb_format_telemetry(&imu, sequence, line, sizeof line);
             if (n && tx_enqueue_irqsafe(false, line, n) == 0) ++sequence;
         }
-        /* 200 Hz (5 ms) grayscale scan halves phase lag against the 100 Hz speed loop. */
-        if ((uint32_t)(now - last_gray_scan) >= 5000U) {
-            last_gray_scan += ((uint32_t)(now - last_gray_scan) / 5000U) * 5000U;
-            (void)grayscale_start();
-        }
-        uint8_t gray;
-        uint32_t gray_now = micros();
-        if (grayscale_poll(gray_now, &gray)) {
-            latest_gray_bits = gray;
-            latest_gray_us = gray_now;
-            latest_gray_valid = true;
-        }
-        Motion_SetGrayInput(latest_gray_bits, latest_gray_us, latest_gray_valid);
         if (latest_gray_valid &&
             (!have_gray_report || latest_gray_bits != reported_gray_bits ||
              (uint32_t)(now - last_gray_report) >= 100000U)) {

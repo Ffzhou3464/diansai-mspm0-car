@@ -83,9 +83,14 @@ ColumnLayout {
                     const mB = models.b || {}
                     const ffA = mA.kv > 0 ? Math.min(8.0, Math.max(0.3, Number(mA.kv))) : 2.8
                     const ffB = mB.kv > 0 ? Math.min(8.0, Math.max(0.3, Number(mB.kv))) : 2.8
+                    const boardPid = root.controls.pid || []
+                    const dutyLim = boardPid.length >= 4 && Number(boardPid[3]) > 0 ? Number(boardPid[3]) : 800.0
+                    const speedLim = boardPid.length >= 5 && Number(boardPid[4]) > 0
+                        ? Math.round((Number(boardPid[4]) / 100.0) * (Math.PI * 65.0 / 600.0))
+                        : 75.0
                     serialModel.motorControl.applyAllAndSave(
                         Number(rec.kp), Number(rec.ki), Number(rec.kd),
-                        600.0, 120.0, ffA, ffB
+                        dutyLim, speedLim, ffA, ffB
                     )
                 } else {
                     serialModel.motorControl.startMotorCalibrationWizard(pauseSwitch.checked, 40, 160)

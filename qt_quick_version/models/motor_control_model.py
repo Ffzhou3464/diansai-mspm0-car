@@ -6,7 +6,12 @@ from collections import deque
 from decimal import Decimal, DecimalException
 
 from PySide6.QtCore import QObject, Property, QSettings, Signal, Slot
-from models.motor_model import MOTOR_FEEDBACK_TIMEOUT_S
+from models.motor_model import (
+    DZ_PROBE_FAILURES,
+    MOTOR_FEEDBACK_TIMEOUT_S,
+    STEP_ID_FAILURES,
+    TURN_PROBE_FAILURES,
+)
 from backend.wheel_speed import DEFAULT_ENCODER_CPR, WHEEL_DIAMETER_MM, cm_s_to_centi_rpm, rpm_to_cm_s
 
 MAX_ID = 0xffffffff
@@ -66,6 +71,8 @@ class MotorControlModel(QObject):
     stopConfirmed = Signal(float)
     feedbackLost = Signal(str)
     stepIdIssued = Signal('QVariantList')
+    stopIssued = Signal()
+    moveIssued = Signal(int, object)
 
     def __init__(self, worker):
         super().__init__()
@@ -91,6 +98,8 @@ class MotorControlModel(QObject):
         self.store_supported = None
         self.ff = None
         self.ff_supported = None
+        self.track_gyro_kd_m = None
+        self.track_gyro_supported = None
         self.ff_sync_pending = False
         self.ff_sync_complete = False
         self.ff_sync_awaiting_store = False
@@ -204,6 +213,12 @@ class MotorControlModel(QObject):
             ffSupported=self.ff_supported,
             ffText=ff_text,
             canSetFf=bool(editable and self.ff_supported is not False),
+            trackGyroKdM=self.track_gyro_kd_m,
+            trackGyroKdText=(f'{self.track_gyro_kd_m / 1000:.3f}'
+                             if self.track_gyro_kd_m is not None else '0.060'),
+            trackGyroSupported=self.track_gyro_supported,
+            canSetTrackGyro=bool(idle and ready and not running and not self.motion_active
+                                 and self.track_gyro_supported is not False),
             canTarget=idle and ready and self.pid is not None and not self.motion_active,
             canDecelerate=idle and ready and running and not self.motion_active,
             canStart=idle and ready and not running and board.get('enc') == 1
@@ -231,6 +246,7 @@ class MotorControlModel(QObject):
         self.speed_status = '等待读取板端轮速快照'
         self.store = self.store_supported = None
         self.ff = self.ff_supported = None
+        self.track_gyro_kd_m = self.track_gyro_supported = None
         self.ff_sync_pending = self.ff_sync_complete = self.ff_sync_awaiting_store = False
         self.ff_sync_message = ''
         self.save_status = ''
@@ -293,7 +309,7 @@ class MotorControlModel(QObject):
 
     @Slot(str)
     def sendMotorQuery(self, action):
-        if action not in {'STATUS', 'GETSTORE', 'GETENC', 'GETPID', 'GETDZ', 'GETFF'}:
+        if action not in {'STATUS', 'GETSTORE', 'GETENC', 'GETPID', 'GETDZ', 'GETFF', 'GETTRKGYRO'}:
             self.bad_input('不支持此电机查询指令')
             return
         if not self.connected:
@@ -358,6 +374,24 @@ class MotorControlModel(QObject):
         self.issue('SETFF', (kv_a_m, kv_b_m))
 
     @Slot()
+    def queryTrackGyro(self):
+        if not self.connected or self.track_gyro_supported is False:
+            return
+        self._enqueue_or_issue('GETTRKGYRO')
+
+    @Slot(str)
+    @Slot(float)
+    def setTrackGyroKd(self, kd):
+        if not self.view['canSetTrackGyro']:
+            return
+        try:
+            kd_m = scaled(str(kd).strip(), 1000, 0, 1000)
+        except (DecimalException, ValueError):
+            self.bad_input('陀螺阻尼须在 0.000～1.000 RPM/(°/s) 之间')
+            return
+        self.issue('SETTRKGYRO', (kd_m,))
+
+    @Slot()
     def queueFeedforwardSync(self):
         """阶跃辨识结束后自动读取 Kv 与 Flash 状态；保活 PING 在途时排队等待。"""
         if not self.connected:
@@ -393,8 +427,10 @@ class MotorControlModel(QObject):
             except (DecimalException, ValueError):
                 self.bad_input('目标航向范围 -360.00° ~ 360.00°')
                 return
+            self.moveIssued.emit(distance_mm, target_yaw_cdeg / 100.0)
             self.issue('MOVE', (distance_mm, speed_cms, target_yaw_cdeg))
             return
+        self.moveIssued.emit(distance_mm, None)
         self.issue('MOVE', (distance_mm, speed_cms))
 
     @Slot(float, int)
@@ -456,7 +492,7 @@ class MotorControlModel(QObject):
                 self.flow.append(('TRACK', track_args))
                 self.issue('ODOMRESET')
         else:
-            self.issue('TRACK', track_args)
+            self._enqueue_or_issue('TRACK', track_args)
 
     @Slot('QVariantList')
     def runSequence(self, steps):
@@ -534,7 +570,7 @@ class MotorControlModel(QObject):
 
     @Slot()
     def resetOdometry(self):
-        if self.view['canRunMotion']:
+        if self.view['canEdit']:
             self.issue('ODOMRESET')
 
     def _enqueue_or_issue(self, action, params=()):
@@ -670,38 +706,73 @@ class MotorControlModel(QObject):
             self.wizard_message = '串口未连接，无法应用并保存'
             self.bad_input('串口未连接')
             return
+        if self.motion_active or (self.board and self.board.get('run')):
+            self.wizard_state = 'failed'
+            self.wizard_message = '电机正在运行，请先停止后再应用参数'
+            self.bad_input(self.wizard_message)
+            return
         try:
-            kp_i = int(round(float(kp) * 1000.0))
-            ki_i = int(round(float(ki) * 1000.0))
-            kd_i = int(round(float(kd) * 1000.0))
-            duty_i = int(round(float(duty_limit)))
-            rpm_limit_i = int(round(float(speed_limit_cm_s) * 100.0 / (3.141592653589793 * 6.5) * 60.0 / 100.0 * 100.0))
-            ff_a_i = int(round(min(8.0, max(0.3, float(ff_a))) * 1000.0))
-            ff_b_i = int(round(min(8.0, max(0.3, float(ff_b))) * 1000.0))
+            kp_f, ki_f, kd_f = float(kp), float(ki), float(kd)
+            duty_f, speed_f = float(duty_limit), float(speed_limit_cm_s)
+            ff_a_f, ff_b_f = float(ff_a), float(ff_b)
+            if not all(math.isfinite(v) for v in (kp_f, ki_f, kd_f, duty_f, speed_f, ff_a_f, ff_b_f)):
+                raise ValueError('non-finite')
+            kp_i = int(round(kp_f * 1000.0))
+            ki_i = int(round(ki_f * 1000.0))
+            kd_i = int(round(kd_f * 1000.0))
+            duty_i = int(round(duty_f))
+            if speed_f <= 0.0:
+                raise ValueError('speed range')
+            rpm_limit_i = max(100, int(round(speed_f * 100.0 / (math.pi * 6.5) * 60.0)))
+            if (not 0 <= kp_i <= 20000 or not 0 <= ki_i <= 50000 or not 0 <= kd_i <= 1000
+                    or (kp_i == 0 and ki_i == 0)
+                    or not 1 <= duty_i <= 1000
+                    or not 100 <= rpm_limit_i <= 65535):
+                raise ValueError('pid range')
+            ff_a_i = int(round(min(8.0, max(0.3, ff_a_f)) * 1000.0))
+            ff_b_i = int(round(min(8.0, max(0.3, ff_b_f)) * 1000.0))
         except (TypeError, ValueError):
             self.wizard_state = 'failed'
-            self.wizard_message = '参数格式无效，请检查输入'
-            self.bad_input()
+            self.wizard_message = '参数格式或范围无效，请检查输入'
+            self.bad_input(self.wizard_message)
             return
         with_dz = dz_af >= 0 and dz_ar >= 0 and dz_bf >= 0 and dz_br >= 0
+        if with_dz:
+            dz_args = tuple(int(v) for v in (dz_af, dz_ar, dz_bf, dz_br))
+            if any(not 0 <= v < duty_i for v in dz_args):
+                self.wizard_state = 'failed'
+                self.wizard_message = f'死区须小于 PWM 上限 {duty_i} ‰'
+                self.bad_input(self.wizard_message)
+                return
+        elif self.deadzone and max(self.deadzone) >= duty_i:
+            self.wizard_state = 'failed'
+            self.wizard_message = '当前板端死区大于或等于新 PWM 上限，请先调低死区'
+            self.bad_input(self.wizard_message)
+            return
         self.pending = None
         self.flow.clear()
-        pid_args = ('AB', kp_i, ki_i, kd_i, duty_i, max(100, rpm_limit_i))
+        pid_args = ('AB', kp_i, ki_i, kd_i, duty_i, rpm_limit_i)
+        steps = []
+        if self.board and max(abs(self.board.get('a', 0)), abs(self.board.get('b', 0))) > rpm_limit_i:
+            steps.append(('TARGET', (0, 0)))
+        if with_dz:
+            cur_duty = self.pid['A'][3] if (self.pid and 'A' in self.pid) else 1000
+            if max(dz_args) < cur_duty:
+                steps.extend([('SETDZ', dz_args), ('SETPID', pid_args)])
+                self.wizard_message = '步骤 4/4：正在串行下发 SETDZ → SETPID → SETFF → SAVE...'
+            else:
+                steps.extend([('SETPID', pid_args), ('SETDZ', dz_args)])
+                self.wizard_message = '步骤 4/4：正在串行下发 SETPID → SETDZ → SETFF → SAVE...'
+        else:
+            steps.append(('SETPID', pid_args))
+            self.wizard_message = '步骤 4/4：正在串行下发 SETPID → SETFF → SAVE...'
+        steps.extend([('SETFF', (ff_a_i, ff_b_i)), ('SAVE', ())])
         self.save_status = '正在应用 PID + 前馈并保存到 Flash...'
         self.wizard_state = 'running'
         self.wizard_step = 4
-        if with_dz:
-            dz_args = tuple(max(0, min(1000, int(v))) for v in (dz_af, dz_ar, dz_bf, dz_br))
-            self.flow.append(('SETPID', pid_args))
-            self.flow.append(('SETFF', (ff_a_i, ff_b_i)))
-            self.flow.append(('SAVE', ()))
-            self.wizard_message = '步骤 4/4：正在串行下发 SETDZ → SETPID → SETFF → SAVE...'
-            self.issue('SETDZ', dz_args)
-        else:
-            self.flow.append(('SETFF', (ff_a_i, ff_b_i)))
-            self.flow.append(('SAVE', ()))
-            self.wizard_message = '步骤 4/4：正在串行下发 SETPID → SETFF → SAVE...'
-            self.issue('SETPID', pid_args)
+        first_action, first_args = steps[0]
+        self.flow.extend(steps[1:])
+        self.issue(first_action, first_args)
         self.changed.emit()
 
     @Slot()
@@ -717,6 +788,7 @@ class MotorControlModel(QObject):
             self.wizard_message = f'已在步骤 {self.wizard_step}/4 中止'
         if self.pending and self.pending[1] == 'SAVE':
             self.save_status = '保存结果待查询'
+        self.stopIssued.emit()
         self.issue('STOP')
 
     @Slot()
@@ -744,6 +816,8 @@ class MotorControlModel(QObject):
             self.save_status = ''
         self.issue(action, values)
 
+    @Slot()
+    @Slot(str)
     def bad_input(self, message='输入超出范围或精度不符，请核对参数'):
         self.message = message
         self.changed.emit()
@@ -968,8 +1042,12 @@ class MotorControlModel(QObject):
                     self._wizard_enqueue('PROBETURN')
                     self.changed.emit()
                 elif dz.get('state') in (3, 4):
+                    code = dz.get('failReason', dz.get('fail_reason'))
+                    desc = (DZ_PROBE_FAILURES[code]
+                            if isinstance(code, int) and 0 <= code < len(DZ_PROBE_FAILURES) and DZ_PROBE_FAILURES[code]
+                            else f'原因码 {code}')
                     self.wizard_state = 'failed'
-                    self.wizard_message = f"步骤 1/4 死区探测失败/取消 (reason={dz.get('fail_reason', '?')})"
+                    self.wizard_message = f'步骤 1/4 死区探测失败：{desc}（{code}）'
                     self.changed.emit()
         elif self.wizard_step == 2:
             tp = telemetry.get('turn_probe') if isinstance(telemetry, dict) else None
@@ -986,8 +1064,12 @@ class MotorControlModel(QObject):
                         self._wizard_enqueue('STEPID', (self._wizard_base_delta, self._wizard_step_delta))
                     self.changed.emit()
                 elif tp.get('state') in (3, 4):
+                    code = tp.get('failReason', tp.get('fail_reason'))
+                    desc = (TURN_PROBE_FAILURES[code]
+                            if isinstance(code, int) and 0 <= code < len(TURN_PROBE_FAILURES) and TURN_PROBE_FAILURES[code]
+                            else f'原因码 {code}')
                     self.wizard_state = 'failed'
-                    self.wizard_message = f"步骤 2/4 转向探测失败/取消 (reason={tp.get('fail_reason', '?')})"
+                    self.wizard_message = f'步骤 2/4 转向探测失败：{desc}（{code}）'
                     self.changed.emit()
         elif self.wizard_step == 3:
             sid = telemetry.get('step_id') if isinstance(telemetry, dict) else None
@@ -1001,8 +1083,12 @@ class MotorControlModel(QObject):
                     self.wizard_message = '步骤 3/4 完成，请确认推荐参数后点击「一键应用全部并保存」'
                     self.changed.emit()
                 elif sid.get('state') in (3, 4):
+                    code = sid.get('failReason', sid.get('fail_reason'))
+                    desc = (STEP_ID_FAILURES[code]
+                            if isinstance(code, int) and 0 <= code < len(STEP_ID_FAILURES) and STEP_ID_FAILURES[code]
+                            else f'原因码 {code}')
                     self.wizard_state = 'failed'
-                    self.wizard_message = f"步骤 3/4 STEPID 失败/取消 (reason={sid.get('fail_reason', '?')})"
+                    self.wizard_message = f'步骤 3/4 STEPID 失败：{desc}（{code}）'
                     self.changed.emit()
 
     def _stop_on_feedback_loss(self, now: float) -> bool:
@@ -1042,11 +1128,13 @@ class MotorControlModel(QObject):
             self.changed.emit()
         if now - started >= (1.0 if action == 'SAVE' else .35):
             self.pending = None
-            if action != 'GETFF':
+            if action not in ('GETFF', 'GETTRKGYRO'):
                 self.flow.clear()
             self.restoring = False
-            if action == 'GETFF':
-                self.message = 'GETFF 查询超时'
+            if action in ('GETFF', 'GETTRKGYRO'):
+                if action == 'GETTRKGYRO':
+                    self.track_gyro_supported = False
+                self.message = f'{action} 查询超时'
                 if self.flow:
                     next_action, next_args = self.flow.popleft()
                     self.issue(next_action, next_args)
@@ -1151,6 +1239,11 @@ class MotorControlModel(QObject):
                     self.ff_supported = True
                     if action == 'GETFF' and any(item[0] == 'GETSTORE' for item in self.flow):
                         self.ff_sync_awaiting_store = True
+                elif action in ('GETTRKGYRO', 'SETTRKGYRO'):
+                    if len(values) != 1 or not 0 <= values[0] <= 1000:
+                        return
+                    self.track_gyro_kd_m = values[0]
+                    self.track_gyro_supported = True
                 elif action == 'GETSPEED':
                     if len(values) != 10:
                         return
@@ -1189,7 +1282,8 @@ class MotorControlModel(QObject):
         if fields[4] == 'ERR':
             code = values[0]
             legacy_ff = action == 'GETFF' and code == 4
-            if not legacy_ff:
+            legacy_gyro = action == 'GETTRKGYRO' and code == 4
+            if not legacy_ff and not legacy_gyro:
                 self.flow.clear()
             self.restoring = False
             self.message = f'{action} · {ERRORS.get(code, "未知错误")}（{code}）'
@@ -1207,6 +1301,17 @@ class MotorControlModel(QObject):
                     next_action, next_args = self.flow.popleft()
                     self.issue(next_action, next_args)
                     return
+            if legacy_gyro:
+                self.track_gyro_supported = False
+                self.track_gyro_kd_m = None
+                self.message = '板端未提供陀螺阻尼读写接口，沿用默认值'
+                if self.flow:
+                    next_action, next_args = self.flow.popleft()
+                    self.issue(next_action, next_args)
+                    return
+            if action == 'SETTRKGYRO' and code == 4:
+                self.track_gyro_supported = False
+                self.message = '板端未提供陀螺阻尼写入接口'
             if action == 'GETSPEED':
                 self.speed_status = ('当前板端固件不支持读取轮速快照（4）'
                                      if code == 4 else self.message)
@@ -1330,10 +1435,6 @@ class MotorControlModel(QObject):
                 config['encoder'] = self.encoder[:4]
             elif action == 'SETDZ':
                 config['deadzone'] = self.deadzone
-                if self.wizard_state == 'running' and self.wizard_step == 1:
-                    self.wizard_step = 2
-                    self.wizard_message = '步骤 2/4：正在探测左右转向...'
-                    self.flow.append(('PROBETURN', ()))
             elif action == 'SETFF' and self.ff:
                 config['feedforward'] = list(self.ff)
             else:

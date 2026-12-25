@@ -46,14 +46,16 @@ ColumnLayout {
             label: "Kd"
             text: "0.000"
             fieldWidth: 82
+            validator: DoubleValidator { bottom: 0; top: 1; decimals: 3 }
         }
         Item { Layout.fillWidth: true }
         Components.CompactField {
             id: dutyField
             objectName: "advDutyLimitField"
             label: "PWM 上限"
-            text: "600"
+            text: "800"
             fieldWidth: 72
+            validator: IntValidator { bottom: 1; top: 1000 }
         }
     }
 
@@ -64,8 +66,9 @@ ColumnLayout {
             id: speedField
             objectName: "advSpeedLimitField"
             label: "速度上限"
-            text: "120"
+            text: "75"
             fieldWidth: 72
+            validator: IntValidator { bottom: 4; top: 223 }
         }
         Item { Layout.fillWidth: true }
         Components.CompactField {
@@ -74,6 +77,7 @@ ColumnLayout {
             label: "CPR"
             text: "1768"
             fieldWidth: 72
+            validator: IntValidator { bottom: 100; top: 10000 }
         }
     }
 
@@ -86,6 +90,7 @@ ColumnLayout {
             label: "基准"
             text: "40"
             fieldWidth: 64
+            validator: IntValidator { bottom: 10; top: 600 }
         }
         Components.CompactField {
             id: stepDeltaField
@@ -93,6 +98,7 @@ ColumnLayout {
             label: "阶跃"
             text: "160"
             fieldWidth: 64
+            validator: IntValidator { bottom: 40; top: 600 }
         }
         Item { Layout.fillWidth: true }
     }

@@ -21,6 +21,7 @@ DEFAULTS: dict[str, Any] = {
     "trackAdaptive": True,
     "trackMode": 0,
     "cornerAdvanceMm": "70",
+    "trackGyroKd": "0.060",
     "ballTargetCm": "3.0",
     "pendulumAmpCm": "5.0",
     "pendulumKp": "0.08",

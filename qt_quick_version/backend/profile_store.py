@@ -73,6 +73,15 @@ class ProfileStore(QObject):
                 adv = 70
             data["cornerAdvanceMm"] = adv
             data["corner_advance_mm"] = adv
+            raw_gyro = data.get("trackGyroKd", data.get("track_gyro_kd", 0.06))
+            try:
+                gyro_kd = float(raw_gyro)
+            except (TypeError, ValueError):
+                gyro_kd = 0.06
+            if not (0.0 <= gyro_kd <= 1.0):
+                gyro_kd = 0.06
+            data["trackGyroKd"] = f"{gyro_kd:.3f}"
+            data["track_gyro_kd"] = round(gyro_kd, 3)
             return data
         except Exception:
             return {}

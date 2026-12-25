@@ -52,8 +52,12 @@ def test_motor_page_has_full_width_cpr_banner_and_collapsible_tuning_drawer():
     assert "page.summary.hasPlotData" in motor
     assert 'objectName: "tuningAdvancedToggle"' in tuning
     assert "boardDz[1]" in tuning and "boardDz[3]" in tuning
-    assert "120.0" in wizard
-    assert 'text: "120"' in adv
+    assert "75.0" in wizard
+    assert 'text: "75"' in adv
+    assert "pwmPlotAxes" in (QML / "motor" / "MotorChartCanvas.qml").read_text(encoding="utf-8")
+    assert 'objectName: "motorControlMessageBanner"' in motor
+    assert 'objectName: "trackGyroKdInput"' in (QML / "motion" / "MotionTrackTab.qml").read_text(encoding="utf-8")
+    assert 'objectName: "odomDiagnosticText"' in (QML / "motion" / "MotionOverviewBar.qml").read_text(encoding="utf-8")
     assert "function syncFromBoard()" in adv
     assert "String(cprField.text" in adv
     assert "font.family: Theme.Theme.fontCaption" not in wizard

@@ -118,6 +118,7 @@ class MotorModel(QObject):
         self._track_seq = 0
         self.last_move_review = {}
         self._move_session = None
+        self._pending_move_target = None
         self.step_id = None
         self.step_id_models = None
         self.step_id_style_results = {}
@@ -160,6 +161,14 @@ class MotorModel(QObject):
     def note_step_id(self, pid_a) -> None:
         """记录下发阶跃时板端实际生效的共享 PID（仅 A 路共享值有意义）。"""
         self.step_pid_a = list(pid_a) if pid_a else None
+
+    @Slot(int, object)
+    def note_move_command(self, target_mm, target_yaw_deg) -> None:
+        """记录最近一次 MOVE 指令目标，用于 7 字段绝对航向复盘。"""
+        self._pending_move_target = (
+            int(target_mm),
+            None if target_yaw_deg is None else float(target_yaw_deg),
+        )
 
     @Slot(float)
     def confirm_stopped(self, received_at: float) -> None:
@@ -408,6 +417,7 @@ class MotorModel(QObject):
                         distAMm=values[3], distBMm=values[4], yawCdeg=values[5], valid=bool(valid),
                     )
                     if self._move_session is not None and valid:
+                        self._move_session['hasValidImu'] = True
                         dx = values[0] - self._move_session['xMm']
                         dy = values[1] - self._move_session['yMm']
                         yaw0 = math.radians(self._move_session['yawDeg'])
@@ -433,19 +443,28 @@ class MotorModel(QObject):
                     if mode == 1 and state == 1:
                         if self._move_session is None or self._move_session.get('target') != target:
                             odom = self.odometry or {}
+                            base_yaw = odom.get('yawCdeg', 0) / 100.0
+                            if (self._pending_move_target is not None
+                                    and self._pending_move_target[0] == target):
+                                if self._pending_move_target[1] is not None:
+                                    base_yaw = self._pending_move_target[1]
+                                self._pending_move_target = None
                             self._move_session = {
                                 'target': target,
                                 'xMm': odom.get('xMm', 0),
                                 'yMm': odom.get('yMm', 0),
-                                'yawDeg': odom.get('yawCdeg', 0) / 100.0,
+                                'yawDeg': base_yaw,
+                                'hasValidImu': bool(odom.get('valid', False)),
                                 'maxCteMm': 0.0,
                             }
                     elif mode == 1 and state in (2, 3, 4) and self._move_session is not None:
                         odom = self.odometry or {}
                         curr_yaw = odom.get('yawCdeg', 0) / 100.0
                         yaw_err = ((curr_yaw - self._move_session['yawDeg'] + 180.0) % 360.0) - 180.0
+                        imu_valid = bool(self._move_session.get('hasValidImu') and odom.get('valid', False))
                         self.last_move_review = {
                             'valid': True,
+                            'imuValid': imu_valid,
                             'distErrorMm': error,
                             'maxCteMm': round(self._move_session['maxCteMm'], 1),
                             'yawErrorDeg': round(yaw_err, 2),
@@ -820,6 +839,9 @@ class MotorModel(QObject):
                     odomXMm=odometry.get('xMm'), odomYMm=odometry.get('yMm'),
                     odomDistMm=odometry.get('distMm'), odomDistAMm=odometry.get('distAMm'),
                     odomDistBMm=odometry.get('distBMm'),
+                    odomWheelDiffMm=(odometry['distAMm'] - odometry['distBMm']
+                                     if odometry.get('distAMm') is not None and odometry.get('distBMm') is not None
+                                     else None),
                     odomYawDeg=(odometry['yawCdeg'] / 100.0 if odometry else None),
                     motionActive=motion_state == 1,
                     motionMode=motion_mode,

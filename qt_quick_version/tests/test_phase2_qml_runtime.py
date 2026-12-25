@@ -126,4 +126,11 @@ def test_offscreen_main_qml_loads_zero_warnings_and_clicks_work(tmp_path):
         bad = [m for m in messages if any(k in m for k in ("ReferenceError", "TypeError", "Cannot assign", "is not a type"))]
         assert not bad, f"QML runtime errors: {bad}"
     finally:
+        if "win" in locals():
+            win.close()
+        if "engine" in locals():
+            del engine
+        if "sm" in locals():
+            sm.shutdown()
+        app.processEvents()
         qInstallMessageHandler(old_handler)

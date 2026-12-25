@@ -74,7 +74,7 @@ ColumnLayout {
                     objectName: "odometryResetButton"
                     text: "里程计清零"
                     variant: "secondary"
-                    enabled: root.controls.canRunMotion
+                    enabled: root.controls.canEdit
                     onClicked: {
                         root.clearTrajectoryRequested(true)
                         serialModel.motorControl.resetOdometry()
@@ -97,16 +97,10 @@ ColumnLayout {
                 Repeater {
                     model: 8
                     delegate: Rectangle {
-                        id: gCell
-                        required property int index
-                        readonly property int level: root.grayscale.channels[gCell.index]
-                        width: 14
-                        height: 10
-                        radius: 3
-                        color: gCell.level < 0 ? Theme.Theme.raised
-                              : gCell.level === (serialModel.grayscale.activeHigh ? 1 : 0) ? Theme.Theme.accent : "#CBD5E1"
-                        border.width: 1
-                        border.color: Theme.Theme.border
+                        id: gCell; required property int index
+                        readonly property int lv: root.grayscale.channels[gCell.index]
+                        width: 14; height: 10; radius: 3; border.width: 1; border.color: Theme.Theme.border
+                        color: gCell.lv < 0 ? Theme.Theme.raised : gCell.lv === (serialModel.grayscale.activeHigh ? 1 : 0) ? Theme.Theme.accent : "#CBD5E1"
                     }
                 }
                 Text {
@@ -115,6 +109,24 @@ ColumnLayout {
                     font.family: Theme.Theme.fontBody
                     font.pixelSize: Theme.Theme.fontCaption
                 }
+            }
+
+            Text {
+                objectName: "odomDiagnosticText"
+                Layout.fillWidth: true
+                text: {
+                    const a = root.summary.odomDistAMm == null ? "—" : (root.summary.odomDistAMm / 10).toFixed(1)
+                    const b = root.summary.odomDistBMm == null ? "—" : (root.summary.odomDistBMm / 10).toFixed(1)
+                    const d = root.summary.odomWheelDiffMm == null ? "—" : ((root.summary.odomWheelDiffMm >= 0 ? "+" : "") + (root.summary.odomWheelDiffMm / 10).toFixed(1))
+                    const base = "轮里程 A " + a + " / B " + b + " cm · 轮差 " + d + " cm"
+                    if (root.summary.odomFresh && !root.summary.odomValid)
+                        return base + " · IMU 未校准：仅累计里程，X/Y 轨迹暂停"
+                    return base
+                }
+                color: (root.summary.odomFresh && !root.summary.odomValid) ? Theme.Theme.warning : Theme.Theme.secondary
+                font.family: Theme.Theme.fontMono
+                font.pixelSize: Theme.Theme.fontCaption
+                elide: Text.ElideRight
             }
 
             Components.AdvancedToggleSection {
@@ -238,8 +250,10 @@ ColumnLayout {
                             ctx.fillStyle = Theme.Theme.success; ctx.beginPath(); ctx.arc(sx, sy, 3.5, 0, Math.PI * 2); ctx.fill()
                             const last = pts[pts.length - 1]
                             const lx = width / 2 + (last.x - cx) * scale, ly = height / 2 - (last.y - cy) * scale
-                            ctx.strokeStyle = Theme.Theme.text; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(lx, ly, 5, 0, Math.PI * 2); ctx.stroke()
-                            ctx.fillStyle = Theme.Theme.accent; ctx.beginPath(); ctx.arc(lx, ly, 2.8, 0, Math.PI * 2); ctx.fill()
+                            ctx.save(); ctx.translate(lx, ly); ctx.rotate(-(Number(last.yaw) || 0) * Math.PI / 180)
+                            ctx.fillStyle = Theme.Theme.accent; ctx.strokeStyle = Theme.Theme.text; ctx.lineWidth = 1.2
+                            ctx.beginPath(); ctx.moveTo(8, 0); ctx.lineTo(-5, -4.5); ctx.lineTo(-3, 0); ctx.lineTo(-5, 4.5); ctx.closePath()
+                            ctx.fill(); ctx.stroke(); ctx.restore()
                         }
                         const barPx = Math.max(24, Math.min(width - 20, barMm * scale))
                         const bx2 = width - 10, bx1 = bx2 - barPx, by = height - 10

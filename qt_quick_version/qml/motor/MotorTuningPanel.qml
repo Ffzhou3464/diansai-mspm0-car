@@ -44,6 +44,7 @@ ColumnLayout {
             label: "Kp"
             text: "0.800"
             fieldWidth: 96
+            validator: DoubleValidator { bottom: 0; top: 20; decimals: 3 }
         }
         Item { Layout.fillWidth: true }
         Components.CompactField {
@@ -52,6 +53,7 @@ ColumnLayout {
             label: "Ki"
             text: "4.500"
             fieldWidth: 96
+            validator: DoubleValidator { bottom: 0; top: 50; decimals: 3 }
         }
     }
 
@@ -64,6 +66,7 @@ ColumnLayout {
             label: "前馈 A"
             text: "2.80"
             fieldWidth: 82
+            validator: DoubleValidator { bottom: 0.3; top: 8.0; decimals: 2 }
         }
         Item { Layout.fillWidth: true }
         Components.CompactField {
@@ -72,6 +75,7 @@ ColumnLayout {
             label: "前馈 B"
             text: "2.80"
             fieldWidth: 82
+            validator: DoubleValidator { bottom: 0.3; top: 8.0; decimals: 2 }
         }
     }
 
@@ -84,6 +88,7 @@ ColumnLayout {
             label: "死区 A"
             text: "50"
             fieldWidth: 82
+            validator: IntValidator { bottom: 0; top: 999 }
         }
         Item { Layout.fillWidth: true }
         Components.CompactField {
@@ -92,6 +97,7 @@ ColumnLayout {
             label: "死区 B"
             text: "50"
             fieldWidth: 82
+            validator: IntValidator { bottom: 0; top: 999 }
         }
     }
 
@@ -111,8 +117,8 @@ ColumnLayout {
                 Number(kpField.text || 0.8),
                 Number(kiField.text || 4.5),
                 Number(advancedSection.kdValue || 0.0),
-                Number(advancedSection.dutyLimitValue || 600),
-                Number(advancedSection.speedLimitValue || 120),
+                Number(advancedSection.dutyLimitValue || 800),
+                Number(advancedSection.speedLimitValue || 75),
                 Number(ffAField.text || 2.8),
                 Number(ffBField.text || 2.8),
                 dzA, dzARev, dzB, dzBRev

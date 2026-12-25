@@ -372,6 +372,54 @@ static void test_internal_steps_do_not_refresh_host_timeout(void)
     Motor_SpeedStop();
 }
 
+static void test_deceleration_to_pivot_does_not_snap_inner_wheel(void)
+{
+    start_run(60.0f, 60.0f, 0.0f, 3);
+    Motor_SpeedSetHeadingHoldEnabled(false);
+    MotorSpeedSample sample = {0};
+    for (unsigned i = 0U; i < 50U; ++i) sample = update(0.0f, true, 3);
+    assert(sample.running && sample.reference_b_rpm >= 59.0f && sample.duty_b > 0);
+    assert(Motor_SpeedSetTargets(0.0f, 0.0f));
+    Motor_SpeedSetSteerDiff(15.0f);
+    for (unsigned i = 0U; i < 12U; ++i) {
+        sample = update(0.0f, true, 3);
+        assert(sample.running && sample.duty_b > 0);
+    }
+    Motor_SpeedStop();
+}
+
+static void test_speed_pid_filtered_derivative_attenuates_ripple(void)
+{
+    Motor_SpeedStop();
+    MotorSpeedConfig d_cfg = config;
+    d_cfg.pid.kp = 0.0f;
+    d_cfg.pid.ki = 0.001f;
+    d_cfg.pid.kd = 0.04f;
+    now_us += ENCODER_SPEED_PERIOD_US;
+    encoder_status = ENCODER_SPEED_READY;
+    encoder_delta = 0;
+    assert(Motor_SpeedInit(&d_cfg, now_us));
+    MotorSpeedSample sample = {0};
+    now_us += ENCODER_SPEED_PERIOD_US;
+    assert(Motor_SpeedUpdate(now_us, &sample));
+    Motor_SpeedSetHeading(0.0f, 0.0f, now_us, 7U, true);
+    assert(Motor_SpeedSetTargets(40.0f, 40.0f));
+    assert(Motor_SpeedStart(now_us));
+    Motor_SpeedSetHeadingHoldEnabled(false);
+    last_keepalive_us = now_us;
+
+    int32_t min_duty = 10000, max_duty = -10000;
+    for (unsigned i = 0U; i < 60U; ++i) {
+        sample = update(0.0f, true, (i & 1U) ? 7 : 6);
+        if (i >= 40U) {
+            if (sample.duty_a < min_duty) min_duty = sample.duty_a;
+            if (sample.duty_a > max_duty) max_duty = sample.duty_a;
+        }
+    }
+    assert(sample.running && (max_duty - min_duty) <= 13);
+    Motor_SpeedStop();
+}
+
 int main(void)
 {
     assert(Motor_Init(NULL));
@@ -386,6 +434,8 @@ int main(void)
     test_steering_respects_requested_direction_and_speed_limit();
     test_steering_reversal_slews_through_zero();
     test_inner_wheel_pwm_fall_rate();
+    test_deceleration_to_pivot_does_not_snap_inner_wheel();
+    test_speed_pid_filtered_derivative_attenuates_ripple();
     test_internal_steps_do_not_refresh_host_timeout();
     puts("motor heading tests passed");
     return 0;

@@ -122,7 +122,7 @@ ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
             plotSource: serialModel.motor
-            plotData: serialModel.motor.plotAxes
+            plotData: serialModel.motor.pwmPlotAxes
             axisLabel: "时间 / s     ·     PWM / ‰"
             pwmPlot: true
             externalPlot: true
