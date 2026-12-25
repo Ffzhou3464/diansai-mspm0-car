@@ -89,7 +89,7 @@ def test_imc_styles_are_monotonic_and_shared_gain_is_conservative():
     assert result['ki'] == round(min(result['ki_a'], result['ki_b']), 3)
     assert result['kd'] == 0.0
     assert result['applicable'] is False
-    assert '差异' in result['reject_reason_text'] and '20%' in result['reject_reason_text']
+    assert '差异' in result['reject_reason_text'] and '25%' in result['reject_reason_text']
     assert result['lambda_a'] == pytest.approx(max(0.08, 2.0 * model_a.L, 0.25 * model_a.tau))
     assert result['lambda_b'] == pytest.approx(max(0.08, 2.0 * model_b.L, 0.25 * model_b.tau))
     assert result['method'] == 'SIMC'
@@ -323,20 +323,33 @@ def test_hard_quality_gates_reject_bad_models():
     r = compute_imc_pi(bad_rmse, good_b)
     assert not r['applicable'] and 'RMSE' in r['reject_reason_text']
 
-    # 未覆盖 20~40 cm/s
-    bad_cov = FopdtModel(**dict(base, y0_cm_s=10.0, y_inf_cm_s=30.0))
+    # 未覆盖 15~28 cm/s
+    bad_cov = FopdtModel(**dict(base, y0_cm_s=10.0, y_inf_cm_s=24.0))
     r = compute_imc_pi(bad_cov, good_b)
-    assert not r['applicable'] and '20~40' in r['reject_reason_text']
+    assert not r['applicable'] and '15~28' in r['reject_reason_text']
 
-    # 响应段样本 < 50
-    bad_cnt = FopdtModel(**dict(base, sample_count=40))
-    r = compute_imc_pi(bad_cnt, good_b)
+    # 20 ms 周期约 40 个样本可以通过（sample_count >= 35, max_gap_s <= 0.055）
+    ok_20ms = FopdtModel(**dict(base, sample_count=40, max_gap_s=0.02, y0_cm_s=10.0, y_inf_cm_s=32.0))
+    r = compute_imc_pi(ok_20ms, FopdtModel(**dict(base, channel='b', sample_count=40, max_gap_s=0.02, y0_cm_s=10.0, y_inf_cm_s=32.0)))
+    assert r['applicable'] is True and '未达 40' in r['warning']
+
+    # sample_count == 0 或 < 35 均拒收
+    bad_cnt0 = FopdtModel(**dict(base, sample_count=0))
+    r = compute_imc_pi(bad_cnt0, good_b)
     assert not r['applicable'] and '样本' in r['reject_reason_text']
 
-    # 最大时间间隙 > 30 ms
-    bad_gap = FopdtModel(**dict(base, max_gap_s=0.045))
+    # 最大时间间隙 > 55 ms
+    bad_gap = FopdtModel(**dict(base, max_gap_s=0.060))
     r = compute_imc_pi(bad_gap, good_b)
     assert not r['applicable'] and '间隙' in r['reject_reason_text']
+
+    # 物理门禁：tau / L / 左右 tau 比
+    bad_tau = FopdtModel(**dict(base, tau=0.01))
+    assert not compute_imc_pi(bad_tau, good_b)['applicable']
+    bad_L = FopdtModel(**dict(base, L=0.15))
+    assert not compute_imc_pi(bad_L, good_b)['applicable']
+    bad_tau_ratio = FopdtModel(**dict(base, tau=0.70))
+    assert not compute_imc_pi(bad_tau_ratio, good_b)['applicable']
 
 
 def test_coulomb_intercept_and_ratio():
@@ -344,3 +357,28 @@ def test_coulomb_intercept_and_ratio():
     model = identify_fopdt(samples, 0xFFFF0000, low, high, 'a', deadzone_permille=80)
     assert 0.0 <= model.coulomb <= 0.9 * 80.0
     assert 0.0 <= model.coulomb_ratio <= 0.9
+
+
+def test_motor_model_caches_fit_signature_on_duplicate_data(monkeypatch):
+    import models.motor_model as mm
+    calls = {'n': 0}
+    orig = mm.identify_fopdt
+    def wrapped(*args, **kwargs):
+        calls['n'] += 1
+        return orig(*args, **kwargs)
+    monkeypatch.setattr(mm, 'identify_fopdt', wrapped)
+
+    step_t_us = 0xFFFF0000
+    samples, _, _ = synthetic_open_loop_samples(step_t_us)
+    motor = MotorModel()
+    motor.feed(b'MSID,1,1,1,0,100,260,100,260,0\n')
+    payload = bytearray()
+    for s in samples:
+        payload.extend(mpid_line(s['seq'], s['t_us'], s['filtered_a'], s['filtered_b'], s['run']))
+    motor.feed(bytes(payload))
+    motor.feed(b'MSID,1,2,2,0,100,260,100,260,4294901760\n')
+    first_calls = calls['n']
+    assert first_calls == 2
+    # 再次触发同数据 _try_identify_step 不应重复调用 LM 拟合
+    motor._try_identify_step()
+    assert calls['n'] == first_calls

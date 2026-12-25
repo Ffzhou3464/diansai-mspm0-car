@@ -1033,3 +1033,24 @@ def test_apply_all_rejects_ff_out_of_range_and_non_editable(tmp_path):
     motor.applyAllAndSave(0.8, 4.5, 0.0, 600, 40.0, 2.8, 2.8)
     assert motor.wizardState == 'failed' and '不可编辑' in motor.wizardMessage
     assert motor.pending is None
+
+
+def test_wizard_step2_and_step4_timeouts_stop_and_fail(tmp_path):
+    import time as _time
+    _, motor = ready_link(tmp_path)
+    motor.wizard_state = 'running'
+    motor.wizard_step = 2
+    motor._wizard_step_started_at = _time.monotonic() - 11.0
+    motor.tick()
+    assert motor.wizardState == 'failed' and 'PROBETURN' in motor.wizardMessage
+    assert motor.pending is not None and motor.pending[1] == 'STOP'
+
+    motor.pending = None
+    motor.wizard_state = 'running'
+    motor.wizard_step = 4
+    motor.issue('GETSTORE')
+    rid, action, started = motor.pending
+    motor.pending = (rid, action, started - 1.0)
+    motor.tick()
+    assert motor.wizardState == 'failed' and 'GETSTORE' in motor.wizardMessage
+    assert motor.pending is not None and motor.pending[1] == 'STOP'

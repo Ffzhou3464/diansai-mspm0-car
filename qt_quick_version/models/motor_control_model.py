@@ -127,6 +127,8 @@ class MotorControlModel(QObject):
         self._wizard_seen_active = False
         self._apply_verify_expected = {}
         self._apply_awaiting_getstore = False
+        self.h24_status = '待机'
+        self.h24_receipt = ''
 
     def key(self, field):
         return self.port.encode('utf8').hex() + '/' + field
@@ -763,6 +765,35 @@ class MotorControlModel(QObject):
         self._enqueue_or_issue('BALLANG', (ang,))
 
     @Property(str, notify=changed)
+    def h24Status(self):
+        return self.h24_status
+
+    @Property(str, notify=changed)
+    def h24Receipt(self):
+        return self.h24_receipt
+
+    @Slot(int, int)
+    def startH24(self, task_id, speed_cms=32):
+        if not self.connected:
+            self.h24_status = '未连接串口'
+            self.changed.emit()
+            return
+        try:
+            task = int(task_id)
+            speed = int(speed_cms)
+            if not (1 <= task <= 4 and 15 <= speed <= 45):
+                raise ValueError('range')
+        except (TypeError, ValueError):
+            self.h24_status = '参数无效：任务 1~4，速度 15~45 cm/s'
+            self.bad_input(self.h24_status)
+            return
+        cmd = f'H24,{task},{speed}\n'
+        self.h24_status = f'已发送任务 {task}（{speed} cm/s）'
+        self.h24_receipt = cmd.strip()
+        self.worker.request_motor(cmd.encode('ascii'), False)
+        self.changed.emit()
+
+    @Property(str, notify=changed)
     def wizardState(self):
         return self.wizard_state
 
@@ -1295,10 +1326,12 @@ class MotorControlModel(QObject):
             self.changed.emit()
             return
         if self.wizard_state == 'running' and self._wizard_step_started_at > 0.0:
-            step_timeout = 25.0 if self.wizard_step == 1 else (6.0 if self.wizard_step == 3 else 0.0)
+            step_timeout = (25.0 if self.wizard_step == 1
+                            else (10.0 if self.wizard_step == 2
+                                  else (6.0 if self.wizard_step == 3 else 0.0)))
             if step_timeout > 0.0 and now - self._wizard_step_started_at >= step_timeout:
                 failed_step = self.wizard_step
-                step_name = 'PROBEDZ' if failed_step == 1 else 'STEPID'
+                step_name = 'PROBEDZ' if failed_step == 1 else ('PROBETURN' if failed_step == 2 else 'STEPID')
                 self._wizard_cmd_action = ''
                 self._wizard_cmd_sent_at = 0.0
                 self._wizard_step_started_at = 0.0
@@ -1338,6 +1371,12 @@ class MotorControlModel(QObject):
                 if self.save_attempt:
                     self.save_status = '保存结果未知，请重新查询板端配置'
                 self.message = 'GETSTORE 查询超时'
+                if self.wizard_state == 'running' and self.wizard_step == 4:
+                    self._apply_awaiting_getstore = False
+                    self._apply_verify_expected.clear()
+                    self.stop()
+                    self.wizard_state = 'failed'
+                    self.wizard_message = '步骤 4/4 超时 (GETSTORE)，已发送 STOP'
                 self.changed.emit()
                 return
             if action == 'GETSPEED':
@@ -1394,6 +1433,11 @@ class MotorControlModel(QObject):
             return
         if line.startswith('BOOT IMU_CAL_V1'):
             self.link(True, self.port)
+            return
+        if line.startswith(('H24,', 'H24 ')):
+            self.h24_receipt = line.strip()
+            self.h24_status = '运行回执：' + line.strip()
+            self.changed.emit()
             return
         fields = line.split(',')
         if len(fields) < 6 or fields[:2] != ['MCTL', '1'] or not self.pending:
@@ -1481,9 +1525,14 @@ class MotorControlModel(QObject):
             self.restoring = False
             self.message = f'{action} · {ERRORS.get(code, "未知错误")}（{code}）'
             if self.wizard_state == 'running' and action in (
-                'PROBEDZ', 'SETDZ', 'PROBETURN', 'STEPID', 'SETPID', 'SETFF', 'SAVE'
+                'PROBEDZ', 'SETDZ', 'PROBETURN', 'STEPID', 'SETPID', 'SETFF', 'SAVE',
+                'GETSTORE', 'TARGET'
             ):
                 self._wizard_cmd_action = ''
+                self._apply_awaiting_getstore = False
+                self._apply_verify_expected.clear()
+                if self.wizard_step == 4 and action in ('GETSTORE', 'TARGET'):
+                    self.stop()
                 self.wizard_state = 'failed'
                 self.wizard_message = f'步骤 {self.wizard_step}/4 失败：{self.message}'
             if legacy_ff:

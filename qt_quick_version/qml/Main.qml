@@ -33,7 +33,7 @@ ApplicationWindow {
     property int currentTab: 0
     property bool forceCloseApproved: false
     property string toastMessage: ""
-    readonly property var navItems: ["电机与标定", "运动与循迹", "姿态与校准", "串口与传感", "26电赛H题", "自定义指令"]
+    readonly property var navItems: ["电机与标定", "运动与循迹", "姿态与校准", "串口与传感", "26电赛H题", "自定义指令", "24电赛"]
 
     function showToast(msg) { if (!msg) return; toastMessage = msg; toastTimer.restart() }
     Timer { id: toastTimer; interval: 3000; onTriggered: root.toastMessage = "" }
@@ -230,6 +230,10 @@ ApplicationWindow {
                 }
                 CustomCommandPage {
                     id: customCommandPage
+                    onToastRequested: function(msg) { root.showToast(msg) }
+                }
+                H24Page {
+                    id: h24Page
                     onToastRequested: function(msg) { root.showToast(msg) }
                 }
             }

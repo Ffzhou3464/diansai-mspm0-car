@@ -125,6 +125,7 @@ class MotorModel(QObject):
         self.step_id_style_results = {}
         self.step_id_analysis_error = ''
         self.step_id_analysis_final = False
+        self._step_id_fit_sig = None
         self.pid_tune_style = 'balanced'
         self._closed_loop_samples = {channel: deque(maxlen=2000) for channel in ('a', 'b')}
         self._closed_loop_targets = {'a': None, 'b': None}
@@ -159,6 +160,7 @@ class MotorModel(QObject):
         self.step_id_style_results = {}
         self.step_id_analysis_error = ''
         self.step_id_analysis_final = False
+        self._step_id_fit_sig = None
         self.closed_loop_history.clear()
         self.step_pid_a = None
         self.changed.emit()
@@ -173,6 +175,7 @@ class MotorModel(QObject):
         self.step_id_style_results = {}
         self.step_id_analysis_error = ''
         self.step_id_analysis_final = False
+        self._step_id_fit_sig = None
         self.changed.emit()
 
     @Slot('QVariantList')
@@ -214,6 +217,7 @@ class MotorModel(QObject):
         self.step_id_style_results = {}
         self.step_id_analysis_error = ''
         self.step_id_analysis_final = False
+        self._step_id_fit_sig = None
         for channel in ('a', 'b'):
             self._closed_loop_samples[channel].clear()
             self._closed_loop_targets[channel] = None
@@ -232,6 +236,10 @@ class MotorModel(QObject):
         relative_us = (last['t_us'] - self.step_id['step_t_us']) & MASK
         if relative_us >= HALF or relative_us < 500000:
             return
+        fit_sig = (len(self.session_rows), last['t_us'], self.step_id['step_t_us'])
+        if getattr(self, '_step_id_fit_sig', None) == fit_sig:
+            return
+        self._step_id_fit_sig = fit_sig
 
         try:
             samples = tuple(self.session_rows)
@@ -729,7 +737,7 @@ class MotorModel(QObject):
         if self.step_id_models:
             model_text = '\n'.join(
                 (f"{channel.upper()}：K {model['K']:.4f} RPM/‰ · Kv {model.get('kv', 0.0):.3f} "
-                 f"· 摩擦截距 {model.get('coulomb', 0.0):.1f}‰ ({model.get('coulomb_ratio', 0.0) * 100:.0f}%) "
+                 f"· 摩擦截距 {model.get('coulomb', 0.0):.1f}‰ ({model.get('coulomb_ratio', 0.0) * 100:.0f}%，仅诊断参考/未下发) "
                  f"· τ {model['tau']:.3f} s · L {model['L']:.3f} s · R² {model.get('r2', 0.0):.3f} "
                  f"· RMSE {model.get('rmse', 0.0):.2f} RPM · "
                  f"实测 {model.get('y0_cm_s', 0.0):.1f}~{model.get('y_inf_cm_s', 0.0):.1f} cm/s")

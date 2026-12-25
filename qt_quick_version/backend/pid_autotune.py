@@ -344,6 +344,7 @@ def compute_imc_pi(model_a, model_b, style='balanced'):
         values[f'ki_{channel}'] = kp / ti
 
     reject_reasons = []
+    coverage_notes = []
     for label, model in (('左轮', model_a), ('右轮', model_b)):
         if model.r2 < 0.90:
             reject_reasons.append(f'{label} R²={model.r2:.3f} < 0.90')
@@ -354,17 +355,28 @@ def compute_imc_pi(model_a, model_b, style='balanced'):
         low_cm = min(model.y0_cm_s, model.y_inf_cm_s)
         high_cm = max(model.y0_cm_s, model.y_inf_cm_s)
         if model.y0_cm_s != 0.0 or model.y_inf_cm_s != 0.0:
-            if low_cm > 20.0 or high_cm < 40.0:
-                reject_reasons.append(f'{label} 未覆盖 20~40 cm/s（实测 {low_cm:.1f}~{high_cm:.1f} cm/s）')
-        if 0 < model.sample_count < 50:
-            reject_reasons.append(f'{label} 响应段样本 {model.sample_count} < 50')
-        if model.max_gap_s > 0.030:
-            reject_reasons.append(f'{label} 最大时间间隙 {model.max_gap_s * 1000.0:.1f} ms > 30 ms')
+            if low_cm > 15.0 or high_cm < 28.0:
+                reject_reasons.append(f'{label} 未覆盖 15~28 cm/s（实测 {low_cm:.1f}~{high_cm:.1f} cm/s）')
+            elif high_cm < 40.0:
+                coverage_notes.append(f'{label} 未达 40 cm/s（实测 {low_cm:.1f}~{high_cm:.1f} cm/s）')
+        if model.sample_count < 35:
+            reject_reasons.append(f'{label} 响应段样本 {model.sample_count} < 35')
+        if model.max_gap_s > 0.055:
+            reject_reasons.append(f'{label} 最大时间间隙 {model.max_gap_s * 1000.0:.1f} ms > 55 ms')
+        if not (0.015 <= model.tau <= 0.8):
+            reject_reasons.append(f'{label} τ={model.tau:.3f} s 超出 [0.015, 0.8] s')
+        if not (0.0 <= model.L <= 0.12):
+            reject_reasons.append(f'{label} L={model.L:.3f} s 超出 [0.0, 0.12] s')
+
+    tau_min = min(model_a.tau, model_b.tau)
+    tau_max = max(model_a.tau, model_b.tau)
+    if tau_min > 0.0 and tau_max / tau_min > 2.5:
+        reject_reasons.append(f'左右轮 τ 比值 {tau_max / tau_min:.2f} > 2.5')
 
     mean_gain = (model_a.K + model_b.K) / 2.0
     k_diff_ratio = abs(model_a.K - model_b.K) / mean_gain
-    if k_diff_ratio > 0.20:
-        reject_reasons.append(f'左右轮 K 差异 {k_diff_ratio * 100.0:.1f}% > 20%')
+    if k_diff_ratio > 0.25:
+        reject_reasons.append(f'左右轮 K 差异 {k_diff_ratio * 100.0:.1f}% > 25%')
     raw_kp = min(values['kp_a'], values['kp_b'])
     max_ti = max(values['ti_a'], values['ti_b'])
     raw_ki = raw_kp / max_ti
@@ -372,7 +384,8 @@ def compute_imc_pi(model_a, model_b, style='balanced'):
         reject_reasons.append('Kp 触及限幅 20.0')
     if raw_ki >= 50.0:
         reject_reasons.append('Ki 触及限幅 50.0')
-    warning = '；'.join(reject_reasons) + '。' if reject_reasons else ''
+    warn_parts = list(reject_reasons) + coverage_notes
+    warning = '；'.join(warn_parts) + '。' if warn_parts else ''
     values.update(
         style=style,
         method='SIMC',
@@ -496,7 +509,7 @@ def evaluate_closed_loop_step(samples, target_rpm, channel):
     )
     advice_items = []
     if overshoot > 15.0:
-        advice_items.append('超调超过 15%，建议降低 Kp 或切换更保守整定档位')
+        advice_items.append('超调超过 15%，建议降低 Kp 或适当增大积分时间')
     if net_rise > 0.35 and overshoot < 3.0:
         advice_items.append('净上升偏慢且无超调，建议适当提高 Kp')
     if steady_cm_s is not None and abs(steady_cm_s) > 0.8 and net_settling is None:

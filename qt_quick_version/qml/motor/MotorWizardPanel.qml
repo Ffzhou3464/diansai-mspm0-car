@@ -68,21 +68,15 @@ ColumnLayout {
             variant: "primary"
             text: {
                 if (serialModel.motorControl.wizardState === "paused") return "继续辨识"
-                if (serialModel.motorControl.wizardState === "done" && root.summary.pidTuneReady) return "应用并保存"
+                if (serialModel.motorControl.wizardState === "done" && root.summary.pidTuneReady)
+                    return Boolean(root.summary.pidTuneApplicable) ? "应用并保存" : "重新标定"
                 return "开始标定"
             }
-            enabled: {
-                if (!root.controls.canEdit || serialModel.motorControl.wizardState === "running")
-                    return false
-                if (serialModel.motorControl.wizardState === "done" && root.summary.pidTuneReady)
-                    return Boolean(root.summary.pidTuneApplicable)
-                return true
-            }
+            enabled: root.controls.canEdit && serialModel.motorControl.wizardState !== "running"
             onClicked: {
                 if (serialModel.motorControl.wizardState === "paused") {
                     serialModel.motorControl.continueCalibrationWizard()
-                } else if (serialModel.motorControl.wizardState === "done" && root.summary.pidTuneReady) {
-                    if (!root.summary.pidTuneApplicable) return
+                } else if (serialModel.motorControl.wizardState === "done" && root.summary.pidTuneReady && Boolean(root.summary.pidTuneApplicable)) {
                     const rec = root.summary.pidTuneRecommendation
                     const models = root.summary.stepIdModels || {}
                     const mA = models.a || {}
@@ -143,7 +137,7 @@ ColumnLayout {
                     return mA && mA.r2 !== undefined
                         ? ("左轮 R²=" + Number(mA.r2).toFixed(3) + "  Kv=" + Number(mA.kv).toFixed(2)
                            + "  摩擦=" + Number(mA.coulomb || 0).toFixed(1) + "‰ ("
-                           + Math.round(Number(mA.coulomb_ratio || 0) * 100) + "%)")
+                           + Math.round(Number(mA.coulomb_ratio || 0) * 100) + "% 仅诊断参考/未下发)")
                         : "左轮：等待辨识"
                 }
                 color: Theme.Theme.text
@@ -157,7 +151,7 @@ ColumnLayout {
                     return mB && mB.r2 !== undefined
                         ? ("右轮 R²=" + Number(mB.r2).toFixed(3) + "  Kv=" + Number(mB.kv).toFixed(2)
                            + "  摩擦=" + Number(mB.coulomb || 0).toFixed(1) + "‰ ("
-                           + Math.round(Number(mB.coulomb_ratio || 0) * 100) + "%)")
+                           + Math.round(Number(mB.coulomb_ratio || 0) * 100) + "% 仅诊断参考/未下发)")
                         : "右轮：等待辨识"
                 }
                 color: Theme.Theme.text
@@ -175,6 +169,15 @@ ColumnLayout {
                 font.family: Theme.Theme.fontMono
                 font.pixelSize: Theme.Theme.fontCaption
                 font.weight: Font.DemiBold
+            }
+            Text {
+                visible: (root.summary.stepIdResultText || "").length > 0 && !root.summary.pidTuneReady
+                text: root.summary.stepIdResultText || ""
+                color: Theme.Theme.error
+                font.family: Theme.Theme.fontBody
+                font.pixelSize: Theme.Theme.fontCaption
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
             }
             Text {
                 visible: root.summary.pidTuneReady && !root.summary.pidTuneApplicable && (root.summary.pidTuneRejectText || "").length > 0
