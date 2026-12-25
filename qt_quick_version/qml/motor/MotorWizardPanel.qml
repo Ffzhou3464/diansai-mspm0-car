@@ -8,7 +8,6 @@ ColumnLayout {
     id: root
     property var summary: serialModel.motor.summary
     property var controls: serialModel.motorControl.view
-    property string selectedStyle: "balanced"
 
     spacing: Theme.Theme.spaceSm
 
@@ -72,21 +71,28 @@ ColumnLayout {
                 if (serialModel.motorControl.wizardState === "done" && root.summary.pidTuneReady) return "应用并保存"
                 return "开始标定"
             }
-            enabled: root.controls.canEdit && serialModel.motorControl.wizardState !== "running"
+            enabled: {
+                if (!root.controls.canEdit || serialModel.motorControl.wizardState === "running")
+                    return false
+                if (serialModel.motorControl.wizardState === "done" && root.summary.pidTuneReady)
+                    return Boolean(root.summary.pidTuneApplicable)
+                return true
+            }
             onClicked: {
                 if (serialModel.motorControl.wizardState === "paused") {
                     serialModel.motorControl.continueCalibrationWizard()
                 } else if (serialModel.motorControl.wizardState === "done" && root.summary.pidTuneReady) {
+                    if (!root.summary.pidTuneApplicable) return
                     const rec = root.summary.pidTuneRecommendation
                     const models = root.summary.stepIdModels || {}
                     const mA = models.a || {}
                     const mB = models.b || {}
-                    const ffA = mA.kv > 0 ? Math.min(8.0, Math.max(0.3, Number(mA.kv))) : 2.8
-                    const ffB = mB.kv > 0 ? Math.min(8.0, Math.max(0.3, Number(mB.kv))) : 2.8
+                    const ffA = mA.kv > 0 ? Number(mA.kv) : 2.8
+                    const ffB = mB.kv > 0 ? Number(mB.kv) : 2.8
                     const boardPid = root.controls.pid || []
                     const dutyLim = boardPid.length >= 4 && Number(boardPid[3]) > 0 ? Number(boardPid[3]) : 800.0
                     const speedLim = boardPid.length >= 5 && Number(boardPid[4]) > 0
-                        ? Math.round((Number(boardPid[4]) / 100.0) * (Math.PI * 65.0 / 600.0))
+                        ? (Number(boardPid[4]) / 100.0) * (Math.PI * 65.0 / 600.0)
                         : 75.0
                     serialModel.motorControl.applyAllAndSave(
                         Number(rec.kp), Number(rec.ki), Number(rec.kd),
@@ -135,7 +141,9 @@ ColumnLayout {
                     const models = root.summary.stepIdModels || {}
                     const mA = models.a
                     return mA && mA.r2 !== undefined
-                        ? ("左轮 R²=" + Number(mA.r2).toFixed(3) + "  Kv=" + Number(mA.kv).toFixed(2))
+                        ? ("左轮 R²=" + Number(mA.r2).toFixed(3) + "  Kv=" + Number(mA.kv).toFixed(2)
+                           + "  摩擦=" + Number(mA.coulomb || 0).toFixed(1) + "‰ ("
+                           + Math.round(Number(mA.coulomb_ratio || 0) * 100) + "%)")
                         : "左轮：等待辨识"
                 }
                 color: Theme.Theme.text
@@ -147,7 +155,9 @@ ColumnLayout {
                     const models = root.summary.stepIdModels || {}
                     const mB = models.b
                     return mB && mB.r2 !== undefined
-                        ? ("右轮 R²=" + Number(mB.r2).toFixed(3) + "  Kv=" + Number(mB.kv).toFixed(2))
+                        ? ("右轮 R²=" + Number(mB.r2).toFixed(3) + "  Kv=" + Number(mB.kv).toFixed(2)
+                           + "  摩擦=" + Number(mB.coulomb || 0).toFixed(1) + "‰ ("
+                           + Math.round(Number(mB.coulomb_ratio || 0) * 100) + "%)")
                         : "右轮：等待辨识"
                 }
                 color: Theme.Theme.text
@@ -158,7 +168,7 @@ ColumnLayout {
                 text: {
                     const rec = root.summary.pidTuneRecommendation
                     return root.summary.pidTuneReady && rec
-                        ? ("推荐 Kp=" + Number(rec.kp).toFixed(3) + "  Ki=" + Number(rec.ki).toFixed(3))
+                        ? ("均衡推荐 Kp=" + Number(rec.kp).toFixed(3) + "  Ki=" + Number(rec.ki).toFixed(3))
                         : "推荐 PID：--"
                 }
                 color: Theme.Theme.accent
@@ -166,19 +176,14 @@ ColumnLayout {
                 font.pixelSize: Theme.Theme.fontCaption
                 font.weight: Font.DemiBold
             }
-        }
-    }
-
-    Components.SegmentedControl {
-        objectName: "wizardStyleSegment"
-        Layout.fillWidth: true
-        items: ["保守", "均衡", "灵敏"]
-        currentIndex: 1
-        onSelected: function(idx) {
-            const styles = ["conservative", "balanced", "aggressive"]
-            root.selectedStyle = styles[idx]
-            if (serialModel.motor.setPidTuneStyle) {
-                serialModel.motor.setPidTuneStyle(root.selectedStyle)
+            Text {
+                visible: root.summary.pidTuneReady && !root.summary.pidTuneApplicable && (root.summary.pidTuneRejectText || "").length > 0
+                text: "不可应用：" + (root.summary.pidTuneRejectText || "")
+                color: Theme.Theme.error
+                font.family: Theme.Theme.fontBody
+                font.pixelSize: Theme.Theme.fontCaption
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
             }
         }
     }

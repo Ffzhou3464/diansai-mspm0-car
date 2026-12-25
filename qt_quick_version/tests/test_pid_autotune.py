@@ -77,40 +77,38 @@ def test_identify_fopdt_rejects_insufficient_response_and_wrong_channels():
 
 
 def test_imc_styles_are_monotonic_and_shared_gain_is_conservative():
-    model_a = FopdtModel('a', 0.08, 0.25, 0.08, 20.0, 32.8, 100, 260)
-    model_b = FopdtModel('b', 0.12, 0.30, 0.10, 18.0, 37.2, 100, 260)
-    results = {style: compute_imc_pi(model_a, model_b, style)
-               for style in ('conservative', 'balanced', 'aggressive')}
+    model_a = FopdtModel('a', 0.08, 0.25, 0.08, 20.0, 32.8, 100, 260, r2=0.98, rmse=0.5, y0_cm_s=15.0, y_inf_cm_s=45.0, sample_count=80)
+    model_b = FopdtModel('b', 0.12, 0.30, 0.10, 18.0, 37.2, 100, 260, r2=0.98, rmse=0.5, y0_cm_s=15.0, y_inf_cm_s=45.0, sample_count=80)
+    with pytest.raises(ValueError, match='balanced'):
+        compute_imc_pi(model_a, model_b, 'conservative')
+    with pytest.raises(ValueError, match='balanced'):
+        compute_imc_pi(model_a, model_b, 'aggressive')
 
-    assert results['conservative']['kp'] < results['balanced']['kp'] < results['aggressive']['kp']
-    assert results['conservative']['ki'] < results['balanced']['ki'] < results['aggressive']['ki']
-    for result in results.values():
-        assert result['kp'] == round(min(result['kp_a'], result['kp_b']), 3)
-        assert result['ki'] == round(min(result['ki_a'], result['ki_b']), 3)
-        assert result['kd'] == 0.0
-        assert '差异超过 25%' in result['warning']
-    assert results['balanced']['lambda_a'] == pytest.approx(max(2.0 * model_a.L, 0.25 * model_a.tau))
-    assert results['balanced']['method'] == 'SIMC'
+    result = compute_imc_pi(model_a, model_b, 'balanced')
+    assert result['kp'] == round(min(result['kp_a'], result['kp_b']), 3)
+    assert result['ki'] == round(min(result['ki_a'], result['ki_b']), 3)
+    assert result['kd'] == 0.0
+    assert result['applicable'] is False
+    assert '差异' in result['reject_reason_text'] and '20%' in result['reject_reason_text']
+    assert result['lambda_a'] == pytest.approx(max(0.08, 2.0 * model_a.L, 0.25 * model_a.tau))
+    assert result['lambda_b'] == pytest.approx(max(0.08, 2.0 * model_b.L, 0.25 * model_b.tau))
+    assert result['method'] == 'SIMC'
+    assert result['ti_a'] == pytest.approx(max(0.12, min(model_a.tau, 4.0 * (result['lambda_a'] + model_a.L))))
 
-    # 当 tau 相对 L 较大时，SIMC 积分时间应由 4*(lam+L) 主导而非退化为 tau
-    lag_dominant = FopdtModel('a', 0.08, 0.60, 0.02, 20.0, 32.8, 100, 260)
-    lag_b = FopdtModel('b', 0.08, 0.60, 0.02, 20.0, 32.8, 100, 260)
-    simc_lag = compute_imc_pi(lag_dominant, lag_b, 'aggressive')
-    assert simc_lag['ti_a'] < lag_dominant.tau
-    assert simc_lag['ti_mode'] == '4(lam+L)'
-    assert results['balanced']['lambda_b'] == pytest.approx(max(2.0 * model_b.L, 0.25 * model_b.tau))
-    assert results['conservative']['lambda_a'] == pytest.approx(max(4.0 * model_a.L, 0.5 * model_a.tau))
-    assert results['conservative']['lambda_b'] == pytest.approx(max(4.0 * model_b.L, 0.5 * model_b.tau))
-    assert results['balanced']['ti_a'] == pytest.approx(min(model_a.tau, 4.0 * (
-        results['balanced']['lambda_a'] + model_a.L)))
+    lag_dominant = FopdtModel('a', 0.20, 0.60, 0.02, 20.0, 52.0, 100, 260, r2=0.98, rmse=0.5, y0_cm_s=15.0, y_inf_cm_s=45.0, sample_count=80)
+    lag_b = FopdtModel('b', 0.20, 0.60, 0.02, 20.0, 52.0, 100, 260, r2=0.98, rmse=0.5, y0_cm_s=15.0, y_inf_cm_s=45.0, sample_count=80)
+    simc_lag = compute_imc_pi(lag_dominant, lag_b, 'balanced')
+    assert simc_lag['ti_a'] == pytest.approx(max(0.12, min(lag_dominant.tau, 4.0 * (simc_lag['lambda_a'] + lag_dominant.L))))
+    assert simc_lag['applicable'] is True
 
     capped = compute_imc_pi(
-        FopdtModel('a', 0.001, 5.0, 1.0, 0, 1, 100, 260),
-        FopdtModel('b', 0.001, 5.0, 1.0, 0, 1, 100, 260),
+        FopdtModel('a', 0.001, 5.0, 1.0, 0, 1, 100, 260, r2=0.98, rmse=0.5, y0_cm_s=15.0, y_inf_cm_s=45.0, sample_count=80),
+        FopdtModel('b', 0.001, 5.0, 1.0, 0, 1, 100, 260, r2=0.98, rmse=0.5, y0_cm_s=15.0, y_inf_cm_s=45.0, sample_count=80),
     )
     assert capped['kp'] == 20.0 and capped['ki'] == 50.0
-    assert 'Kp 已限幅至 20.0' in capped['warning']
-    assert 'Ki 已限幅至 50.0' in capped['warning']
+    assert capped['applicable'] is False
+    assert 'Kp 触及限幅 20.0' in capped['reject_reason_text']
+    assert 'Ki 触及限幅 50.0' in capped['reject_reason_text']
 
 
 def test_evaluate_closed_loop_step_metrics_are_accurate():
@@ -247,7 +245,8 @@ def test_step_id_control_gate_heartbeat_and_qml_bindings(tmp_path):
     page = Path(__file__).resolve().parents[1] / 'qml' / 'motor' / 'MotorWizardPanel.qml'
     source = page.read_text(encoding='utf-8')
     assert 'pidTuneRecommendation' in source
-    assert 'wizardStyleSegment' in source
+    assert 'wizardStyleSegment' not in source
+    assert 'pidTuneApplicable' in source
 
 
 def test_fopdt_huber_rejects_single_outlier():
@@ -301,6 +300,47 @@ def test_msid_accepts_600_permille_and_conservative_ti_merge():
 def test_small_tau_simc_ki_stays_below_50():
     m_a = FopdtModel('a', 0.3054, 0.032, 0.008, 20.0, 32.8, 100, 260)
     m_b = FopdtModel('b', 0.3054, 0.032, 0.008, 20.0, 32.8, 100, 260)
-    for style in ('conservative', 'balanced'):
-        res = compute_imc_pi(m_a, m_b, style)
-        assert res['ki'] < 50.0
+    res = compute_imc_pi(m_a, m_b, 'balanced')
+    assert res['ti_a'] >= 0.12 and res['ti_b'] >= 0.12
+    assert res['ki'] < 50.0
+
+
+def test_hard_quality_gates_reject_bad_models():
+    base = dict(channel='a', K=0.12, tau=0.25, L=0.08, y0=20.0, y_inf=140.0,
+                low_duty=100, high_duty=260, r2=0.98, rmse=0.5,
+                y0_cm_s=15.0, y_inf_cm_s=45.0, sample_count=80, max_gap_s=0.01)
+    good_a = FopdtModel(**base)
+    good_b = FopdtModel(**dict(base, channel='b'))
+    assert compute_imc_pi(good_a, good_b)['applicable'] is True
+
+    # R^2 < 0.90
+    bad_r2 = FopdtModel(**dict(base, r2=0.85))
+    r = compute_imc_pi(bad_r2, good_b)
+    assert not r['applicable'] and 'R²' in r['reject_reason_text']
+
+    # RMSE > max(2.0, 4% delta_y)
+    bad_rmse = FopdtModel(**dict(base, rmse=10.0))
+    r = compute_imc_pi(bad_rmse, good_b)
+    assert not r['applicable'] and 'RMSE' in r['reject_reason_text']
+
+    # 未覆盖 20~40 cm/s
+    bad_cov = FopdtModel(**dict(base, y0_cm_s=10.0, y_inf_cm_s=30.0))
+    r = compute_imc_pi(bad_cov, good_b)
+    assert not r['applicable'] and '20~40' in r['reject_reason_text']
+
+    # 响应段样本 < 50
+    bad_cnt = FopdtModel(**dict(base, sample_count=40))
+    r = compute_imc_pi(bad_cnt, good_b)
+    assert not r['applicable'] and '样本' in r['reject_reason_text']
+
+    # 最大时间间隙 > 30 ms
+    bad_gap = FopdtModel(**dict(base, max_gap_s=0.045))
+    r = compute_imc_pi(bad_gap, good_b)
+    assert not r['applicable'] and '间隙' in r['reject_reason_text']
+
+
+def test_coulomb_intercept_and_ratio():
+    samples, low, high = synthetic_open_loop_samples()
+    model = identify_fopdt(samples, 0xFFFF0000, low, high, 'a', deadzone_permille=80)
+    assert 0.0 <= model.coulomb <= 0.9 * 80.0
+    assert 0.0 <= model.coulomb_ratio <= 0.9

@@ -72,6 +72,7 @@ class SerialModel(QObject):
         self._motor.stepDone.connect(self._motor_control.queueFeedforwardSync)
         self._motor.changed.connect(self._sync_motor_probes_to_control)
         self._motor_control.stepIdIssued.connect(self._motor.note_step_id)
+        self._motor_control.wizardStarted.connect(self._motor.clearWizardState)
         self._worker.motorControlReceived.connect(self._motor_control.receive)
         self._calibration = CalibrationModel(self._worker)
         self._pending_after_reset: tuple[object, ...] | None = None

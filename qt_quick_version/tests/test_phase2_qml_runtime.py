@@ -78,7 +78,7 @@ def test_offscreen_main_qml_loads_zero_warnings_and_clicks_work(tmp_path):
         # 模拟连接并就绪
         mc = sm._motor_control
         mc.connected = True
-        mc.board = {"enc": 1, "run": 0, "fault": 0}
+        mc.board = {"ready": 1, "enc": 1, "run": 0, "fault": 0}
         mc.pid = {"A": [800, 4500, 0, 600, 20000], "B": [800, 4500, 0, 600, 20000]}
         mc.deadzone = [50, 50, 50, 50]
         mc.encoder = [1768, 1768, 0, 0, 0, 0, 0, 0]
@@ -121,7 +121,7 @@ def test_offscreen_main_qml_loads_zero_warnings_and_clicks_work(tmp_path):
         _find_child(win, "advProbeTurnButton").clicked.emit()
         _find_child(win, "advReadBoardButton").clicked.emit()
         app.processEvents()
-        assert mc.pending is not None and mc.pending[1] == "STATUS"
+        assert mc.pending is not None and mc.pending[1] == "PROBEDZ"
 
         bad = [m for m in messages if any(k in m for k in ("ReferenceError", "TypeError", "Cannot assign", "is not a type"))]
         assert not bad, f"QML runtime errors: {bad}"

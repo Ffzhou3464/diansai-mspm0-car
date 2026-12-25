@@ -155,8 +155,24 @@ class MotorModel(QObject):
         self.host_times.clear()
         self._odom_received_at = None
         self.track = None
+        self.step_id_models = None
+        self.step_id_style_results = {}
+        self.step_id_analysis_error = ''
+        self.step_id_analysis_final = False
         self.closed_loop_history.clear()
         self.step_pid_a = None
+        self.changed.emit()
+
+    @Slot()
+    def clearWizardState(self) -> None:
+        """启动新一轮一键标定时清空旧探测与推荐结果。"""
+        self.deadzone_probe = None
+        self.turn_probe = None
+        self.step_id = None
+        self.step_id_models = None
+        self.step_id_style_results = {}
+        self.step_id_analysis_error = ''
+        self.step_id_analysis_final = False
         self.changed.emit()
 
     @Slot('QVariantList')
@@ -217,30 +233,33 @@ class MotorModel(QObject):
         if relative_us >= HALF or relative_us < 500000:
             return
 
-        self.step_id_analysis_final = True
         try:
             samples = tuple(self.session_rows)
+            rec_dz = (self.deadzone_probe or {}).get('recommended') or []
+            dz_a = rec_dz[0] if len(rec_dz) >= 1 and rec_dz[0] > 0 else None
+            dz_b = rec_dz[2] if len(rec_dz) >= 3 and rec_dz[2] > 0 else None
             models = {
                 'a': identify_fopdt(samples, self.step_id['step_t_us'],
-                                    self.step_id['lowA'], self.step_id['highA'], 'a'),
+                                    self.step_id['lowA'], self.step_id['highA'], 'a',
+                                    deadzone_permille=dz_a),
                 'b': identify_fopdt(samples, self.step_id['step_t_us'],
-                                    self.step_id['lowB'], self.step_id['highB'], 'b'),
+                                    self.step_id['lowB'], self.step_id['highB'], 'b',
+                                    deadzone_permille=dz_b),
             }
-            styles = {
-                style: compute_imc_pi(models['a'], models['b'], style)
-                for style in STYLE_NAMES
-            }
+            styles = {'balanced': compute_imc_pi(models['a'], models['b'], 'balanced')}
         except ValueError as exc:
             self.step_id_analysis_error = str(exc)
             return
         self.step_id_models = {channel: asdict(model) for channel, model in models.items()}
         self.step_id_style_results = styles
+        self.step_id_analysis_error = ''
+        self.step_id_analysis_final = True
 
     @Slot(str)
     def setPidTuneStyle(self, style):
-        if style not in STYLE_NAMES or style == self.pid_tune_style:
+        if style != 'balanced' or style == self.pid_tune_style:
             return
-        self.pid_tune_style = style
+        self.pid_tune_style = 'balanced'
         self.changed.emit()
 
     def feed(self, data: bytes) -> None:
@@ -710,6 +729,7 @@ class MotorModel(QObject):
         if self.step_id_models:
             model_text = '\n'.join(
                 (f"{channel.upper()}：K {model['K']:.4f} RPM/‰ · Kv {model.get('kv', 0.0):.3f} "
+                 f"· 摩擦截距 {model.get('coulomb', 0.0):.1f}‰ ({model.get('coulomb_ratio', 0.0) * 100:.0f}%) "
                  f"· τ {model['tau']:.3f} s · L {model['L']:.3f} s · R² {model.get('r2', 0.0):.3f} "
                  f"· RMSE {model.get('rmse', 0.0):.2f} RPM · "
                  f"实测 {model.get('y0_cm_s', 0.0):.1f}~{model.get('y_inf_cm_s', 0.0):.1f} cm/s")
@@ -917,6 +937,9 @@ class MotorModel(QObject):
                     pidTuneStyle=self.pid_tune_style,
                     pidTuneStyleText=STYLE_NAMES[self.pid_tune_style],
                     pidTuneReady=bool(recommendation),
+                    pidTuneApplicable=bool(recommendation.get('applicable', False)),
+                    pidTuneRejectReasons=list(recommendation.get('reject_reasons', [])),
+                    pidTuneRejectText=recommendation.get('reject_reason_text', ''),
                     pidTuneRecommendation=recommendation,
                     pidTuneRecommendationText=recommendation_text,
                     pidTuneWarningText=recommendation.get('warning', ''),

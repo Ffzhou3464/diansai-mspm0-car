@@ -30,12 +30,14 @@ class FopdtModel:
     fit_warning: str = field(default='')
     coverage_warning: str = field(default='')
     outlier_count: int = field(default=0)
+    sample_count: int = field(default=0)
+    max_gap_s: float = field(default=0.0)
+    coulomb: float = field(default=0.0)
+    coulomb_ratio: float = field(default=0.0)
 
 
 STYLE_NAMES = {
-    'conservative': '保守',
     'balanced': '均衡',
-    'aggressive': '灵敏',
 }
 
 
@@ -197,7 +199,7 @@ def _fit_fopdt(points, y0, delta_u, initial_K, initial_tau, initial_L):
     return params, unweighted_sse, outlier_count
 
 
-def identify_fopdt(samples, step_t_us, low_duty, high_duty, channel):
+def identify_fopdt(samples, step_t_us, low_duty, high_duty, channel, deadzone_permille=None):
     """Fit a first-order-plus-dead-time model from a recorded open-loop step.
 
     Samples are MPID dictionaries. The filtered RPM fields are used so the fitted
@@ -242,6 +244,8 @@ def identify_fopdt(samples, step_t_us, low_duty, high_duty, channel):
     response = [(0.0, y0)]
     response.extend(response_points)
     response.sort(key=lambda point: point[0])
+    sample_count = len(response_points)
+    max_gap_s = max((t1 - t0 for (t0, _), (t1, _) in zip(response, response[1:])), default=0.0)
     t28 = _crossing_time(response, y0 + 0.283 * delta_y)
     t63 = _crossing_time(response, y0 + 0.632 * delta_y)
     initial_tau = max(0.02, 1.5 * (t63 - t28))
@@ -267,6 +271,15 @@ def identify_fopdt(samples, step_t_us, low_duty, high_duty, channel):
         coverage_warning = ('实测转速区间 '
                             f'{min(y0_cm_s, y_inf_cm_s):.1f}~{max(y0_cm_s, y_inf_cm_s):.1f} cm/s '
                             '未完整覆盖 20~40 cm/s 巡航工作段')
+    kv = 1.0 / K
+    coulomb_raw = low_duty - kv * y0
+    if deadzone_permille is not None and float(deadzone_permille) > 0.0:
+        dz = float(deadzone_permille)
+        coulomb = max(0.0, min(0.9 * dz, coulomb_raw))
+        coulomb_ratio = coulomb / dz
+    else:
+        coulomb = max(0.0, coulomb_raw)
+        coulomb_ratio = 0.0
     return FopdtModel(
         channel=channel,
         K=K,
@@ -276,7 +289,7 @@ def identify_fopdt(samples, step_t_us, low_duty, high_duty, channel):
         y_inf=y_inf,
         low_duty=low_duty,
         high_duty=high_duty,
-        kv=1.0 / K,
+        kv=kv,
         r2=r2,
         rmse=rmse,
         y0_cm_s=y0_cm_s,
@@ -284,17 +297,17 @@ def identify_fopdt(samples, step_t_us, low_duty, high_duty, channel):
         fit_warning=fit_warning,
         coverage_warning=coverage_warning,
         outlier_count=outlier_count,
+        sample_count=sample_count,
+        max_gap_s=max_gap_s,
+        coulomb=coulomb,
+        coulomb_ratio=coulomb_ratio,
     )
 
 
 def _lambda(model, style):
-    if style == 'conservative':
-        return max(0.12, 4.0 * model.L, 0.5 * model.tau)
     if style == 'balanced':
         return max(0.08, 2.0 * model.L, 0.25 * model.tau)
-    if style == 'aggressive':
-        return max(0.05, 1.0 * model.L, 0.15 * model.tau)
-    raise ValueError(f'未知整定风格：{style}')
+    raise ValueError(f'仅支持 balanced 整定档位，收到：{style}')
 
 
 def _bounded(value, low, high):
@@ -302,9 +315,9 @@ def _bounded(value, low, high):
 
 
 def compute_imc_pi(model_a, model_b, style='balanced'):
-    """Calculate per-wheel IMC PI gains and merge them conservatively."""
-    if style not in STYLE_NAMES:
-        raise ValueError(f'未知整定风格：{style}')
+    """Calculate per-wheel SIMC PI gains (balanced only) with hard quality gates."""
+    if style != 'balanced':
+        raise ValueError(f'仅支持 balanced 整定档位，收到：{style}')
     if model_a.K <= 0.0 or model_b.K <= 0.0:
         raise ValueError('FOPDT 增益必须为正')
 
@@ -313,7 +326,7 @@ def compute_imc_pi(model_a, model_b, style='balanced'):
         lam = _lambda(model, style)
         denominator = model.K * (lam + model.L)
         kp = model.tau / denominator
-        # SIMC: Ti = min(tau, 4(lambda + L))，避免积分时间超过过程时间常数。
+        # SIMC: Ti = max(0.12, min(tau, 4(lambda + L)))，防止低 tau 时 Ki 过激。
         ti_simc = 4.0 * (lam + model.L)
         if ti_simc < model.tau:
             ti = ti_simc
@@ -321,26 +334,45 @@ def compute_imc_pi(model_a, model_b, style='balanced'):
         else:
             ti = model.tau
             ti_mode = 'tau'
+        if ti < 0.12:
+            ti = 0.12
+            ti_mode = 'min0.12'
         values[f'lambda_{channel}'] = lam
         values[f'ti_{channel}'] = ti
         values[f'ti_mode_{channel}'] = ti_mode
         values[f'kp_{channel}'] = kp
         values[f'ki_{channel}'] = kp / ti
 
+    reject_reasons = []
+    for label, model in (('左轮', model_a), ('右轮', model_b)):
+        if model.r2 < 0.90:
+            reject_reasons.append(f'{label} R²={model.r2:.3f} < 0.90')
+        delta_y = abs(model.y_inf - model.y0)
+        rmse_limit = max(2.0, 0.04 * delta_y)
+        if model.rmse > rmse_limit:
+            reject_reasons.append(f'{label} RMSE={model.rmse:.2f} > {rmse_limit:.2f} RPM')
+        low_cm = min(model.y0_cm_s, model.y_inf_cm_s)
+        high_cm = max(model.y0_cm_s, model.y_inf_cm_s)
+        if model.y0_cm_s != 0.0 or model.y_inf_cm_s != 0.0:
+            if low_cm > 20.0 or high_cm < 40.0:
+                reject_reasons.append(f'{label} 未覆盖 20~40 cm/s（实测 {low_cm:.1f}~{high_cm:.1f} cm/s）')
+        if 0 < model.sample_count < 50:
+            reject_reasons.append(f'{label} 响应段样本 {model.sample_count} < 50')
+        if model.max_gap_s > 0.030:
+            reject_reasons.append(f'{label} 最大时间间隙 {model.max_gap_s * 1000.0:.1f} ms > 30 ms')
+
     mean_gain = (model_a.K + model_b.K) / 2.0
-    warning = ''
-    if abs(model_a.K - model_b.K) / mean_gain > 0.25:
-        warning = '左右轮增益差异超过 25%，请检查机械阻力、轮胎接触和编码器方向。'
+    k_diff_ratio = abs(model_a.K - model_b.K) / mean_gain
+    if k_diff_ratio > 0.20:
+        reject_reasons.append(f'左右轮 K 差异 {k_diff_ratio * 100.0:.1f}% > 20%')
     raw_kp = min(values['kp_a'], values['kp_b'])
     max_ti = max(values['ti_a'], values['ti_b'])
     raw_ki = raw_kp / max_ti
-    limits = []
     if raw_kp >= 20.0:
-        limits.append('Kp 已限幅至 20.0')
+        reject_reasons.append('Kp 触及限幅 20.0')
     if raw_ki >= 50.0:
-        limits.append('Ki 已限幅至 50.0')
-    if limits:
-        warning = (warning + ' ' if warning else '') + '；'.join(limits) + '。'
+        reject_reasons.append('Ki 触及限幅 50.0')
+    warning = '；'.join(reject_reasons) + '。' if reject_reasons else ''
     values.update(
         style=style,
         method='SIMC',
@@ -352,6 +384,9 @@ def compute_imc_pi(model_a, model_b, style='balanced'):
         ki=_bounded(raw_ki, 0.0, 50.0),
         kd=0.0,
         warning=warning,
+        applicable=not bool(reject_reasons),
+        reject_reasons=reject_reasons,
+        reject_reason_text='；'.join(reject_reasons),
     )
     for key in ('kp_a', 'ki_a', 'kp_b', 'ki_b'):
         values[key] = round(values[key], 6)

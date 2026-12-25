@@ -718,6 +718,7 @@ def test_calibration_wizard_flow_pause_continue_and_apply_all(tmp_path):
     reply(motor, 'PROBEDZ', 'OK')
     motor.pending = None
 
+    motor.observe({'enc': 1, 'run': 0, 'fault': 0, 'deadzone_probe': {'state': 1}})
     motor.observe({'enc': 1, 'run': 0, 'fault': 0, 'deadzone_probe': {'state': 2, 'recommended': [80, 82, 84, 86]}})
     assert motor.pending is not None and motor.pending[1] == 'SETDZ'
     reply(motor, 'SETDZ', 'OK,80,82,84,86')
@@ -725,6 +726,7 @@ def test_calibration_wizard_flow_pause_continue_and_apply_all(tmp_path):
     assert motor.pending is not None and motor.pending[1] == 'PROBETURN'
     reply(motor, 'PROBETURN', 'OK')
 
+    motor.observe({'enc': 1, 'run': 0, 'fault': 0, 'turn_probe': {'state': 1}})
     motor.observe({'enc': 1, 'run': 0, 'fault': 0, 'turn_probe': {'state': 2}})
     assert motor.wizardStep == 3 and motor.wizardState == 'paused'
     motor.pending = None
@@ -732,16 +734,20 @@ def test_calibration_wizard_flow_pause_continue_and_apply_all(tmp_path):
     motor.continueCalibrationWizard()
     assert motor.wizardState == 'running'
 
+    motor.observe({'enc': 1, 'run': 0, 'fault': 0, 'step_id': {'state': 1}})
     motor.observe({'enc': 1, 'run': 0, 'fault': 0, 'step_id': {'state': 2}})
     assert motor.wizardStep == 4 and motor.wizardState == 'done'
+    motor.pending = None
 
     motor.applyAllAndSave(0.8, 25.0, 0.0, 600, 40.0, 3.27, 3.27)
     assert motor.pending is not None and motor.pending[1] == 'SETPID'
-    reply(motor, 'SETPID', 'OK,A,800,25000,0,600,1175,B,800,25000,0,600,1175')
+    reply(motor, 'SETPID', 'OK,A,800,25000,0,600,11753,B,800,25000,0,600,11753')
     assert motor.pending is not None and motor.pending[1] == 'SETFF'
     reply(motor, 'SETFF', 'OK,3270,3270')
     assert motor.pending is not None and motor.pending[1] == 'SAVE'
-    reply(motor, 'SAVE', 'OK')
+    reply(motor, 'SAVE', 'OK,4,2')
+    assert motor.pending is not None and motor.pending[1] == 'GETSTORE'
+    reply(motor, 'GETSTORE', 'OK,1,1,4,2,0,1')
 
     motor.startMotorCalibrationWizard(True, 40, 160)
     motor.cancelCalibrationWizard()
@@ -763,7 +769,9 @@ def test_serial_model_end_to_end_wizard_from_raw_frames(tmp_path):
         reply(mc, 'PROBEDZ', 'OK')
         mc.pending = None
 
-        # 模拟真实串口收到 MDZ DONE 帧触发 MotorModel.changed
+        # 模拟真实串口先收到 state=1 再收到 MDZ DONE 帧触发 MotorModel.changed
+        sm._motor.deadzone_probe = {'state': 1}
+        sm._motor.changed.emit()
         sm._motor.deadzone_probe = {'state': 2, 'recommended': [80, 82, 84, 86]}
         sm._motor.changed.emit()
         assert mc.wizardStep == 2
@@ -836,11 +844,13 @@ def test_apply_all_and_save_wizard_step4_done(tmp_path):
     assert motor.pending is not None and motor.pending[1] == 'SETPID'
     assert b',SETPID,AB,' in worker._motor_command[0]
     assert len(worker._motor_command[0].decode().strip().split(',')) == 10
-    reply(motor, 'SETPID', 'OK,A,800,25000,0,600,1175,B,800,25000,0,600,1175')
+    reply(motor, 'SETPID', 'OK,A,800,25000,0,600,11753,B,800,25000,0,600,11753')
     assert motor.pending is not None and motor.pending[1] == 'SETFF'
     reply(motor, 'SETFF', 'OK,3270,3270')
     assert motor.pending is not None and motor.pending[1] == 'SAVE'
     reply(motor, 'SAVE', 'OK,4,2')
+    assert motor.pending is not None and motor.pending[1] == 'GETSTORE'
+    reply(motor, 'GETSTORE', 'OK,1,1,4,2,0,1')
     assert motor.wizardState == 'done'
     assert motor._wizard_cmd_action == ''
     assert '步骤 4/4 完成' in motor.wizardMessage
@@ -856,10 +866,10 @@ def test_apply_all_and_save_wizard_step4_fails_on_err(tmp_path):
         if fail_action == 'SETPID':
             reply(motor, 'SETPID', 'ERR,3')
         elif fail_action == 'SETFF':
-            reply(motor, 'SETPID', 'OK,A,800,25000,0,600,1175,B,800,25000,0,600,1175')
+            reply(motor, 'SETPID', 'OK,A,800,25000,0,600,11753,B,800,25000,0,600,11753')
             reply(motor, 'SETFF', 'ERR,3')
         else:
-            reply(motor, 'SETPID', 'OK,A,800,25000,0,600,1175,B,800,25000,0,600,1175')
+            reply(motor, 'SETPID', 'OK,A,800,25000,0,600,11753,B,800,25000,0,600,11753')
             reply(motor, 'SETFF', 'OK,3270,3270')
             reply(motor, 'SAVE', 'ERR,7')
         assert motor.wizardState == 'failed'
@@ -876,11 +886,13 @@ def test_apply_all_and_save_with_deadzone_serial_queue(tmp_path):
     reply(motor, 'SETDZ', 'OK,75,75,80,80')
     assert motor.pending is not None and motor.pending[1] == 'SETPID'
     assert b',SETPID,AB,' in worker._motor_command[0]
-    reply(motor, 'SETPID', 'OK,A,800,25000,0,600,1175,B,800,25000,0,600,1175')
+    reply(motor, 'SETPID', 'OK,A,800,25000,0,600,11753,B,800,25000,0,600,11753')
     assert motor.pending is not None and motor.pending[1] == 'SETFF'
     reply(motor, 'SETFF', 'OK,3270,3270')
     assert motor.pending is not None and motor.pending[1] == 'SAVE'
     reply(motor, 'SAVE', 'OK,5,2')
+    assert motor.pending is not None and motor.pending[1] == 'GETSTORE'
+    reply(motor, 'GETSTORE', 'OK,1,1,5,2,0,1')
     assert motor.wizardState == 'done'
     assert '步骤 4/4 完成' in motor.wizardMessage
 
@@ -925,13 +937,15 @@ def test_apply_all_and_save_orders_setpid_before_setdz_when_raising_limit(tmp_pa
     # ready_link 默认板端 duty_limit=200，这里死区为 250 >= 200 且新上限 800
     motor.applyAllAndSave(0.8, 4.5, 0.0, 800, 75.0, 2.8, 2.8, 250, 250, 250, 250)
     assert motor.pending is not None and motor.pending[1] == 'SETPID'
-    reply(motor, 'SETPID', 'OK,A,800,4500,0,800,22040,B,800,4500,0,800,22040')
+    reply(motor, 'SETPID', 'OK,A,800,4500,0,800,22037,B,800,4500,0,800,22037')
     assert motor.pending is not None and motor.pending[1] == 'SETDZ'
     reply(motor, 'SETDZ', 'OK,250,250,250,250')
     assert motor.pending is not None and motor.pending[1] == 'SETFF'
     reply(motor, 'SETFF', 'OK,2800,2800')
     assert motor.pending is not None and motor.pending[1] == 'SAVE'
     reply(motor, 'SAVE', 'OK,6,1')
+    assert motor.pending is not None and motor.pending[1] == 'GETSTORE'
+    reply(motor, 'GETSTORE', 'OK,1,1,6,1,0,1')
     assert motor.wizardState == 'done'
 
     # 死区大于等于新上限时应立即拒绝
@@ -974,3 +988,48 @@ def test_arc_command_and_custom_sequence_16_steps_and_json(tmp_path):
     assert len(imported) == 2
     assert imported[0] == {'type': 'MOVE', 'distanceMm': 500, 'speedCms': 25}
     assert imported[1] == {'type': 'ARC', 'radiusMm': 300, 'deltaDeg': -90.0, 'speedCms': 20}
+
+
+def test_wizard_generation_disconnect_invalidation_and_timeout_stop(tmp_path):
+    import time as _time
+    worker, motor = ready_link(tmp_path)
+    cleared = []
+    motor.wizardStarted.connect(lambda: cleared.append(True))
+
+    motor.startMotorCalibrationWizard(True, 40, 160)
+    gen1 = motor._wizard_generation
+    assert gen1 == 1 and len(cleared) == 1
+    # 未观测到 state==1 时，旧的 state==2 不得推进向导。
+    motor.observe({'enc': 1, 'run': 0, 'fault': 0, 'deadzone_probe': {'state': 2, 'recommended': [80, 80, 80, 80]}})
+    assert motor.wizardStep == 1
+
+    # 整步超时（PROBEDZ > 25 s）统一发送 STOP 并置 failed。
+    motor.pending = None
+    motor._wizard_cmd_action = ''
+    motor._wizard_step_started_at = _time.monotonic() - 26.0
+    motor.tick()
+    assert motor.wizardState == 'failed'
+    assert 'STOP' in motor.wizardMessage
+    assert motor.pending is not None and motor.pending[1] == 'STOP'
+
+    # 重新启动后断连：向导置 failed，generation 递增，清空推荐。
+    motor.pending = None
+    motor.startMotorCalibrationWizard(True, 40, 160)
+    gen2 = motor._wizard_generation
+    assert gen2 > gen1
+    motor.link(False, '')
+    assert motor.wizardState == 'failed'
+    assert motor._wizard_generation > gen2
+    assert len(cleared) >= 3
+
+
+def test_apply_all_rejects_ff_out_of_range_and_non_editable(tmp_path):
+    _, motor = ready_link(tmp_path)
+    motor.applyAllAndSave(0.8, 4.5, 0.0, 600, 40.0, 9.5, 2.8)
+    assert motor.wizardState == 'failed' and '超出 0.30～8.00' in motor.wizardMessage
+    assert motor.pending is None
+
+    motor.board['ready'] = 0
+    motor.applyAllAndSave(0.8, 4.5, 0.0, 600, 40.0, 2.8, 2.8)
+    assert motor.wizardState == 'failed' and '不可编辑' in motor.wizardMessage
+    assert motor.pending is None

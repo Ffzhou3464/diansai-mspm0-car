@@ -66,7 +66,8 @@ def test_motor_page_has_full_width_cpr_banner_and_collapsible_tuning_drawer():
 def test_motor_config_exposes_comparison_fit_feedforward_and_history():
     wizard = (QML / "motor" / "MotorWizardPanel.qml").read_text(encoding="utf-8")
     tuning = (QML / "motor" / "MotorTuningPanel.qml").read_text(encoding="utf-8")
-    assert "wizardStyleSegment" in wizard
+    assert "wizardStyleSegment" not in wizard
+    assert "pidTuneApplicable" in wizard
     assert "tuningApplyAndSaveButton" in tuning
 
 

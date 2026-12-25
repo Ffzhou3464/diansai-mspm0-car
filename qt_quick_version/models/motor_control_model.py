@@ -71,6 +71,7 @@ class MotorControlModel(QObject):
     stopConfirmed = Signal(float)
     feedbackLost = Signal(str)
     stepIdIssued = Signal('QVariantList')
+    wizardStarted = Signal()
     stopIssued = Signal()
     moveIssued = Signal(int, object)
 
@@ -121,6 +122,11 @@ class MotorControlModel(QObject):
         self._wizard_step_delta = 160
         self._wizard_cmd_action = ''
         self._wizard_cmd_sent_at = 0.0
+        self._wizard_step_started_at = 0.0
+        self._wizard_generation = 0
+        self._wizard_seen_active = False
+        self._apply_verify_expected = {}
+        self._apply_awaiting_getstore = False
 
     def key(self, field):
         return self.port.encode('utf8').hex() + '/' + field
@@ -259,6 +265,17 @@ class MotorControlModel(QObject):
         self.latency = ''
         self.late = False
         self.message = '正在查询电机接口' if connected else '串口已断开'
+        if not connected and self.wizard_state in ('running', 'paused', 'done'):
+            self.wizard_state = 'failed'
+            self.wizard_message = '串口已断开，标定已失效'
+            self._wizard_cmd_action = ''
+            self._wizard_cmd_sent_at = 0.0
+            self._wizard_step_started_at = 0.0
+            self._wizard_seen_active = False
+            self._wizard_generation += 1
+            self._apply_verify_expected.clear()
+            self._apply_awaiting_getstore = False
+            self.wizardStarted.emit()
         if connected:
             self.query()
         self.changed.emit()
@@ -291,6 +308,8 @@ class MotorControlModel(QObject):
             return
         payload = ','.join(map(str, ('MCTL', 1, rid, action, *args))) + '\n'
         self.pending = (rid, action, started)
+        if action == self._wizard_cmd_action:
+            self._wizard_cmd_sent_at = started
         self.message = f'{action} · 等待完成回包'
         if action == 'SAVE':
             self.save_attempt = (self.port, rid, self.config_snapshot(), False)
@@ -757,7 +776,7 @@ class MotorControlModel(QObject):
 
     def _wizard_enqueue(self, action, args=()):
         self._wizard_cmd_action = action
-        self._wizard_cmd_sent_at = time.monotonic()
+        self._wizard_cmd_sent_at = 0.0
         if self.pending or self.flow:
             self.flow.append((action, args))
         else:
@@ -772,6 +791,12 @@ class MotorControlModel(QObject):
             self.wizard_message = '串口未连接，无法启动一键标定'
             self.changed.emit()
             return
+        self._wizard_generation += 1
+        self._wizard_seen_active = False
+        self._wizard_step_started_at = time.monotonic()
+        self._apply_verify_expected.clear()
+        self._apply_awaiting_getstore = False
+        self.wizardStarted.emit()
         self._wizard_pause_before_step_id = bool(pause_before_step_id)
         self._wizard_base_delta = int(base_delta)
         self._wizard_step_delta = int(step_delta)
@@ -785,6 +810,8 @@ class MotorControlModel(QObject):
     def continueCalibrationWizard(self):
         if self.wizard_state != 'paused' or self.wizard_step != 3:
             return
+        self._wizard_seen_active = False
+        self._wizard_step_started_at = time.monotonic()
         self.wizard_state = 'running'
         self.wizard_message = '步骤 3/4：正在执行阶跃辨识 (STEPID)...'
         self._wizard_enqueue('STEPID', (self._wizard_base_delta, self._wizard_step_delta))
@@ -794,6 +821,12 @@ class MotorControlModel(QObject):
     def cancelCalibrationWizard(self):
         if self.connected and self.wizard_state == 'running':
             self.stop()
+        self._wizard_cmd_action = ''
+        self._wizard_cmd_sent_at = 0.0
+        self._wizard_step_started_at = 0.0
+        self._wizard_seen_active = False
+        self._apply_verify_expected.clear()
+        self._apply_awaiting_getstore = False
         self.wizard_state = 'idle'
         self.wizard_step = 0
         self.wizard_message = '已取消一键标定'
@@ -811,6 +844,11 @@ class MotorControlModel(QObject):
         if self.motion_active or (self.board and self.board.get('run')):
             self.wizard_state = 'failed'
             self.wizard_message = '电机正在运行，请先停止后再应用参数'
+            self.bad_input(self.wizard_message)
+            return
+        if not self.view['canEdit']:
+            self.wizard_state = 'failed'
+            self.wizard_message = '当前板端状态不可编辑（等待空闲或查询完成后重试）'
             self.bad_input(self.wizard_message)
             return
         try:
@@ -831,8 +869,13 @@ class MotorControlModel(QObject):
                     or not 1 <= duty_i <= 1000
                     or not 100 <= rpm_limit_i <= 65535):
                 raise ValueError('pid range')
-            ff_a_i = int(round(min(8.0, max(0.3, ff_a_f)) * 1000.0))
-            ff_b_i = int(round(min(8.0, max(0.3, ff_b_f)) * 1000.0))
+            if not (0.3 <= ff_a_f <= 8.0 and 0.3 <= ff_b_f <= 8.0):
+                self.wizard_state = 'failed'
+                self.wizard_message = f'前馈 Kv 超出 0.30～8.00 范围（A={ff_a_f:.3f}, B={ff_b_f:.3f}），已拒绝下发'
+                self.bad_input(self.wizard_message)
+                return
+            ff_a_i = int(round(ff_a_f * 1000.0))
+            ff_b_i = int(round(ff_b_f * 1000.0))
         except (TypeError, ValueError):
             self.wizard_state = 'failed'
             self.wizard_message = '参数格式或范围无效，请检查输入'
@@ -854,6 +897,13 @@ class MotorControlModel(QObject):
         self.pending = None
         self.flow.clear()
         pid_args = ('AB', kp_i, ki_i, kd_i, duty_i, rpm_limit_i)
+        self._apply_verify_expected = {
+            'SETPID': [kp_i, ki_i, kd_i, duty_i, rpm_limit_i],
+            'SETFF': [ff_a_i, ff_b_i],
+        }
+        if with_dz:
+            self._apply_verify_expected['SETDZ'] = list(dz_args)
+        self._apply_awaiting_getstore = True
         steps = []
         if self.board and max(abs(self.board.get('a', 0)), abs(self.board.get('b', 0))) > rpm_limit_i:
             steps.append(('TARGET', (0, 0)))
@@ -861,13 +911,13 @@ class MotorControlModel(QObject):
             cur_duty = self.pid['A'][3] if (self.pid and 'A' in self.pid) else 1000
             if max(dz_args) < cur_duty:
                 steps.extend([('SETDZ', dz_args), ('SETPID', pid_args)])
-                self.wizard_message = '步骤 4/4：正在串行下发 SETDZ → SETPID → SETFF → SAVE...'
+                self.wizard_message = '步骤 4/4：正在串行下发 SETDZ → SETPID → SETFF → SAVE → GETSTORE...'
             else:
                 steps.extend([('SETPID', pid_args), ('SETDZ', dz_args)])
-                self.wizard_message = '步骤 4/4：正在串行下发 SETPID → SETDZ → SETFF → SAVE...'
+                self.wizard_message = '步骤 4/4：正在串行下发 SETPID → SETDZ → SETFF → SAVE → GETSTORE...'
         else:
             steps.append(('SETPID', pid_args))
-            self.wizard_message = '步骤 4/4：正在串行下发 SETPID → SETFF → SAVE...'
+            self.wizard_message = '步骤 4/4：正在串行下发 SETPID → SETFF → SAVE → GETSTORE...'
         steps.extend([('SETFF', (ff_a_i, ff_b_i)), ('SAVE', ())])
         self.save_status = '正在应用 PID + 前馈并保存到 Flash...'
         self.wizard_state = 'running'
@@ -1135,10 +1185,14 @@ class MotorControlModel(QObject):
         if self.wizard_step == 1:
             dz = telemetry.get('deadzone_probe') if isinstance(telemetry, dict) else None
             if dz:
-                if dz.get('state') == 1 and self._wizard_cmd_action == 'PROBEDZ':
-                    self._wizard_cmd_action = ''
-                if dz.get('state') == 2 and dz.get('recommended'):
+                if dz.get('state') == 1:
+                    self._wizard_seen_active = True
+                    if self._wizard_cmd_action == 'PROBEDZ':
+                        self._wizard_cmd_action = ''
+                if dz.get('state') == 2 and self._wizard_seen_active and dz.get('recommended'):
                     self.wizard_step = 2
+                    self._wizard_seen_active = False
+                    self._wizard_step_started_at = time.monotonic()
                     self.wizard_message = '步骤 2/4：正在下发推荐死区并探测左右转向...'
                     self._wizard_enqueue('SETDZ', tuple(int(v) for v in dz['recommended']))
                     self._wizard_enqueue('PROBETURN')
@@ -1149,15 +1203,21 @@ class MotorControlModel(QObject):
                             if isinstance(code, int) and 0 <= code < len(DZ_PROBE_FAILURES) and DZ_PROBE_FAILURES[code]
                             else f'原因码 {code}')
                     self.wizard_state = 'failed'
+                    self._wizard_cmd_action = ''
+                    self._wizard_step_started_at = 0.0
                     self.wizard_message = f'步骤 1/4 死区探测失败：{desc}（{code}）'
                     self.changed.emit()
         elif self.wizard_step == 2:
             tp = telemetry.get('turn_probe') if isinstance(telemetry, dict) else None
             if tp:
-                if tp.get('state') == 1 and self._wizard_cmd_action == 'PROBETURN':
-                    self._wizard_cmd_action = ''
-                if tp.get('state') == 2:
+                if tp.get('state') == 1:
+                    self._wizard_seen_active = True
+                    if self._wizard_cmd_action == 'PROBETURN':
+                        self._wizard_cmd_action = ''
+                if tp.get('state') == 2 and self._wizard_seen_active:
                     self.wizard_step = 3
+                    self._wizard_seen_active = False
+                    self._wizard_step_started_at = time.monotonic()
                     if self._wizard_pause_before_step_id:
                         self.wizard_state = 'paused'
                         self.wizard_message = '请确认前方空间或托起车轮后点击「继续 STEPID」'
@@ -1171,16 +1231,22 @@ class MotorControlModel(QObject):
                             if isinstance(code, int) and 0 <= code < len(TURN_PROBE_FAILURES) and TURN_PROBE_FAILURES[code]
                             else f'原因码 {code}')
                     self.wizard_state = 'failed'
+                    self._wizard_cmd_action = ''
+                    self._wizard_step_started_at = 0.0
                     self.wizard_message = f'步骤 2/4 转向探测失败：{desc}（{code}）'
                     self.changed.emit()
         elif self.wizard_step == 3:
             sid = telemetry.get('step_id') if isinstance(telemetry, dict) else None
             final = telemetry.get('step_id_analysis_final', True) if isinstance(telemetry, dict) else True
             if sid:
-                if sid.get('state') == 1 and self._wizard_cmd_action == 'STEPID':
-                    self._wizard_cmd_action = ''
-                if sid.get('state') == 2 and final:
+                if sid.get('state') == 1:
+                    self._wizard_seen_active = True
+                    if self._wizard_cmd_action == 'STEPID':
+                        self._wizard_cmd_action = ''
+                if sid.get('state') == 2 and self._wizard_seen_active and final:
                     self.wizard_step = 4
+                    self._wizard_seen_active = False
+                    self._wizard_step_started_at = 0.0
                     self.wizard_state = 'done'
                     self.wizard_message = '步骤 3/4 完成，请确认推荐参数后点击「一键应用全部并保存」'
                     self.changed.emit()
@@ -1190,6 +1256,8 @@ class MotorControlModel(QObject):
                             if isinstance(code, int) and 0 <= code < len(STEP_ID_FAILURES) and STEP_ID_FAILURES[code]
                             else f'原因码 {code}')
                     self.wizard_state = 'failed'
+                    self._wizard_cmd_action = ''
+                    self._wizard_step_started_at = 0.0
                     self.wizard_message = f'步骤 3/4 STEPID 失败：{desc}（{code}）'
                     self.changed.emit()
 
@@ -1217,10 +1285,28 @@ class MotorControlModel(QObject):
                 and self._wizard_cmd_sent_at > 0.0
                 and now - self._wizard_cmd_sent_at >= 3.0):
             failed_cmd = self._wizard_cmd_action
+            failed_step = self.wizard_step
             self._wizard_cmd_action = ''
+            self._wizard_cmd_sent_at = 0.0
+            self._wizard_step_started_at = 0.0
+            self.stop()
             self.wizard_state = 'failed'
-            self.wizard_message = f'步骤 {self.wizard_step}/4 超时：{failed_cmd} 未在 3 s 内启动'
+            self.wizard_message = f'步骤 {failed_step}/4 超时：{failed_cmd} 未在 3 s 内启动，已发送 STOP'
             self.changed.emit()
+            return
+        if self.wizard_state == 'running' and self._wizard_step_started_at > 0.0:
+            step_timeout = 25.0 if self.wizard_step == 1 else (6.0 if self.wizard_step == 3 else 0.0)
+            if step_timeout > 0.0 and now - self._wizard_step_started_at >= step_timeout:
+                failed_step = self.wizard_step
+                step_name = 'PROBEDZ' if failed_step == 1 else 'STEPID'
+                self._wizard_cmd_action = ''
+                self._wizard_cmd_sent_at = 0.0
+                self._wizard_step_started_at = 0.0
+                self.stop()
+                self.wizard_state = 'failed'
+                self.wizard_message = f'步骤 {failed_step}/4 整步超时：{step_name} 超过 {step_timeout:.0f} s，已发送 STOP'
+                self.changed.emit()
+                return
         if not self.pending:
             return
         _, action, started = self.pending
@@ -1267,8 +1353,13 @@ class MotorControlModel(QObject):
                 self.issue('STATUS')
                 self.message = f'{action} 超时，正在查询实际状态'
             if self.wizard_state in ('running', 'paused'):
+                failed_step = self.wizard_step
+                self._wizard_cmd_action = ''
+                self._wizard_cmd_sent_at = 0.0
+                self._wizard_step_started_at = 0.0
+                self.stop()
                 self.wizard_state = 'failed'
-                self.wizard_message = f'步骤 {self.wizard_step}/4 超时 ({action})'
+                self.wizard_message = f'步骤 {failed_step}/4 超时 ({action})，已发送 STOP'
             self.changed.emit()
 
     def confirm_store(self, values):
@@ -1461,6 +1552,18 @@ class MotorControlModel(QObject):
                                       f'{WHEEL_DIAMETER_MM} mm 不一致')
         elif action == 'GETSTORE':
             self.confirm_store(values)
+            if self._apply_awaiting_getstore and self.wizard_state == 'running' and self.wizard_step == 4:
+                self._apply_awaiting_getstore = False
+                self._apply_verify_expected.clear()
+                self._wizard_cmd_action = ''
+                self._wizard_cmd_sent_at = 0.0
+                self._wizard_step_started_at = 0.0
+                if values[1] == 1 and values[4] == 0:
+                    self.wizard_state = 'done'
+                    self.wizard_message = f'步骤 4/4 完成：{self.save_status}（GETSTORE 已核对一致）'
+                else:
+                    self.wizard_state = 'failed'
+                    self.wizard_message = '步骤 4/4 核对失败：GETSTORE 未确认参数已一致保存'
         elif action == 'SAVE':
             sequence, state = values
             source = self.store[0] if self.store else None
@@ -1470,11 +1573,29 @@ class MotorControlModel(QObject):
             if state == 2:
                 self.save_status += ' · 已核对相同记录'
             if self.wizard_state == 'running' and self.wizard_step == 4:
-                self._wizard_cmd_action = ''
-                self.wizard_state = 'done'
-                self.wizard_message = f'步骤 4/4 完成：{self.save_status}'
+                if self._apply_awaiting_getstore:
+                    self.wizard_message = '步骤 4/4：正在通过 GETSTORE 核对已保存参数...'
+                    self.flow.append(('GETSTORE', ()))
+                else:
+                    self._wizard_cmd_action = ''
+                    self.wizard_state = 'done'
+                    self.wizard_message = f'步骤 4/4 完成：{self.save_status}'
         elif action in ('SETPID', 'SETDZ', 'SETENC', 'SETFF') and self.store:
             self.store[1] = None
+        if action in self._apply_verify_expected and self.wizard_state == 'running' and self.wizard_step == 4:
+            expected = self._apply_verify_expected.pop(action)
+            actual = (self.pid['A'] if action == 'SETPID' and self.pid
+                      else (self.deadzone if action == 'SETDZ'
+                            else (list(self.ff) if action == 'SETFF' and self.ff else None)))
+            if actual != expected:
+                self.flow.clear()
+                self._apply_verify_expected.clear()
+                self._apply_awaiting_getstore = False
+                self._wizard_cmd_action = ''
+                self.wizard_state = 'failed'
+                self.wizard_message = f'步骤 4/4 回包核对失败：{action} 期望 {expected}，实际 {actual}'
+                self.changed.emit()
+                return
         if action == 'STOP' and (self.board['run'] or self.board['duty_a'] or self.board['duty_b']):
             self.board = None
             self.message = '停止回包未确认待机与零输出，请查询设备状态'
