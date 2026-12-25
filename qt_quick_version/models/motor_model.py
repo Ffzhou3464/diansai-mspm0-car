@@ -27,6 +27,7 @@ FAULT = (
     'PID 数值异常，请检查参数和反馈',
 )
 HEADING = ('航向保持关闭', '航向保持中', 'IMU 不可用', '航向失锁已停机')
+TRACK_SEGMENTS = ('直线', '左弯', '右弯')
 DZ_PROBE_STATES = ('空闲', '标定进行中', '标定完成', '标定失败', '已中止')
 DZ_PROBE_STAGES = ('A 正转', 'A 反转', 'B 正转', 'B 反转')
 DZ_PROBE_FAILURES = (
@@ -43,7 +44,7 @@ STEP_ID_PHASES = ('', '低速基线阶段', '高 PWM 阶跃响应阶段')
 TURN_PROBE_STATES = ('空闲', '转向探测中', '方向已标定', '转向探测失败', '已中止')
 TURN_PROBE_FAILURES = ('', 'IMU 姿态失效或数据过期', '安全时间内转角不足 8°',
                        '上位机保活超时', '编码器故障', '被停止命令打断')
-MOTION_MODES = ('空闲', '定距直行', '定角转向', '灰度循迹', '静止等待')
+MOTION_MODES = ('空闲', '定距直行', '定角转向', '灰度循迹', '静止等待', '圆弧')
 MOTION_STATES = ('待机', '执行中', '已完成', '失败', '已中止')
 MOTION_FAILURES = ('无', 'IMU 姿态不可用或已失锁', '运动任务超时', '上位机保活超时',
                    '编码器反馈故障', '被停止命令打断', '速度环故障', '循迹丢线或全路命中超时',
@@ -153,6 +154,7 @@ class MotorModel(QObject):
         self.stale = bool(self.rows)
         self.host_times.clear()
         self._odom_received_at = None
+        self.track = None
         self.closed_loop_history.clear()
         self.step_pid_a = None
         self.changed.emit()
@@ -432,7 +434,7 @@ class MotorModel(QObject):
                         raise ValueError('MMOT v1')
                     mode, state, reason = map(uint, fields[2:5])
                     target, progress, error = map(int, fields[5:8])
-                    if (mode > 4 or state > 4 or reason > 8 or
+                    if (mode > 5 or state > 4 or reason > 8 or
                             any(not -(2**31) <= value < 2**31
                                 for value in (target, progress, error))):
                         raise ValueError('MMOT range')
@@ -477,7 +479,7 @@ class MotorModel(QObject):
                     if len(fields) != 7 or fields[1] != b'1':
                         raise ValueError('MSEQ v1')
                     state, reason, current, total, mode = map(uint, fields[2:])
-                    if (state > 4 or reason > 8 or current > 8 or total > 8 or mode > 4
+                    if (state > 4 or reason > 8 or current > 16 or total > 16 or mode > 5
                             or current > total
                             or (state == 0 and (current != 0 or mode != 0))
                             or (state == 1 and not 1 <= current <= total)
@@ -493,18 +495,20 @@ class MotorModel(QObject):
                     updated = True
                 elif raw.startswith(b'MTRK,'):
                     fields = raw.split(b',')
-                    if len(fields) != 8 or fields[1] != b'1':
+                    if len(fields) not in (8, 9) or fields[1] != b'1':
                         raise ValueError('MTRK v1')
                     bits_mask, active_count = map(uint, fields[2:4])
                     position_c, diff_crpm = map(int, fields[4:6])
                     lost_ms, junctions = map(uint, fields[6:8])
-                    if (bits_mask > 0xFF or active_count > 8 or
+                    segment = uint(fields[8]) if len(fields) == 9 else 0
+                    if (bits_mask > 0xFF or active_count > 8 or segment > 2 or
                             not -(2**31) <= position_c < 2**31 or
                             not -(2**31) <= diff_crpm < 2**31):
                         raise ValueError('MTRK range')
                     self.track = dict(bitsMask=bits_mask, activeCount=active_count,
                                       positionC=position_c, diffCrpm=diff_crpm,
-                                      lostMs=lost_ms, junctions=junctions)
+                                      lostMs=lost_ms, junctions=junctions,
+                                      segment=segment)
                     self._track_seq += 1
                     updated = True
                 elif raw.startswith(b'MBAL,'):
@@ -799,6 +803,10 @@ class MotorModel(QObject):
             direction = '偏左' if track_position < -50 else '偏右' if track_position > 50 else '居中'
             track_pos_text = f'{track_position / 100:+.2f} · {direction}'
         track_diff = track.get('diffCrpm')
+        track_segment = track.get('segment')
+        track_segment_text = (TRACK_SEGMENTS[track_segment]
+                              if track_segment is not None and 0 <= track_segment < len(TRACK_SEGMENTS)
+                              else '—')
 
         def motion_value_text(value):
             if value is None:
@@ -809,6 +817,8 @@ class MotorModel(QObject):
                 return f'{value / 10:+.1f} cm'
             if motion_mode == 3:
                 return f'{value} 路口'
+            if motion_mode == 5:
+                return f'{value} mm'
             return f'{value / 100:+.2f}°'
 
         ball = self.ball or {}
@@ -867,6 +877,8 @@ class MotorModel(QObject):
                     trackLostMs=track.get('lostMs'),
                     trackJunctions=track.get('junctions'),
                     trackActiveCount=track_active_count,
+                    trackSegment=track_segment,
+                    trackSegmentText=track_segment_text,
                     probeState=probe_state,
                     probeStateText=(DZ_PROBE_STATES[probe_state]
                                     if 0 <= probe_state < len(DZ_PROBE_STATES) else '等待死区标定'),

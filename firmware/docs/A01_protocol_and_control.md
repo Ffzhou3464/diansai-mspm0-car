@@ -23,13 +23,14 @@
 | `ODOMRESET` | 里程计归零 | 仅非电机/运动任务运行时接受 |
 | `MOVE` | `distance_mm,speed_cms[,target_yaw_cdeg]` | 距离 -5000..5000 且非零；速度 5..120 cm/s；可选第 7 字段绝对航向 `-36000..36000` cdeg（需有效 IMU） |
 | `TURN` | `delta_cdeg,max_rpm` | 角度 ±36000 cdeg、绝对值至少 100 cdeg；10..150 RPM；需有效 IMU |
+| `ARC` | `radius_mm,delta_cdeg,speed_cms` | 闭环圆弧（`mode=5`）：半径 `150..5000 mm`，转角 `-36000..36000 cdeg`（绝对值至少 100），速度 `5..100 cm/s`；需有效 IMU |
 | `TRACK` | `speed_cms,kp_c,kd_c,flags,lost_ms,stop_junctions[,corner_advance_mm]` | 3..100、0..5000、0..2000、`flags` 0..31（拒绝 24）、100..3000 ms、0..20；可选第 11 字段直角前移 `0..200` mm（默认 70）；编码器与灰度新鲜度须就绪，和 IMU 校准互斥 |
 | `SEQCLEAR` | 清空待执行序列 | 序列/运动运行中拒绝 |
-| `SEQADD` | `type,...`，MOVE/TURN/TRACK/WAIT 参数同各自步骤 | 静态队列最多 8 步；复用原语范围校验；WAIT 50..3000 ms |
+| `SEQADD` | `type,...`，MOVE/TURN/ARC/TRACK/WAIT 参数同各自步骤 | 静态队列最多 16 步；复用原语范围校验；WAIT 50..3000 ms |
 | `SEQSTART` | 启动已配置序列 | 空队列、IMU 忙或编码器未就绪时拒绝；成功后进入运行态并需持续保活 |
 | `GETTRKGYRO` / `SETTRKGYRO` | SETTRKGYRO: `kd_m` | 读写循迹陀螺仪阻尼系数（定点 ×1000，范围 `0..1000` 对应 `0.000..1.000` RPM/(°/s)，待机修改） |
 
-TRACK 的 flags：bit0 为高电平有效，bit1 为转向反相，bit2 为自适应 PID，bit3（8）为正方形直角 90° 转向模式，bit4（16）为操场跑道无直道模式（bit3 与 bit4 互斥，同时置位即 `flags & 24 == 24` 时拒绝）。SEQADD 字段分别为 `MOVE,distance_mm,speed_cms`、`TURN,delta_cdeg,max_rpm`、`TRACK,speed_cms,kp_c,kd_c,flags,lost_ms,stop_junctions[,corner_advance_mm]`、`WAIT,duration_ms`。
+TRACK 的 flags：bit0 为高电平有效，bit1 为转向反相，bit2 为自适应 PID，bit3（8）为正方形直角 90° 转向模式，bit4（16）为操场跑道无直道模式（bit3 与 bit4 互斥，同时置位即 `flags & 24 == 24` 时拒绝）。SEQADD 字段分别为 `MOVE,distance_mm,speed_cms`、`TURN,delta_cdeg,max_rpm`、`ARC,radius_mm,delta_cdeg,speed_cms`、`TRACK,speed_cms,kp_c,kd_c,flags,lost_ms,stop_junctions[,corner_advance_mm]`、`WAIT,duration_ms`。
 
 MCTL 错误码：1 格式错误；2 协议版本不支持；3 请求 ID 过期/冲突；4 动作不支持；5 资源未就绪；6 参数范围错误；7 正在运行；8 IMU 校准占用；9 反馈未就绪；10 目标速度为零；11 Flash 擦除失败；12 Flash 编程失败；13 Flash 读取/ECC 错误；14 写后校验失败；15 未知 Flash 版本拒绝覆盖。
 
@@ -47,7 +48,7 @@ MCTL 错误码：1 格式错误；2 协议版本不支持；3 请求 ID 过期/�
 | `MHT` | `MHT,1,state,fail,heading_invert,delta_yaw_cdeg` | 转向方向探测状态、方向标志和测得角度 |
 | `MODOM` | `MODOM,1,time_us,x_mm,y_mm,dist_mm,dist_a_mm,dist_b_mm,yaw_cdeg,heading_valid` | 平面里程计和航向有效性 |
 | `MMOT` | `MMOT,1,mode,state,reason,target,progress,error` | 当前运动原语状态、目标、进度和误差 |
-| `MTRK` | `MTRK,1,active_mask,active_count,position_centi,diff_centi_rpm,lost_ms,junction_count` | 灰度循迹诊断 |
+| `MTRK` | `MTRK,1,active_mask,active_count,position_centi,diff_centi_rpm,lost_ms,junction_count[,segment]` | 灰度循迹诊断（`segment`: `0` 直线 / `1` 左弯 / `2` 右弯） |
 | `MSEQ` | `MSEQ,1,state,reason,current_step,total_steps,step_mode` | 组合任务状态及当前零基步骤索引 |
 | `GRAY` | `GRAY X1..X8=<8 bits> LOG seq=<n> uptime_ms=<n>` | 8 路数字灰度与扫描时间 |
 | `IRX` / `ITX` | `IRX,1,0,hw_errors,rx_full` / `ITX,1,0,high_dropped,low_dropped` | UART 接收错误/溢出与发送队列丢弃计数 |

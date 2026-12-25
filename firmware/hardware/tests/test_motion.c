@@ -748,6 +748,32 @@ static void test_track_runway_gap_straight_and_reacquire(void)
     sample(now + 10000U, 10, 10, 0.0f, 0.0f, 0U, true);
     assert(Motion_IsRunning());
     Motion_Abort(MOTION_REASON_STOPPED);
+
+    /* 弯道后进入空白桥接再复线：segment/滤波重置为直线，curve_count 保留。 */
+    setup();
+    Motion_SetGrayInput(0x18U, 0U, true);
+    assert(Motion_ResetOdometry(0.0f, true));
+    /* flags = 1 (active_high) | 4 (adaptive) | 16 (TRACK_FLAG_RUNWAY_GAP) = 21 */
+    assert(Motion_StartTrack(25U, 1000U, 0U, 21U, 600U, 0U, 0U));
+    now = 10000U;
+    test_gray_bits = 0x40U;
+    for (unsigned i = 0U; i < 10U; ++i, now += 10000U) {
+        sample(now, 10, 10, 0.0f, 0.0f, 0U, true);
+    }
+    MotionTrackInfo track = {0};
+    assert(Motion_ReadTrack(&track));
+    assert(track.segment == LINE_TRACK_SEG_CURVE_RIGHT && track.curve_count == 1U);
+    test_gray_bits = 0U;
+    for (unsigned i = 0U; i < 15U; ++i, now += 10000U) {
+        sample(now, 10, 10, 0.0f, 0.0f, 0U, true);
+    }
+    assert(Motion_ReadTrack(&track) && track.segment == LINE_TRACK_SEG_STRAIGHT);
+    test_gray_bits = 0x18U;
+    sample(now, 10, 10, 0.0f, 0.0f, 0U, true);
+    sample(now + 10000U, 10, 10, 0.0f, 0.0f, 0U, true);
+    assert(Motion_ReadTrack(&track));
+    assert(track.segment == LINE_TRACK_SEG_STRAIGHT && track.curve_count == 1U);
+    Motion_Abort(MOTION_REASON_STOPPED);
 }
 
 static void test_track_square_corner_90_advance_turn_and_reacquire(void)
@@ -976,6 +1002,63 @@ static void test_sharp_curve_outer_cap_and_move_close_steer_taper(void)
     Motion_Abort(MOTION_REASON_STOPPED);
 }
 
+static void test_arc_primitive_and_sequence_16_steps(void)
+{
+    /* Parameter validation & IMU gate. */
+    setup();
+    assert(!Motion_StartArc(149, 9000, 20, 0U, 0.0f, 0U, true));
+    assert(!Motion_StartArc(5001, 9000, 20, 0U, 0.0f, 0U, true));
+    assert(!Motion_StartArc(300, 99, 20, 0U, 0.0f, 0U, true));
+    assert(!Motion_StartArc(300, -36001, 20, 0U, 0.0f, 0U, true));
+    assert(!Motion_StartArc(300, 9000, 4, 0U, 0.0f, 0U, true));
+    assert(!Motion_StartArc(300, 9000, 101, 0U, 0.0f, 0U, true));
+    assert(!Motion_StartArc(300, 9000, 20, 0U, 0.0f, 0U, false));
+
+    /* Left arc (+90 deg, R=300mm -> L ~= 471.2mm): target_a < target_b (CCW). */
+    MotionTaskInfo t = {0};
+    setup();
+    assert(Motion_ResetOdometry(0.0f, true));
+    assert(Motion_StartArc(300, 9000, 20, 0U, 0.0f, 0U, true));
+    assert(Motion_ReadTask(&t) && t.mode == MOTION_MODE_ARC);
+    sample(10000U, 10, 10, 0.0f, 0.0f, 0U, true);
+    assert(target_a < target_b);
+    /* Complete arc length and settle for 150ms. */
+    sample(20000U, 2300, 2300, 90.0f, 0.0f, 0U, true);
+    sample(30000U, 0, 0, 90.0f, 0.0f, 0U, true);
+    sample(180000U, 0, 0, 90.0f, 0.0f, 0U, true);
+    assert(!Motion_IsRunning() && Motion_ReadTask(&t) && t.state == MOTION_STATE_DONE);
+
+    /* Right arc (-90 deg, R=300mm): target_a > target_b (CW). */
+    setup();
+    assert(Motion_ResetOdometry(0.0f, true));
+    assert(Motion_StartArc(300, -9000, 20, 0U, 0.0f, 0U, true));
+    sample(10000U, 10, 10, 0.0f, 0.0f, 0U, true);
+    assert(target_a > target_b);
+    /* Lose IMU mid-arc -> FAILED with MOTION_REASON_IMU_UNAVAILABLE. */
+    sample(20000U, 10, 10, 0.0f, 0.0f, 0U, false);
+    assert(!Motion_IsRunning() && Motion_ReadTask(&t) &&
+           t.state == MOTION_STATE_FAILED && t.reason == MOTION_REASON_IMU_UNAVAILABLE);
+
+    /* Sequence supports ARC and >8 steps (up to 16 steps). */
+    setup();
+    assert(Motion_ResetOdometry(0.0f, true));
+    assert(Motion_SeqClear());
+    MotionSeqStep arc_step = {.type = SEQ_STEP_ARC, .arc_radius_mm = 300,
+                              .delta_cdeg = 9000, .arc_speed_cms = 20};
+    MotionSeqStep wait_step = {.type = SEQ_STEP_WAIT, .duration_ms = 50U};
+    assert(Motion_SeqAddStep(&arc_step));
+    for (unsigned i = 1U; i < 12U; ++i) assert(Motion_SeqAddStep(&wait_step));
+    assert(sequence_info().total_steps == 12U);
+    sample(10000U, 0, 0, 0.0f, 0.0f, 0U, true);
+    assert(Motion_SeqStart(10000U));
+    assert(Motion_ReadTask(&t) && t.mode == MOTION_MODE_ARC);
+    sample(20000U, 2300, 2300, 90.0f, 0.0f, 0U, true);
+    sample(30000U, 0, 0, 90.0f, 0.0f, 0U, true);
+    sample(180000U, 0, 0, 90.0f, 0.0f, 0U, true);
+    assert(sequence_info().state == MOTION_SEQ_RUNNING && sequence_info().current_step == 2U);
+    Motion_Abort(MOTION_REASON_STOPPED);
+}
+
 int main(void)
 {
     test_odometry_integrates_and_resets();
@@ -1012,6 +1095,7 @@ int main(void)
     test_track_glitch_does_not_crash_common_speed();
     test_track_corner_turn_brakes_high_spin_before_reacquire();
     test_sharp_curve_outer_cap_and_move_close_steer_taper();
+    test_arc_primitive_and_sequence_16_steps();
     puts("motion host tests passed");
     return 0;
 }

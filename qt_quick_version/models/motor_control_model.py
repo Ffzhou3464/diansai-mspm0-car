@@ -446,6 +446,21 @@ class MotorControlModel(QObject):
             return
         self.issue('TURN', (delta_cdeg, max_rpm))
 
+    @Slot(int, float, int)
+    def startArc(self, radius_mm, delta_deg, speed_cms):
+        if not self.view['canRunMotion']:
+            return
+        try:
+            radius = int(radius_mm)
+            delta_cdeg = scaled(str(delta_deg), 100, -36000, 36000)
+            speed = int(speed_cms)
+            if not 150 <= radius <= 5000 or abs(delta_cdeg) < 100 or not 5 <= speed <= 100:
+                raise ValueError('arc range')
+        except (DecimalException, ValueError):
+            self.bad_input('圆弧参数范围：半径 150～5000 mm，转角 ±1.00°～±360.00°，速度 5～100 cm/s')
+            return
+        self.issue('ARC', (radius, delta_cdeg, speed))
+
     @Slot(int, float, float, bool, bool, int, int)
     @Slot(int, float, float, bool, bool, int, int, bool)
     @Slot(int, float, float, bool, bool, int, int, bool, bool)
@@ -495,11 +510,12 @@ class MotorControlModel(QObject):
             self._enqueue_or_issue('TRACK', track_args)
 
     @Slot('QVariantList')
-    def runSequence(self, steps):
+    @Slot('QVariantList', bool)
+    def runSequence(self, steps, reset_odom=False):
         if not self.view['canRunMotion'] or not self.board or self.board.get('enc') != 1:
             return
         try:
-            if not isinstance(steps, (list, tuple)) or not 1 <= len(steps) <= 8:
+            if not isinstance(steps, (list, tuple)) or not 1 <= len(steps) <= 16:
                 raise ValueError('sequence length')
 
             def integer(value, minimum, maximum):
@@ -527,6 +543,13 @@ class MotorControlModel(QObject):
                     if abs(delta) < 100:
                         raise ValueError('zero turn')
                     args = ('TURN', delta, speed)
+                elif kind == 'ARC':
+                    radius = integer(item.get('radiusMm'), 150, 5000)
+                    delta = scaled(str(item.get('deltaDeg')), 100, -36000, 36000)
+                    speed = integer(item.get('speedCms'), 5, 100)
+                    if abs(delta) < 100:
+                        raise ValueError('zero arc')
+                    args = ('ARC', radius, delta, speed)
                 elif kind == 'WAIT':
                     args = ('WAIT', integer(item.get('durationMs'), 50, 3000))
                 elif kind == 'TRACK':
@@ -565,8 +588,87 @@ class MotorControlModel(QObject):
                 self.bad_input()
             return
 
-        self.flow = deque([*commands, ('SEQSTART', ())])
-        self.issue('SEQCLEAR')
+        if reset_odom:
+            self.flow = deque([('SEQCLEAR', ()), *commands, ('SEQSTART', ())])
+            self.issue('ODOMRESET')
+        else:
+            self.flow = deque([*commands, ('SEQSTART', ())])
+            self.issue('SEQCLEAR')
+
+    @Slot('QVariantList', result=str)
+    def exportCustomSequenceJson(self, steps):
+        if not isinstance(steps, (list, tuple)) or len(steps) > 16:
+            return ''
+        return json.dumps({'version': 1, 'steps': list(steps)}, ensure_ascii=False, indent=2)
+
+    @Slot(str, result='QVariantList')
+    def importCustomSequenceJson(self, text):
+        try:
+            payload = json.loads(str(text or ''))
+            raw_steps = payload.get('steps') if isinstance(payload, dict) else payload
+            if not isinstance(raw_steps, list) or not 1 <= len(raw_steps) <= 16:
+                raise ValueError('steps length')
+            result = []
+            for item in raw_steps:
+                if not isinstance(item, dict):
+                    raise ValueError('step dict')
+                kind = str(item.get('type', '')).upper()
+                if kind == 'MOVE':
+                    if 'distanceCm' in item and 'distanceMm' not in item:
+                        dist_mm = int(round(float(item['distanceCm']) * 10))
+                    else:
+                        dist_mm = int(item['distanceMm'])
+                    speed = int(item['speedCms'])
+                    if not -5000 <= dist_mm <= 5000 or dist_mm == 0 or not 5 <= speed <= 120:
+                        raise ValueError('move range')
+                    result.append({'type': 'MOVE', 'distanceMm': dist_mm, 'speedCms': speed})
+                elif kind == 'TURN':
+                    if 'deltaCdeg' in item and 'deltaDeg' not in item:
+                        delta_deg = float(item['deltaCdeg']) / 100.0
+                    else:
+                        delta_deg = float(item['deltaDeg'])
+                    max_rpm = int(item['maxRpm'])
+                    if abs(delta_deg) < 1.0 or abs(delta_deg) > 360.0 or not 10 <= max_rpm <= 150:
+                        raise ValueError('turn range')
+                    result.append({'type': 'TURN', 'deltaDeg': delta_deg, 'maxRpm': max_rpm})
+                elif kind == 'ARC':
+                    if 'radiusCm' in item and 'radiusMm' not in item:
+                        radius_mm = int(round(float(item['radiusCm']) * 10))
+                    else:
+                        radius_mm = int(item['radiusMm'])
+                    if 'deltaCdeg' in item and 'deltaDeg' not in item:
+                        delta_deg = float(item['deltaCdeg']) / 100.0
+                    else:
+                        delta_deg = float(item['deltaDeg'])
+                    speed = int(item['speedCms'])
+                    if (not 150 <= radius_mm <= 5000 or abs(delta_deg) < 1.0 or
+                            abs(delta_deg) > 360.0 or not 5 <= speed <= 100):
+                        raise ValueError('arc range')
+                    result.append({'type': 'ARC', 'radiusMm': radius_mm, 'deltaDeg': delta_deg, 'speedCms': speed})
+                elif kind == 'WAIT':
+                    dur = int(item['durationMs'])
+                    if not 50 <= dur <= 3000:
+                        raise ValueError('wait range')
+                    result.append({'type': 'WAIT', 'durationMs': dur})
+                elif kind == 'TRACK':
+                    result.append({
+                        'type': 'TRACK',
+                        'speedCms': int(item.get('speedCms', 25)),
+                        'kp': float(item.get('kp', 10.0)),
+                        'kd': float(item.get('kd', 0.0)),
+                        'activeHigh': bool(item.get('activeHigh', True)),
+                        'invertSteer': bool(item.get('invertSteer', False)),
+                        'adaptive': bool(item.get('adaptive', True)),
+                        'trackMode': int(item.get('trackMode', 0)),
+                        'lostMs': int(item.get('lostMs', 600)),
+                        'stopJunctions': int(item.get('stopJunctions', 1)),
+                    })
+                else:
+                    raise ValueError('unknown step')
+            return result
+        except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+            self.bad_input('JSON 预设格式或参数范围无效')
+            return []
 
     @Slot()
     def resetOdometry(self):
@@ -1330,7 +1432,7 @@ class MotorControlModel(QObject):
                 self.deadzone = None
                 self.message = '板端尚未提供共享 PID / 死区接口'
             if action in ('START', 'STOP', 'PROBEDZ', 'STEPID', 'PROBETURN',
-                          'MOVE', 'TURN', 'TRACK', 'SEQCLEAR', 'SEQADD', 'SEQSTART'):
+                          'MOVE', 'TURN', 'ARC', 'TRACK', 'SEQCLEAR', 'SEQADD', 'SEQSTART'):
                 self.board = None
             self.changed.emit()
             return
@@ -1379,7 +1481,7 @@ class MotorControlModel(QObject):
             self.changed.emit()
             return
         if action in ('START', 'PROBEDZ', 'STEPID', 'PROBETURN',
-                      'MOVE', 'TURN', 'TRACK', 'SEQSTART') and self.board['run']:
+                      'MOVE', 'TURN', 'ARC', 'TRACK', 'SEQSTART') and self.board['run']:
             self.heartbeat = True
             self.start_ack_at = self.last_feedback_at = received_at
             if self._stop_on_feedback_loss(time.monotonic()):

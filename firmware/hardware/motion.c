@@ -65,6 +65,10 @@ static float turn_adaptive_scale, turn_min_rpm, turn_prev_output_rpm;
 static int8_t turn_prev_error_sign;
 static uint32_t turn_start_losses;
 static bool turn_heading_invert, turn_settle_in_band;
+static float arc_radius_mm, arc_total_mm, arc_start_dist_mm, arc_start_yaw_deg;
+static float arc_sign, arc_max_speed_cms, arc_max_rpm, arc_prev_diff_rpm;
+static uint32_t arc_start_losses;
+static bool arc_heading_invert;
 static uint32_t track_stop_junctions, track_flags_cfg;
 static uint8_t latest_gray_bits;
 static uint32_t latest_gray_us;
@@ -160,6 +164,10 @@ void Motion_Init(void)
     move_start_x_mm = move_start_y_mm = move_target_yaw_deg = move_prev_diff_rpm = 0.0f;
     move_has_heading = move_heading_invert = false;
     turn_prev_output_rpm = 0.0f;
+    arc_radius_mm = arc_total_mm = arc_start_dist_mm = arc_start_yaw_deg = 0.0f;
+    arc_sign = arc_max_speed_cms = arc_max_rpm = arc_prev_diff_rpm = 0.0f;
+    arc_start_losses = 0U;
+    arc_heading_invert = false;
     track_stop_junctions = track_flags_cfg = 0U;
     latest_gray_bits = 0U;
     latest_gray_us = 0U;
@@ -248,6 +256,11 @@ static bool valid_sequence_step(const MotionSeqStep *step)
                step->corner_advance_mm <= 200U;
     case SEQ_STEP_WAIT:
         return step->duration_ms >= 50U && step->duration_ms <= 3000U;
+    case SEQ_STEP_ARC:
+        return step->arc_radius_mm >= 150 && step->arc_radius_mm <= 5000 &&
+               step->delta_cdeg >= -36000 && step->delta_cdeg <= 36000 &&
+               (step->delta_cdeg <= -100 || step->delta_cdeg >= 100) &&
+               step->arc_speed_cms >= 5 && step->arc_speed_cms <= 100;
     default:
         return false;
     }
@@ -396,6 +409,43 @@ bool Motion_StartTurn(int32_t delta_cdeg, uint32_t max_rpm, uint32_t now_us,
     return true;
 }
 
+bool Motion_StartArc(int32_t radius_mm, int32_t delta_cdeg, int32_t speed_cms,
+                     uint32_t now_us, float current_yaw_deg,
+                     uint32_t attitude_losses, bool imu_valid)
+{
+    MotorSpeedState state;
+    MotorSpeedConfig config;
+    if (radius_mm < 150 || radius_mm > 5000 ||
+        delta_cdeg < -36000 || delta_cdeg > 36000 ||
+        (delta_cdeg > -100 && delta_cdeg < 100) ||
+        speed_cms < 5 || speed_cms > 100 || Motion_IsRunning() || !imu_valid ||
+        !isfinite(current_yaw_deg) || !Motor_SpeedReadState(now_us, &state) ||
+        !Motor_SpeedReadConfig(&config) || state.running || !state.feedback_ready) {
+        return false;
+    }
+    const float max_rpm = fminf(cms_to_rpm((float)speed_cms), config.pid.rpm_limit);
+    const float start_rpm = fminf(cms_to_rpm(fminf(MOVE_START_SPEED_CMS, (float)speed_cms)), max_rpm);
+    if (!(start_rpm > 0.0f)) return false;
+    Motor_SpeedSetHeadingHoldEnabled(false);
+    if (!Motor_SpeedSetTargets(start_rpm, start_rpm) || !start_drive(now_us)) {
+        stop_drive();
+        return false;
+    }
+    arc_radius_mm = (float)radius_mm;
+    arc_total_mm = arc_radius_mm * fabsf((float)delta_cdeg) * (MOTION_PI / 18000.0f);
+    arc_start_dist_mm = odometry.dist_mm;
+    arc_start_yaw_deg = current_yaw_deg;
+    arc_sign = delta_cdeg < 0 ? -1.0f : 1.0f;
+    arc_max_speed_cms = (float)speed_cms;
+    arc_max_rpm = max_rpm;
+    arc_prev_diff_rpm = 0.0f;
+    arc_start_losses = attitude_losses;
+    arc_heading_invert = config.heading_invert;
+    const float timeout_s = fmaxf(4.0f, (arc_total_mm / ((float)speed_cms * 10.0f)) * 2.5f + 4.0f);
+    begin_task(MOTION_MODE_ARC, rounded_i32(arc_total_mm), now_us, (uint32_t)(timeout_s * 1e6f));
+    return true;
+}
+
 bool Motion_StartTrack(uint32_t speed_cms, uint32_t kp_c, uint32_t kd_c, uint32_t flags,
                        uint32_t lost_ms, uint32_t stop_junctions, uint32_t now_us)
 {
@@ -485,6 +535,10 @@ static bool start_sequence_step(uint8_t index, uint32_t now_us)
         return Motion_StartTurn(step->delta_cdeg, step->max_rpm, now_us,
                                  latest_motion_yaw_deg, latest_motion_losses,
                                  imu_is_fresh(now_us));
+    case SEQ_STEP_ARC:
+        return Motion_StartArc(step->arc_radius_mm, step->delta_cdeg, step->arc_speed_cms,
+                               now_us, latest_motion_yaw_deg, latest_motion_losses,
+                               imu_is_fresh(now_us));
     case SEQ_STEP_TRACK:
         return Motion_StartTrackEx(step->track_speed_cms, step->track_kp_c,
                                    step->track_kd_c, step->track_flags,
@@ -511,6 +565,9 @@ static MotionFailure sequence_step_start_failure(const MotionSeqStep *step, uint
     if (step->type == SEQ_STEP_TURN && !imu_is_fresh(now_us)) {
         return MOTION_REASON_IMU_UNAVAILABLE;
     }
+    if (step->type == SEQ_STEP_ARC && !imu_is_fresh(now_us)) {
+        return MOTION_REASON_IMU_UNAVAILABLE;
+    }
     MotorSpeedState state;
     if (!Motor_SpeedReadState(now_us, &state) || !state.feedback_ready ||
         state.encoder_status != ENCODER_SPEED_READY) return MOTION_REASON_ENCODER_FAULT;
@@ -527,7 +584,8 @@ bool Motion_SeqStart(uint32_t now_us)
     }
     const MotionSeqStep *first = &sequence_steps[0];
     if ((first->type == SEQ_STEP_TRACK && !gray_is_fresh(now_us)) ||
-        (first->type == SEQ_STEP_TURN && !imu_is_fresh(now_us))) {
+        (first->type == SEQ_STEP_TURN && !imu_is_fresh(now_us)) ||
+        (first->type == SEQ_STEP_ARC && !imu_is_fresh(now_us))) {
         return false;
     }
 
@@ -580,6 +638,10 @@ static void sequence_service(uint32_t now_us)
             track_info = (MotionTrackInfo){0};
             break;
         case SEQ_STEP_WAIT: target = (int32_t)step->duration_ms; break;
+        case SEQ_STEP_ARC:
+            target = rounded_i32((float)step->arc_radius_mm * fabsf((float)step->delta_cdeg) *
+                                 (MOTION_PI / 18000.0f));
+            break;
         }
         task = (MotionTaskInfo){.mode = (MotionMode)step->type, .state = MOTION_STATE_FAILED,
                                 .reason = reason, .target = target, .error = target};
@@ -825,6 +887,11 @@ static void reset_track_reacquire_state(bool clear_steer_slew)
     line_track.curve_trim_rpm = 0.0f;
     line_track.oscillation_level = 0.0f;
     line_track.curve_bias_s = 0.0f;
+    line_track.smooth_abs_err = 0.0f;
+    line_track.seg_gz_dps = 0.0f;
+    line_track.seg_hold_ms = 0.0f;
+    line_track.segment = LINE_TRACK_SEG_STRAIGHT;
+    line_track.seg_candidate = LINE_TRACK_SEG_STRAIGHT;
     if (clear_steer_slew) track_prev_steer_diff_rpm = 0.0f;
 }
 
@@ -925,6 +992,7 @@ static void update_track(const MotorSpeedSample *sample, float current_yaw_deg, 
                 const float turn_sign = track_heading_invert ? 1.0f : -1.0f;
                 steer_target = turn_sign * steer_raw;
             }
+            track_info.segment = LINE_TRACK_SEG_STRAIGHT;
             apply_track_drive(track_base_rpm, steer_target, TRACK_SLEW_ONLINE_RPM_S, dt_s);
             return;
         }
@@ -975,6 +1043,8 @@ static void update_track(const MotorSpeedSample *sample, float current_yaw_deg, 
                 }
                 const float turn_sign = track_heading_invert ? 1.0f : -1.0f;
                 track_common_rpm = 0.0f;
+                track_info.segment = (track_corner_sign < 0)
+                    ? LINE_TRACK_SEG_CURVE_LEFT : LINE_TRACK_SEG_CURVE_RIGHT;
                 apply_track_drive(0.0f, turn_sign * raw_out, TRACK_SLEW_ONLINE_RPM_S, dt_s);
                 return;
             }
@@ -987,6 +1057,8 @@ static void update_track(const MotorSpeedSample *sample, float current_yaw_deg, 
                 track_sub_state = TRACK_SUB_NORMAL;
             } else {
                 track_common_rpm = 0.0f;
+                track_info.segment = (track_corner_sign < 0)
+                    ? LINE_TRACK_SEG_CURVE_LEFT : LINE_TRACK_SEG_CURVE_RIGHT;
                 apply_track_drive(0.0f, track_steer_sign * (float)track_corner_sign * fminf(20.0f, track_rpm_limit),
                                   TRACK_SLEW_ONLINE_RPM_S, dt_s);
                 return;
@@ -1021,6 +1093,8 @@ static void update_track(const MotorSpeedSample *sample, float current_yaw_deg, 
         .diff_rpm = result.diff_rpm,
         .lost_ms = result.lost_ms,
         .junction_count = result.junction_count,
+        .curve_count = result.curve_count,
+        .segment = result.segment,
         .position_valid = result.position_valid,
         .in_junction = result.in_junction,
     };
@@ -1117,9 +1191,81 @@ static void update_attitude(uint32_t now_us, float yaw_deg, uint32_t losses, boo
     latest_motion_imu_valid = valid && isfinite(yaw_deg);
 }
 
+static void update_arc(const MotorSpeedSample *sample, float yaw_deg, float gz_dps,
+                       uint32_t attitude_losses, bool imu_valid, uint32_t now_us)
+{
+    if (!imu_valid || !isfinite(yaw_deg) || !isfinite(gz_dps) ||
+        attitude_losses != arc_start_losses) {
+        finish(MOTION_STATE_FAILED, MOTION_REASON_IMU_UNAVAILABLE);
+        return;
+    }
+    const float progress = odometry.dist_mm - arc_start_dist_mm;
+    const float remaining = arc_total_mm - progress;
+    task.progress = rounded_i32(progress);
+    task.error = rounded_i32(remaining);
+    const float abs_remaining = fabsf(remaining);
+    if (settling) {
+        if (abs_remaining > MOVE_OVERSHOOT_MM) {
+            settling = false;
+        } else {
+            set_targets_zero();
+            if (now_us - settle_started_us >= MOVE_SETTLE_US) {
+                finish(MOTION_STATE_DONE, MOTION_REASON_NONE);
+            }
+            return;
+        }
+    }
+    const bool reached = abs_remaining <= MOVE_STOP_MM ||
+                         (remaining < 0.0f && abs_remaining <= MOVE_OVERSHOOT_MM);
+    if (reached) {
+        settling = true;
+        settle_started_us = now_us;
+        set_targets_zero();
+        return;
+    }
+    float speed_cms = sqrtf(2.0f * MOVE_DECEL_MMS2 * abs_remaining) / 10.0f;
+    const float start_cms = fminf(MOVE_START_SPEED_CMS, arc_max_speed_cms);
+    const float elapsed_s = (float)(now_us - started_us) * 1e-6f;
+    const float time_ramp_cms = start_cms + MOVE_ACCEL_CMS2 * elapsed_s;
+    const float start_mms = start_cms * 10.0f;
+    const float dist_ramp_cms = sqrtf(start_mms * start_mms +
+                                      2.0f * (MOVE_ACCEL_CMS2 * 10.0f) * fabsf(progress)) / 10.0f;
+    const float ramp_cms = fmaxf(time_ramp_cms, dist_ramp_cms);
+    if (speed_cms > arc_max_speed_cms) speed_cms = arc_max_speed_cms;
+    if (speed_cms > ramp_cms) speed_cms = ramp_cms;
+    if (abs_remaining <= MOVE_CLOSE_MM) {
+        speed_cms = 2.5f + (speed_cms - 2.5f) * abs_remaining / MOVE_CLOSE_MM;
+    } else if (speed_cms < 5.0f) {
+        speed_cms = 5.0f;
+    }
+    const float average_rpm = 0.5f * (sample->speed.filtered_rpm_1 +
+                                      sample->speed.filtered_rpm_2);
+    if (fabsf(average_rpm) < 4.0f && speed_cms < 5.0f) {
+        speed_cms = 5.0f;
+    }
+    const float rpm = fminf(cms_to_rpm(speed_cms), arc_max_rpm);
+    const float s_clamped = clamp_f(progress, 0.0f, arc_total_mm);
+    const float theta_ref_deg = arc_start_yaw_deg +
+                                arc_sign * (s_clamped / arc_radius_mm) * (180.0f / MOTION_PI);
+    const float heading_err_deg = wrap_deg_180(theta_ref_deg - yaw_deg);
+    const float omega_ff_dps = arc_sign * (speed_cms * 10.0f / arc_radius_mm) * (180.0f / MOTION_PI);
+    float steer_raw = MOVE_HEADING_KP * heading_err_deg +
+                      MOVE_HEADING_KD * (omega_ff_dps - gz_dps) +
+                      0.15f * omega_ff_dps;
+    const float steer_lim = fminf(30.0f, fminf(0.60f * arc_max_rpm, 0.85f * rpm));
+    steer_raw = clamp_f(steer_raw, -steer_lim, steer_lim);
+    const float turn_sign = arc_heading_invert ? 1.0f : -1.0f;
+    const float dt_s = (float)sample->speed.interval_us * 0.000001f;
+    const float diff_rpm = slew_limit(arc_prev_diff_rpm, turn_sign * steer_raw,
+                                      TRACK_SLEW_ONLINE_RPM_S, dt_s);
+    arc_prev_diff_rpm = diff_rpm;
+    (void)Motor_SpeedSetTargets(rpm + diff_rpm, rpm - diff_rpm);
+}
+
 static bool task_timed_out(uint32_t now_us)
 {
-    return (task.mode == MOTION_MODE_DISTANCE || task.mode == MOTION_MODE_TURN) &&
+    return (task.mode == MOTION_MODE_DISTANCE || task.mode == MOTION_MODE_TURN ||
+            task.mode == MOTION_MODE_ARC) &&
            now_us - started_us >= timeout_us;
 }
 
@@ -1146,6 +1292,8 @@ void Motion_OnSample(const MotorSpeedSample *sample, float current_yaw_deg, floa
             update_distance(sample, gz_dps, now_us);
         } else if (task.mode == MOTION_MODE_TURN) {
             update_turn(sample, current_yaw_deg, gz_dps, attitude_losses, imu_valid, now_us);
+        } else if (task.mode == MOTION_MODE_ARC) {
+            update_arc(sample, current_yaw_deg, gz_dps, attitude_losses, imu_valid, now_us);
         } else if (task.mode == MOTION_MODE_TRACK) {
             update_track(sample, current_yaw_deg, gz_dps, imu_valid, gray_bits, gray_valid);
         }
@@ -1165,6 +1313,9 @@ void Motion_Check(uint32_t now_us, float current_yaw_deg, uint32_t attitude_loss
         finish(MOTION_STATE_FAILED, MOTION_REASON_GRAY_UNAVAILABLE);
     } else if (task.mode == MOTION_MODE_TURN &&
                (!latest_motion_imu_valid || attitude_losses != turn_start_losses)) {
+        finish(MOTION_STATE_FAILED, MOTION_REASON_IMU_UNAVAILABLE);
+    } else if (task.mode == MOTION_MODE_ARC &&
+               (!latest_motion_imu_valid || attitude_losses != arc_start_losses)) {
         finish(MOTION_STATE_FAILED, MOTION_REASON_IMU_UNAVAILABLE);
     } else {
         MotorSpeedState motor_state;

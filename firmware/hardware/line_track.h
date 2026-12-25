@@ -4,6 +4,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+typedef enum {
+    LINE_TRACK_SEG_STRAIGHT = 0,
+    LINE_TRACK_SEG_CURVE_LEFT = 1,
+    LINE_TRACK_SEG_CURVE_RIGHT = 2,
+} LineTrackSegment;
+
 typedef struct {
     /* 循迹参数；adaptive 控制弯道增益、微分抑噪与速度缩放。 */
     float kp_rpm_per_unit;
@@ -23,6 +29,8 @@ typedef struct {
     float speed_scale;
     uint32_t lost_ms;
     uint32_t junction_count;
+    uint32_t curve_count;
+    LineTrackSegment segment;
     int8_t corner_dir;
     bool position_valid;
     bool in_junction;
@@ -49,6 +57,10 @@ typedef struct {
     float oscillation_level;
     float curve_bias_s;
     float smooth_abs_err;
+    float seg_gz_dps;
+    float seg_hold_ms;
+    LineTrackSegment segment;
+    LineTrackSegment seg_candidate;
     int8_t last_valid_sign;
     int8_t corner_candidate_dir;
     bool derivative_valid;

@@ -61,6 +61,7 @@ static void motion_telemetry_service(uint32_t now, char *line, uint16_t capacity
     static uint32_t last_task_us, last_odom_us, reported_odom_revision;
     static MotionTaskState reported_track_state;
     static uint32_t reported_track_junctions, last_track_us;
+    static LineTrackSegment reported_track_segment;
     static bool have_track_report;
     static MotionSeqInfo reported_sequence;
     static uint32_t last_sequence_us;
@@ -104,20 +105,24 @@ static void motion_telemetry_service(uint32_t now, char *line, uint16_t capacity
                 (!have_track_report || task.state != reported_track_state);
             const bool junction_changed = is_track &&
                 track.junction_count != reported_track_junctions;
+            const bool segment_changed = is_track &&
+                track.segment != reported_track_segment;
             const bool terminal = is_track && task.state != MOTION_STATE_RUNNING &&
                 (!have_track_report || reported_track_state == MOTION_STATE_RUNNING);
             const bool periodic = is_track && task.state == MOTION_STATE_RUNNING &&
                 now - last_track_us >= 100000U;
-            if (track_state_changed || junction_changed || terminal || periodic) {
+            if (track_state_changed || junction_changed || segment_changed || terminal || periodic) {
                 if (tx.low_count < IMU_TX_LOW_SLOTS) {
-                    const int n = snprintf(line, capacity, "MTRK,1,%u,%u,%ld,%ld,%lu,%lu\n",
+                    const int n = snprintf(line, capacity, "MTRK,1,%u,%u,%ld,%ld,%lu,%lu,%u\n",
                         (unsigned)track.active_mask, (unsigned)track.active_count,
                         scaled_motion(track.position, 100.0f),
                         scaled_motion(track.diff_rpm, 100.0f),
-                        (unsigned long)track.lost_ms, (unsigned long)track.junction_count);
+                        (unsigned long)track.lost_ms, (unsigned long)track.junction_count,
+                        (unsigned)track.segment);
                     if (send_formatted(false, line, capacity, n) == 0) {
                         reported_track_state = task.state;
                         reported_track_junctions = track.junction_count;
+                        reported_track_segment = track.segment;
                         last_track_us = now;
                         have_track_report = true;
                     }

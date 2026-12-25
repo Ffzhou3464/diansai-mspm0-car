@@ -224,6 +224,7 @@ ColumnLayout {
         objectName: "lineTrackTelemetryText"
         Layout.fillWidth: true
         text: "线位 " + (root.summary.trackPosText || "—")
+              + " · 路段 " + (root.summary.trackSegmentText || "—")
               + " · 纠偏 " + (root.summary.trackDiffText || "—")
               + " · 丢线 " + (root.summary.trackLostMs == null ? "—" : root.summary.trackLostMs + " ms")
               + " · 路口 " + (root.summary.trackJunctions == null ? "—" : root.summary.trackJunctions)

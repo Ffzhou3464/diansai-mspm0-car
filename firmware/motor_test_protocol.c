@@ -18,14 +18,14 @@ typedef enum {
 typedef enum {
     UNKNOWN, STATUS, GETPID, SETPID, TARGET, START, STOP, PING, GETENC, SETENC, GETDZ, SETDZ, SAVE, GETSTORE,
     GETSPEED, PROBEDZ, STEPID, PROBETURN, ODOMRESET, MOVE, TURN, TRACK,
-    SEQCLEAR, SEQADD, SEQSTART, GETFF, SETFF, GETTRKGYRO, SETTRKGYRO,
+    SEQCLEAR, SEQADD, SEQSTART, GETFF, SETFF, GETTRKGYRO, SETTRKGYRO, ARC,
 } MotorTestAction;
 
 static const char *const actions[] = {
     "UNKNOWN", "STATUS", "GETPID", "SETPID", "TARGET", "START", "STOP", "PING", "GETENC", "SETENC",
     "GETDZ", "SETDZ", "SAVE", "GETSTORE", "GETSPEED", "PROBEDZ", "STEPID", "PROBETURN",
     "ODOMRESET", "MOVE", "TURN", "TRACK", "SEQCLEAR", "SEQADD", "SEQSTART", "GETFF", "SETFF",
-    "GETTRKGYRO", "SETTRKGYRO",
+    "GETTRKGYRO", "SETTRKGYRO", "ARC",
 };
 
 static bool number(const char *text, uint32_t *value)
@@ -80,6 +80,7 @@ static bool parse_sequence_step_type(const char *text, MotionSeqStepType *type)
     else if (strcmp(text, "TURN") == 0) *type = SEQ_STEP_TURN;
     else if (strcmp(text, "TRACK") == 0) *type = SEQ_STEP_TRACK;
     else if (strcmp(text, "WAIT") == 0) *type = SEQ_STEP_WAIT;
+    else if (strcmp(text, "ARC") == 0) *type = SEQ_STEP_ARC;
     else return false;
     return true;
 }
@@ -331,6 +332,10 @@ static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction
             } else if (step.type == SEQ_STEP_TURN) {
                 if (!signed_integer(fields[5], &step.delta_cdeg) ||
                     !number(fields[6], &step.max_rpm)) return MCTL_BAD_FORMAT;
+            } else if (step.type == SEQ_STEP_ARC) {
+                if (!signed_integer(fields[5], &step.arc_radius_mm) ||
+                    !signed_integer(fields[6], &step.delta_cdeg) ||
+                    !signed_integer(fields[7], &step.arc_speed_cms)) return MCTL_BAD_FORMAT;
             } else if (step.type == SEQ_STEP_TRACK) {
                 step.corner_advance_mm = 70U;
                 if (!number(fields[5], &step.track_speed_cms) ||
@@ -452,6 +457,18 @@ static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction
         if (!p->imu_valid) return MCTL_FEEDBACK;
         if (!Motion_StartTurn(delta_cdeg, max_rpm, now_us, p->yaw_deg,
                               p->attitude_losses, p->imu_valid)) return MCTL_RANGE;
+    } else if (action == ARC) {
+        int32_t radius_mm, delta_cdeg, speed_cms;
+        if (imu_busy) return MCTL_IMU_BUSY;
+        if (Motion_IsRunning() || state.running) return MCTL_RUNNING;
+        if (!state.feedback_ready) return MCTL_FEEDBACK;
+        if (!signed_integer(fields[4], &radius_mm) ||
+            !signed_integer(fields[5], &delta_cdeg) ||
+            !signed_integer(fields[6], &speed_cms))
+            return MCTL_BAD_FORMAT;
+        if (!p->imu_valid) return MCTL_FEEDBACK;
+        if (!Motion_StartArc(radius_mm, delta_cdeg, speed_cms, now_us, p->yaw_deg,
+                             p->attitude_losses, p->imu_valid)) return MCTL_RANGE;
     } else if (action == TRACK) {
         uint32_t speed_cms, kp_c, kd_c, flags, lost_ms, stop_junctions;
         uint32_t corner_advance_mm = 70U;
@@ -545,6 +562,7 @@ static void command(MotorTestProtocol *p, uint32_t now_us, bool imu_busy, bool r
     }
     unsigned expected = 4U;
     if (action == TARGET || action == STEPID || action == MOVE || action == TURN) expected = 6U;
+    if (action == ARC) expected = 7U;
     if (action == SETPID) expected = 10U;
     if (action == SETFF) expected = 6U;
     if (action == SETENC || action == SETDZ) expected = 8U;
@@ -555,6 +573,7 @@ static void command(MotorTestProtocol *p, uint32_t now_us, bool imu_busy, bool r
         else if (count > 4U && (strcmp(fields[4], "MOVE") == 0 ||
                                 strcmp(fields[4], "TURN") == 0)) expected = 7U;
         else if (count > 4U && strcmp(fields[4], "WAIT") == 0) expected = 6U;
+        else if (count > 4U && strcmp(fields[4], "ARC") == 0) expected = 8U;
         else expected = 0U;
     }
     bool valid_shape = !extra && (count == expected ||

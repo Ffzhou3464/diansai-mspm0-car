@@ -378,6 +378,59 @@ static void test_cluster_outlier_rejection_curve_trim_and_gyro_washout(void)
     assert((r_steady.diff_rpm - r_spike.diff_rpm) >= 2.5f);
 }
 
+static void test_straight_curve_segment_state_machine(void)
+{
+    LineTrackState st = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
+    LineTrackResult r = {0};
+    /* 1. Initial straight, centered flicker and high-frequency weaving stay STRAIGHT. */
+    assert(LineTrack_UpdateWithGyro(&st, 0x18U, true, 0.01f, 0.0f, false, &r));
+    assert(r.segment == LINE_TRACK_SEG_STRAIGHT && r.curve_count == 0U);
+    for (unsigned i = 0U; i < 20U; ++i) {
+        assert(LineTrack_UpdateWithGyro(&st, (i & 1U) ? 0x10U : 0x18U, true, 0.01f, 0.0f, false, &r));
+        assert(r.segment == LINE_TRACK_SEG_STRAIGHT && r.curve_count == 0U);
+    }
+    LineTrackState weave = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
+    for (unsigned i = 0U; i < 20U; ++i) {
+        assert(LineTrack_UpdateWithGyro(&weave, (i & 1U) ? 0x80U : 0x01U, true, 0.01f, 0.0f, false, &r));
+        assert(r.segment == LINE_TRACK_SEG_STRAIGHT && r.curve_count == 0U);
+    }
+
+    /* 2. Grayscale-only sustained right bend: <80ms stays STRAIGHT, 80ms enters CURVE_RIGHT. */
+    for (unsigned i = 0U; i < 7U; ++i) {
+        assert(LineTrack_UpdateWithGyro(&st, 0x40U, true, 0.01f, 0.0f, false, &r));
+        assert(r.segment == LINE_TRACK_SEG_STRAIGHT && r.curve_count == 0U);
+    }
+    assert(LineTrack_UpdateWithGyro(&st, 0x40U, true, 0.01f, 0.0f, false, &r));
+    assert(r.segment == LINE_TRACK_SEG_CURVE_RIGHT && r.curve_count == 1U);
+
+    /* 3. Hysteresis hold on exit to straight: filtered_pos drops <0.45 on tick 2, then 120ms exits. */
+    for (unsigned i = 0U; i < 12U; ++i) {
+        assert(LineTrack_UpdateWithGyro(&st, 0x18U, true, 0.01f, 0.0f, false, &r));
+        assert(r.segment == LINE_TRACK_SEG_CURVE_RIGHT && r.curve_count == 1U);
+    }
+    assert(LineTrack_UpdateWithGyro(&st, 0x18U, true, 0.01f, 0.0f, false, &r));
+    assert(r.segment == LINE_TRACK_SEG_STRAIGHT && r.curve_count == 1U);
+
+    /* 4. IMU-fused circular arc while centered on line enters CURVE_LEFT and slows speed_scale. */
+    for (unsigned i = 0U; i < 30U; ++i) {
+        assert(LineTrack_UpdateWithGyro(&st, 0x18U, true, 0.01f, -45.0f, true, &r));
+    }
+    assert(r.segment == LINE_TRACK_SEG_CURVE_LEFT && r.curve_count == 2U);
+    assert(r.speed_scale < 0.92f);
+
+    /* 5. Direct S-bend reversal transitions CURVE_LEFT -> CURVE_RIGHT directly. */
+    for (unsigned i = 0U; i < 30U; ++i) {
+        assert(LineTrack_UpdateWithGyro(&st, 0x40U, true, 0.01f, 45.0f, true, &r));
+    }
+    assert(r.segment == LINE_TRACK_SEG_CURVE_RIGHT && r.curve_count == 3U);
+
+    /* 6. Large dt_s is clamped to 0.10s so a single stall frame cannot skip 120ms exit debounce. */
+    assert(LineTrack_UpdateWithGyro(&st, 0x18U, true, 0.50f, 0.0f, false, &r));
+    assert(r.segment == LINE_TRACK_SEG_CURVE_RIGHT && r.curve_count == 3U);
+    assert(LineTrack_UpdateWithGyro(&st, 0x18U, true, 0.50f, 0.0f, false, &r));
+    assert(r.segment == LINE_TRACK_SEG_STRAIGHT && r.curve_count == 3U);
+}
+
 int main(void)
 {
     test_active_high_low_weighted_position();
@@ -395,6 +448,7 @@ int main(void)
     test_l_corner_detection_and_junction_isolation();
     test_adaptive_flicker_attenuation_and_center_crossing_oscillation();
     test_cluster_outlier_rejection_curve_trim_and_gyro_washout();
+    test_straight_curve_segment_state_machine();
     puts("line track host tests passed");
     return 0;
 }

@@ -303,7 +303,7 @@ def test_run_sequence_rejects_bad_steps_without_sending_clear(tmp_path):
     assert worker._motor_command == command_before
     assert '3～100 cm/s' in motor.view['message']
 
-    motor.runSequence([dict(type='MOVE', distanceMm=100, speedCms=20)] * 9)
+    motor.runSequence([dict(type='MOVE', distanceMm=100, speedCms=20)] * 17)
     assert motor.pending is None
     assert worker._motor_command == command_before
 
@@ -937,3 +937,40 @@ def test_apply_all_and_save_orders_setpid_before_setdz_when_raising_limit(tmp_pa
     # 死区大于等于新上限时应立即拒绝
     motor.applyAllAndSave(0.8, 4.5, 0.0, 200, 75.0, 2.8, 2.8, 250, 250, 250, 250)
     assert motor.wizardState == 'failed' and '死区须小于 PWM 上限' in motor.wizardMessage
+
+
+def test_arc_command_and_custom_sequence_16_steps_and_json(tmp_path):
+    _, motor = ready_link(tmp_path)
+    motor.board['enc'] = 1
+    motor.startArc(300, 90.0, 20)
+    assert motor.pending is not None and motor.pending[1] == 'ARC'
+    reply(motor, 'ARC', 'OK,1,1,0,0,0,0,0,0')
+    motor.pending = None
+    motor.board['run'] = 0
+    motor.board['enc'] = 1
+
+    steps = [{'type': 'ARC', 'radiusMm': 300, 'deltaDeg': 90, 'speedCms': 20}]
+    steps.extend({'type': 'WAIT', 'durationMs': 50} for _ in range(11))
+    motor.runSequence(steps, False)
+    assert motor.pending is not None and motor.pending[1] == 'SEQCLEAR'
+    assert motor.flow[0] == ('SEQADD', ('ARC', 300, 9000, 20))
+    assert motor.flow[-1] == ('SEQSTART', ())
+    motor.stop()
+    assert len(motor.flow) == 0
+
+    motor.pending = None
+    motor.board['run'] = 0
+    motor.board['enc'] = 1
+    motor.runSequence(steps, True)
+    assert motor.pending is not None and motor.pending[1] == 'ODOMRESET'
+    assert motor.flow[0] == ('SEQCLEAR', ())
+    assert motor.flow[1] == ('SEQADD', ('ARC', 300, 9000, 20))
+
+    raw = motor.exportCustomSequenceJson([
+        {'type': 'MOVE', 'distanceCm': 50, 'speedCms': 25},
+        {'type': 'ARC', 'radiusCm': 30, 'deltaCdeg': -9000, 'speedCms': 20},
+    ])
+    imported = motor.importCustomSequenceJson(raw)
+    assert len(imported) == 2
+    assert imported[0] == {'type': 'MOVE', 'distanceMm': 500, 'speedCms': 25}
+    assert imported[1] == {'type': 'ARC', 'radiusMm': 300, 'deltaDeg': -90.0, 'speedCms': 20}

@@ -2,6 +2,7 @@
 #define MOTION_H
 
 #include "motor.h"
+#include "line_track.h"
 
 typedef enum {
     MOTION_MODE_IDLE = 0,
@@ -9,9 +10,10 @@ typedef enum {
     MOTION_MODE_TURN = 2,
     MOTION_MODE_TRACK = 3,
     MOTION_MODE_WAIT = 4,
+    MOTION_MODE_ARC = 5,
 } MotionMode;
 
-#define MOTION_SEQUENCE_MAX_STEPS 8U
+#define MOTION_SEQUENCE_MAX_STEPS 16U
 
 /* 队列只存静态步骤参数；步骤类型与 MMOT/MSEQ 遥测 mode 数值一致。 */
 typedef enum {
@@ -19,6 +21,7 @@ typedef enum {
     SEQ_STEP_TURN = MOTION_MODE_TURN,
     SEQ_STEP_TRACK = MOTION_MODE_TRACK,
     SEQ_STEP_WAIT = MOTION_MODE_WAIT,
+    SEQ_STEP_ARC = MOTION_MODE_ARC,
 } MotionSeqStepType;
 
 typedef struct {
@@ -36,6 +39,8 @@ typedef struct {
     uint32_t stop_junctions;
     uint32_t corner_advance_mm;
     uint32_t duration_ms;
+    int32_t arc_radius_mm;
+    int32_t arc_speed_cms;
 } MotionSeqStep;
 
 typedef enum {
@@ -100,6 +105,8 @@ typedef struct {
     float diff_rpm;
     uint32_t lost_ms;
     uint32_t junction_count;
+    uint32_t curve_count;
+    LineTrackSegment segment;
     bool position_valid;
     bool in_junction;
 } MotionTrackInfo;
@@ -117,6 +124,9 @@ bool Motion_StartMoveWithHeading(int32_t distance_mm, uint32_t max_speed_cms,
                                  uint32_t now_us);
 bool Motion_StartTurn(int32_t delta_cdeg, uint32_t max_rpm, uint32_t now_us,
                       float current_yaw_deg, uint32_t attitude_losses, bool imu_valid);
+bool Motion_StartArc(int32_t radius_mm, int32_t delta_cdeg, int32_t speed_cms,
+                     uint32_t now_us, float current_yaw_deg,
+                     uint32_t attitude_losses, bool imu_valid);
 bool Motion_StartTrack(uint32_t speed_cms, uint32_t kp_c, uint32_t kd_c, uint32_t flags,
                        uint32_t lost_ms, uint32_t stop_junctions, uint32_t now_us);
 bool Motion_StartTrackEx(uint32_t speed_cms, uint32_t kp_c, uint32_t kd_c, uint32_t flags,

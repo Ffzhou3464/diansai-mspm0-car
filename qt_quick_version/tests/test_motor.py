@@ -134,11 +134,32 @@ def test_track_telemetry_parses_line_state_and_boot_clears_track():
     assert summary['trackDiffText'] == '+1.45 RPM'
     assert summary['trackLostMs'] == 80
     assert summary['trackJunctions'] == 3
+    assert summary['trackSegment'] == 0
+    assert summary['trackSegmentText'] == '直线'
+
+    motor.feed(b'MTRK,1,24,2,0,0,0,3,1\n')
+    assert motor.summary['trackSegment'] == 1
+    assert motor.summary['trackSegmentText'] == '左弯'
+    motor.feed(b'MTRK,1,24,2,0,0,0,3,2\n')
+    assert motor.summary['trackSegment'] == 2
+    assert motor.summary['trackSegmentText'] == '右弯'
+    prev_invalid = motor.summary['invalid']
+    motor.feed(b'MTRK,1,24,2,0,0,0,3,3\n')
+    assert motor.summary['invalid'] == prev_invalid + 1
 
     motor.feed(b'BOOT IMU_CAL_V1 init=0\n')
     assert motor.summary['trackActiveCount'] is None
     assert motor.summary['trackPosText'] == '等待灰度遥测'
+    assert motor.summary['trackSegment'] is None
+    assert motor.summary['trackSegmentText'] == '—'
     assert motor.summary['motionStateText'] == '待机'
+
+    motor.feed(b'MTRK,1,24,2,0,0,0,3,2\n')
+    assert motor.summary['trackSegmentText'] == '右弯'
+    motor.disconnected()
+    assert motor.summary['trackActiveCount'] is None
+    assert motor.summary['trackSegment'] is None
+    assert motor.summary['trackSegmentText'] == '—'
 
 
 def test_dual_wheel_and_heading_plot_modes_align_to_motor_time():
@@ -521,3 +542,14 @@ def test_rolling_comparison_preserves_pwm_peaks_and_invalid_feedback_breaks():
         assert min(value for _, value in lower['curves']['duty_a'][0]) == -333
         assert all(upper['xStart'] <= x <= upper['xEnd'] for x, _ in left + right)
         motor.feed(frame(index, index * 10000))
+
+
+def test_arc_mode5_and_16_step_mseq_parsing():
+    motor = MotorModel()
+    motor.feed(b'MMOT,1,5,1,0,471,120,351\n')
+    assert motor.summary['motionMode'] == 5
+    assert motor.summary['motionModeText'] == '圆弧'
+    assert motor.summary['motionTargetText'] == '471 mm'
+    motor.feed(b'MSEQ,1,1,0,12,16,5\n')
+    assert motor.summary['seqStateText'] == '执行中'
+    assert motor.summary['seqProgressText'] == '步骤 12/16 · 圆弧'
