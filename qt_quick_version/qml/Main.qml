@@ -71,7 +71,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Space"
-        enabled: serialModel.connected && !(root.activeFocusItem instanceof TextInput)
+        enabled: serialModel.connected && !(root.activeFocusItem instanceof TextInput) && !(root.activeFocusItem instanceof TextEdit) && !(root.activeFocusItem instanceof AbstractButton) && !(root.activeFocusItem instanceof ComboBox)
         onActivated: serialModel.motorControl.stop()
     }
     Shortcut { sequence: "F12"; enabled: serialModel.connected; onActivated: serialModel.motorControl.stop() }
@@ -144,8 +144,10 @@ ApplicationWindow {
                         text: serialModel.connected ? "断开串口" : "连接串口"
                         variant: serialModel.connected ? "secondary" : "primary"
                         onClicked: {
-                            if (serialModel.connected) serialModel.closePort()
-                            else serialModel.openPort(serialModel.selectedPort, serialModel.baudRate)
+                            if (serialModel.connected) {
+                                if (serialModel.motor.summary.motionActive || serialModel.motorControl.h24Running || serialModel.motorControl.wizardState === "running") serialModel.motorControl.stop()
+                                serialModel.closePort()
+                            } else serialModel.openPort(serialModel.selectedPort, serialModel.baudRate)
                         }
                     }
                 }

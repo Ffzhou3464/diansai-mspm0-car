@@ -137,6 +137,7 @@ Item {
                     label: "速度 (cm/s)"
                     text: "32"
                     fieldWidth: 88
+                    enabled: !serialModel.motorControl.h24Running
                     validator: IntValidator { bottom: 15; top: 45 }
                 }
 

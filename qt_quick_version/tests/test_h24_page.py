@@ -67,6 +67,21 @@ def test_h24_page_loads_and_dispatches_commands(tmp_path):
         wizard_src = (QML_DIR / "motor" / "MotorWizardPanel.qml").read_text(encoding="utf-8")
         assert "重新标定" in wizard_src
         assert "仅诊断参考" in wizard_src
+
+        # Verify H24 error clears on new start, and stop()/disconnect unlock h24Running.
+        sm._motor_control.receive("H24,ERR,2", 1.0)
+        assert sm._motor_control.h24Error is True
+        assert sm._motor_control.h24Running is False
+        sm._motor_control.startH24(1, 32)
+        assert sm._motor_control.h24Error is False
+        sm._motor_control.receive("H24,OK,1,32", 2.0)
+        assert sm._motor_control.h24Running is True
+        sm._motor_control.stop()
+        assert sm._motor_control.h24Running is False
+        sm._motor_control.receive("H24,OK,2,32", 3.0)
+        assert sm._motor_control.h24Running is True
+        sm._motor_control.link(False)
+        assert sm._motor_control.h24Running is False
     finally:
         win.close()
         engine.deleteLater()

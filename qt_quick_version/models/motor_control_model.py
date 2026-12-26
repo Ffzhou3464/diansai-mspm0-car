@@ -260,6 +260,10 @@ class MotorControlModel(QObject):
         self.ff_sync_pending = self.ff_sync_complete = self.ff_sync_awaiting_store = False
         self.ff_sync_message = ''
         self.save_status = ''
+        if not connected:
+            self.h24_running = False
+            self.h24_error = False
+            self.h24_status = '已断开连接'
         if self.save_attempt:
             attempt_port, rid, snapshot, _ = self.save_attempt
             self.save_attempt = ((attempt_port, rid, snapshot, True)
@@ -794,10 +798,12 @@ class MotorControlModel(QObject):
             if not (1 <= task <= 4 and 15 <= speed <= 45):
                 raise ValueError('range')
         except (TypeError, ValueError):
+            self.h24_error = True
             self.h24_status = '参数无效：任务 1~4，速度 15~45 cm/s'
             self.bad_input(self.h24_status)
             return
         cmd = f'H24,{task},{speed}\n'
+        self.h24_error = False
         self.h24_status = f'已发送任务 {task}（{speed} cm/s）'
         self.h24_receipt = cmd.strip()
         self.worker.request_motor(cmd.encode('ascii'), False)
@@ -976,6 +982,9 @@ class MotorControlModel(QObject):
         self.worker.set_motor_ping(False)
         self.flow.clear()
         self.restoring = False
+        self.h24_running = False
+        self.h24_error = False
+        self.h24_status = '已急停'
         if self.wizard_state in ('running', 'paused'):
             self.wizard_state = 'failed'
             self.wizard_message = f'已在步骤 {self.wizard_step}/4 中止'
